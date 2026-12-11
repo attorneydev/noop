@@ -9,13 +9,21 @@ Netto adds (iOS only):
   Apple Health Dietary Energy. Opened from the Today Calories tile/card.
 - "Net Energy" Key Metrics tile (opt-in via Edit).
 
+## Where it lives
+
+- `attorneydev/noop` (public GitHub fork of ryanbr/noop):
+  - `main` = an exact mirror of upstream. Never commit to it; it is the base for upstream PR branches.
+  - `netto` = this personal build (upstream + the changes above). Build from here.
+- Upstream PRs proposing these features: ryanbr/noop#2963, #2964, #2965, #2966 (drafts).
+
 ## Pull upstream updates
 
 ```sh
+gh repo sync attorneydev/noop          # or "Sync fork" on GitHub: fork main = upstream main
 git fetch upstream
-git merge upstream/main     # resolve conflicts, keep our changes small and isolated
-git push origin main
+git switch netto && git merge upstream/main   # resolve conflicts, keep our changes small
+git push fork netto
 ```
 
-`upstream` is fetch-only (push URL disabled). GitHub Actions are disabled on this repo
-(upstream workflows would burn private-repo minutes, and prune-stale-branches deletes branches).
+On the Mac build checkout (`~/Documents/repos/netto`): `git pull`, `xcodegen generate`, then ⌘R in Xcode
+(scheme NOOPiOS). `upstream` is fetch-only (push URL disabled).
