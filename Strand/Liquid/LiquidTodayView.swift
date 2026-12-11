@@ -50,6 +50,8 @@ struct LiquidTodayView: View {
     /// Today's hydration total + goal (ml), resolved in `load()`. nil → the card shows "—".
     @State private var hydrationTotalML: Double?
     @State private var hydrationGoalML: Int?
+    /// Netto: the selected day's burned/eaten for the Net Energy tile, resolved in `load()`.
+    @State private var netEnergyDay: EnergyDay?
 
     // async-loaded via the confirmed Repository accessors
     @State private var restScore: Double?          // sleep_performance, day-keyed
@@ -1074,7 +1076,8 @@ struct LiquidTodayView: View {
         case .calories:
             // #616: show the resolved imported-first value and route to the matching detail source, like
             // the Steps card — was a "–" placeholder wired to the imported-only detail.
-            cardLink(.metricSourced(key: caloriesDetailKey, source: caloriesDetailSource), title: card.title, sub: card.subtitle,
+            // Netto: the Calories card opens the Energy (burned vs eaten) screen instead.
+            cardLink(.energy, title: card.title, sub: card.subtitle,
                      value: intText(caloriesCount), tint: StrandPalette.metricAmber, frac: fracOver(caloriesCount, 800))
         case .sleep:
             cardLink(.sleep, title: card.title, sub: card.subtitle,
@@ -1434,7 +1437,15 @@ struct LiquidTodayView: View {
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
             ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(caloriesCount), "kcal", StrandPalette.metricAmber,
-                  fracOver(caloriesCount, 800), key: "energy_kcal", detailMetric: caloriesDetailMetric)
+                  fracOver(caloriesCount, 800), key: "energy_kcal", detailMetric: caloriesDetailMetric,
+                  opensEnergy: true)   // Netto: tap opens the Energy (burned vs eaten) screen
+        case .netEnergy:
+            // Netto: eaten − burned so far for the selected day; deficit green, surplus red.
+            let net = netEnergyDay?.net
+            ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
+                  net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
+                  net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
+                  net.map { min(1, abs($0) / 1000) }, opensEnergy: true)
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
             // already a "Your Cards" tile (`DashboardCard.skinTemp`), never a Key Metrics one. Same
@@ -1464,11 +1475,13 @@ struct LiquidTodayView: View {
         case .weight: return "scalemass.fill"
         case .calories: return "flame.fill"
         case .skinTemp: return "thermometer.medium"
+        case .netEnergy: return "plusminus.circle.fill"
         }
     }
 
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
-                       key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil) -> some View {
+                       key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil,
+                       opensEnergy: Bool = false) -> some View {
         let displayValue = Self.tileDisplayValue(value, unit: unit)
         let tile = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -1525,7 +1538,10 @@ struct LiquidTodayView: View {
         // #430 parity: tap -> the metric's trend detail (the same Explore dossier its MetricRow pushes,
         // closure-based NavigationLink per #38). A metric with no catalog entry stays inert.
         return Group {
-            if let metric = detailMetric ?? key.flatMap({ key in
+            if opensEnergy {
+                NavigationLink { EnergyView() } label: { tile }
+                    .buttonStyle(.plain)
+            } else if let metric = detailMetric ?? key.flatMap({ key in
                 MetricCatalog.all.first(where: { $0.key == key })
             }) {
                 NavigationLink { MetricDetailView(metric: metric) } label: { tile }
@@ -1636,6 +1652,9 @@ struct LiquidTodayView: View {
             hydrationTotalML = nil
             hydrationGoalML = nil
         }
+        // Netto: same read the Energy screen uses, for the selected day only.
+        netEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
+                                             lookback: selectedDayOffset + 2).first
         // Resolve the O(days) lookups ONCE here (not on every body re-render): the selected day and the
         // readiness verdict. Both scan repo.days (up to 599 rows); doing it per-render was the stutter.
         let day = resolveDisplayDay()
