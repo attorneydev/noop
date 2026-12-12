@@ -100,3 +100,14 @@ final class NettoWorkoutCandidatesTests: XCTestCase {
         XCTAssertEqual(first + second, s.active, accuracy: 1e-9)
     }
 }
+
+final class NettoHeatVisitsTests: XCTestCase {
+    func testRoundsWithinTwentyMinutesBecomeOneVisit() {
+        let a = NettoSpan(start: 0, end: 900, kcal: 10)
+        let b = NettoSpan(start: 900 + 1200, end: 3300, kcal: 5)      // gap exactly 20 min: merged
+        let c = NettoSpan(start: 3300 + 1201, end: 5000, kcal: 2)     // gap 20 min + 1 s: separate
+        let v = NettoHeatVisits.group([c, b, a])
+        XCTAssertEqual(v, [NettoSpan(start: 0, end: 3300, kcal: 15), c])
+        XCTAssertTrue(NettoHeatVisits.group([]).isEmpty)
+    }
+}
