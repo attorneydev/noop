@@ -1315,6 +1315,20 @@ final class Repository: ObservableObject {
     func answerHeat(_ span: NettoSpan, wasHeat: Bool) {
         if wasHeat { NettoSettings.confirmedHeat.append(span) } else { NettoSettings.dismissedHeat.append(span) }
         nettoHeatSeq += 1
+        if wasHeat { Task { await saveSaunaRow(span) } }
+    }
+
+    /// One recovery row ("Sauna", no kcal on purpose: the heat time is not activity) for a confirmed span, so
+    /// it opens in the workout detail. Idempotent: the upsert is keyed by (device, start, sport).
+    private func saveSaunaRow(_ span: NettoSpan) async {
+        let end = min(span.end, Int(Date().timeIntervalSince1970))
+        let bpm = (await hrSamples(from: span.start, to: end)).map(\.bpm)
+        let avg = bpm.isEmpty ? nil : bpm.reduce(0, +) / bpm.count
+        guard let row = WorkoutSource.buildManualRowFromSpan(
+            start: Date(timeIntervalSince1970: TimeInterval(span.start)),
+            end: Date(timeIntervalSince1970: TimeInterval(end)),
+            sport: "Sauna", avgHr: avg, energyKcal: nil) else { return }
+        await saveManualWorkout(row)
     }
 
     /// Days in `from...to` for which the imported export supplies `key` (the layer that beats computed values).

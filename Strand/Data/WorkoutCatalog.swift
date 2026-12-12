@@ -117,6 +117,8 @@ enum WorkoutCatalog {
         // WHOOP-parity batch: activities in WHOOP's catalogue NOOP lacked. All ride EXTRA on Android
         // (no dedicated HC type) so GPS defaults off, like every other extra. Ordered to match.
         Sport(name: "Meditation", isDistanceSport: false),
+        // Netto: recovery, not exercise. Written by confirming a heat span; twin of ExerciseTypes EXTRA.
+        Sport(name: "Sauna", isDistanceSport: false),
         Sport(name: "Horseback riding", isDistanceSport: false),
         Sport(name: "Wheelchair", isDistanceSport: false),
         Sport(name: "Gaming", isDistanceSport: false),

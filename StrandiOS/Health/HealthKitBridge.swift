@@ -1481,6 +1481,7 @@ final class HealthKitBridge: ObservableObject {
         case "swimming":      return .swimming
         case "surfing":       return .surfingSports
         case "paddling":      return .paddleSports
+        case "sauna":         return .preparationAndRecovery   // recovery, not exercise; no kcal row => no energy sample
         default:              return .other
         }
     }
