@@ -321,6 +321,13 @@ private struct EnergyCharts: View {
         }
     }
 
+    /// Hours elapsed in the local day so far, floored at 1 so the readout never divides by ~0 at midnight.
+    private static func elapsedHoursToday() -> Double {
+        let now = Date()
+        let start = Calendar.current.startOfDay(for: now)
+        return max(1.0, min(24.0, now.timeIntervalSince(start) / 3600))
+    }
+
     /// The values behind the tapped (or latest) day.
     private var readout: some View {
         let day = readoutPoint?.day
@@ -334,8 +341,11 @@ private struct EnergyCharts: View {
                 stat(String(localized: "Net"), day?.net,
                      day?.net.map(EnergyView.netColor) ?? StrandPalette.textTertiary, signed: true)
             }
-            if let h = day?.coverageHours {
-                Text("\(String(format: "%.1f", min(h, 24))) of 24 h recorded")
+            if let h = day?.coverageHours, let d = day {
+                // Today is compared against the hours it has HAD, not 24: at noon a fully worn strap
+                // would otherwise read "12 of 24 h" and look like a half-missing day.
+                let span = d.day == today ? Self.elapsedHoursToday() : 24.0
+                Text("\(String(format: "%.1f", min(h, span))) of \(String(format: "%.0f", span)) h recorded")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
             }
