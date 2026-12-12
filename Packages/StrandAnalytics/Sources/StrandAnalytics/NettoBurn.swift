@@ -129,3 +129,20 @@ public enum NettoBurn {
                         heatCandidates: unconfirmed, gaps: gaps)
     }
 }
+
+/// Netto: sauna rounds with a cool-down between them are one visit, asked about once.
+public enum NettoHeatVisits {
+    /// Candidate spans closer than this are the same visit.
+    public static let maxGapSeconds = 20 * 60
+
+    /// Merges spans whose gap is at most `maxGapSeconds` into one span (first start to last end, kcal summed).
+    public static func group(_ spans: [NettoSpan], maxGap: Int = maxGapSeconds) -> [NettoSpan] {
+        var out: [NettoSpan] = []
+        for s in spans.sorted(by: { $0.start < $1.start }) {
+            if let l = out.last, s.start - l.end <= maxGap {
+                out[out.count - 1] = NettoSpan(start: l.start, end: max(l.end, s.end), kcal: l.kcal + s.kcal)
+            } else { out.append(s) }
+        }
+        return out
+    }
+}

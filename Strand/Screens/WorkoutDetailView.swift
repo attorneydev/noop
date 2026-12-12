@@ -225,12 +225,15 @@ struct WorkoutDetailView: View {
         }
 
         // Keep the stored row in step with the resolver: persist silently when its kcal drifted (>= 1 kcal, or
-        // present vs absent). Saved (manual) rows only; Sauna rows carry no kcal on purpose.
-        if WorkoutSource.classify(row.source) == .manual, !isSauna, !tooOldToRetime {
+        // present vs absent). Saved (manual) rows and imported lifting rows (enriched in place from the strap HR;
+        // a re-import resets them and this restores them); Sauna rows carry no kcal on purpose.
+        let kind = WorkoutSource.classify(row.source)
+        if kind == .manual || kind == .lifting, !isSauna, !tooOldToRetime {
             let want = energy.active > 0 ? energy.active : nil
             let have = row.energyKcal
-            let drifted = (have == nil) != (want == nil) || abs((have ?? 0) - (want ?? 0)) >= 1
-            if drifted, let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs) {
+            let drifted = want != nil && (have == nil || abs((have ?? 0) - (want ?? 0)) >= 1)
+            let unscored = kind == .lifting && row.strain == nil && lowest != nil
+            if drifted || unscored, let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs) {
                 await MainActor.run { current = new }
                 await repo.refresh()
             }
@@ -295,7 +298,7 @@ struct WorkoutDetailView: View {
     private var headerCard: some View {
         NoopCard(tint: StrandPalette.effortColor) {
             HStack(alignment: .center, spacing: 14) {
-                Image(systemName: sportSymbol(row.sport))
+                Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(StrandPalette.effortColor)
                     .frame(width: 44, height: 44)
@@ -388,6 +391,12 @@ struct WorkoutDetailView: View {
                             energyCaptions(e)
                         }
                     }
+                }
+                // Add-after-the-fact windows (and strap gaps) can lack heart rate: say so rather than show zeros.
+                if e.noHrSec >= 120 {
+                    Text("No strap data for \(Int((Double(e.noHrSec) / 60).rounded())) min of this window")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
                 }
             }
         }

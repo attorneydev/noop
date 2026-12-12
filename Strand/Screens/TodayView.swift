@@ -4158,7 +4158,7 @@ struct TodayView: View {
                 sparkline: sparks["skin_temp"],
                 sparkColor: StrandPalette.metricAmber
             )
-        case .netEnergy:
+        case .netEnergy, .netEnergyWeek, .netEnergyMonth:
             // shortcut: the classic Today has no Net Energy value (Liquid Today is the default and shows
             // it); add a load here if the classic layout is ever used.
             StatTile(label: "Net Energy", value: "—", caption: String(localized: "Liquid Today only"),

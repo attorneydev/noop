@@ -263,11 +263,14 @@ struct WorkoutsView: View {
             ManualWorkoutSheet(editing: target.editing) { row, replacing in
                 Task {
                     // A copy pre-fills the form but replaces nothing — see `WorkoutSheetTarget.isCopy`.
-                    if let old = replacing, !target.isCopy, row.startTs != old.startTs || row.endTs != old.endTs {
+                    if replacing == nil || target.isCopy {
+                        // A fresh add (or a copy) rebuilds HR, Effort, zones and kcal from the strap like a re-time.
+                        await repo.addManualWorkout(row)
+                    } else if let old = replacing, row.startTs != old.startTs || row.endTs != old.endTs {
                         // A time edit rebuilds avg/max/Effort/kcal through the one resolver the detail page uses.
                         await repo.recomputeWorkout(old, start: row.startTs, end: row.endTs, edited: row)
                     } else {
-                        await repo.saveManualWorkout(row, replacing: target.isCopy ? nil : replacing)
+                        await repo.saveManualWorkout(row, replacing: replacing)
                     }
                     // #598: rescore the just-added workout from the strap's HR for its window NOW, so its
                     // average / peak HR, strain and calories appear immediately (from your own strap data)
@@ -1429,7 +1432,7 @@ struct WorkoutsView: View {
 
             // Sport ("detected" reads as "Activity")
             HStack(spacing: 7) {
-                Image(systemName: sportIcon(row.sport))
+                Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(StrandPalette.textSecondary)
                     .frame(width: 16)
@@ -1508,7 +1511,7 @@ struct WorkoutsView: View {
                 if selectionMode {
                     compactSelectionGlyph(selectable: selectable, isSelected: isSelected)
                 }
-                Image(systemName: sportIcon(row.sport))
+                Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(StrandPalette.textSecondary)
                     .frame(width: 22)

@@ -33,6 +33,9 @@ enum KeyMetric: String, CaseIterable, Identifiable {
     case skinTemp
     /// Netto: the selected day's calories eaten minus burned so far. Opt-in via the layout editor.
     case netEnergy
+    /// Netto: net energy over the last 7 / 30 days, the Energy screen's own summary. Opt-in, fork-only (no Android twin).
+    case netEnergyWeek = "netEnergy7d"
+    case netEnergyMonth = "netEnergy30d"
 
     var id: String { rawValue }
 
@@ -53,6 +56,8 @@ enum KeyMetric: String, CaseIterable, Identifiable {
         // reuses its translation key rather than adding a new "Skin Temperature" one for this tile.
         case .skinTemp:    return String(localized: "Skin Temp")
         case .netEnergy:   return String(localized: "Net Energy")
+        case .netEnergyWeek:  return String(localized: "Net Energy 7 days")
+        case .netEnergyMonth: return String(localized: "Net Energy 30 days")
         }
     }
 

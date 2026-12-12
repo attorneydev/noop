@@ -1,5 +1,6 @@
 import Foundation
 import WhoopStore
+import StrandDesign   // sportSymbol
 import StrandAnalytics   // WorkoutsTrace: the dedup-decision line formatter for the Workouts test mode
 
 /// Origin of a workout row, classified from its stored `source` column. The macOS read model
@@ -21,6 +22,11 @@ enum WorkoutSource: Equatable {
     /// spelling, so reads must accept both — see `isAppleHealth`.
     static let appleHealthSource = "apple-health"
     private static let legacyAppleHealthSource = "apple_health"
+
+    /// The list/detail glyph: imported strength sessions always get the dumbbell, whatever label the import used.
+    static func symbol(sport: String, source: String) -> String {
+        classify(source) == .lifting ? "dumbbell.fill" : sportSymbol(sport)
+    }
 
     static func classify(_ source: String) -> WorkoutSource {
         let s = source.lowercased()

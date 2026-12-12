@@ -13,6 +13,9 @@ struct NettoHeatCard: View {
     let spans: [NettoSpan]
     @EnvironmentObject var repo: Repository
 
+    /// Rounds with a short cool-down between them are one visit: one question, one confirmed span.
+    private var visits: [NettoSpan] { NettoHeatVisits.group(spans) }
+
     var body: some View {
         if !spans.isEmpty {
             NoopCard(tint: StrandPalette.accent) {
@@ -27,7 +30,7 @@ struct NettoHeatCard: View {
                             .foregroundStyle(StrandPalette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(spans, id: \.start) { span in
+                    ForEach(visits, id: \.start) { span in
                         row(span)
                     }
                 }
@@ -71,10 +74,13 @@ struct NettoHeatTodayCard: View {
     let profile: UserProfile
     @EnvironmentObject var repo: Repository
     @State private var spans: [NettoSpan] = []
+    @State private var launched = false
 
     var body: some View {
         NettoHeatCard(spans: spans)
             .task(id: "\(repo.refreshSeq)-\(repo.nettoHeatSeq)") {
+                // Launch frame budget: the first read waits ~1.2 s; later ones (an answer, a sync) run at once.
+                if !launched { try? await Task.sleep(nanoseconds: 1_200_000_000); launched = true }
                 let now = Date()
                 let from = Repository.dayString(now.addingTimeInterval(-86_400))
                 let days = await repo.nettoDays(from: from, to: Repository.dayString(now), profile: profile)
