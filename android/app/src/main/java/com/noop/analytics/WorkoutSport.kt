@@ -37,7 +37,7 @@ object WorkoutSport {
      *  steps (#398). Deliberately narrow: outdoor + treadmill run/walk and hiking, NOT cycling/rowing/
      *  swimming (no footfalls) or gym/court sports (a step tally would be noise). Kept in lockstep with
      *  the Swift `WorkoutCatalog.onFootSportNames`. */
-    val ON_FOOT_SPORTS: Set<String> = setOf("Running", "Walking", "Hiking", "Treadmill run", "Treadmill walk")
+    val ON_FOOT_SPORTS: Set<String> = setOf("Running", "Walking", "Hiking", "Treadmill run", "Treadmill walk", "Stair climber", "Manual labor")
 
     /** Whether [sportName] (a catalogue name, possibly free-typed) is an on-foot sport that should show a
      *  step count. Case-insensitive, whitespace-trimmed. Mirrors Swift `WorkoutCatalog.isOnFoot`. */

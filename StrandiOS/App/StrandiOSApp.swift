@@ -177,6 +177,10 @@ struct StrandiOSApp: App {
         model.healthWriteBack = { [weak bridge] in
             _ = await bridge?.writeBackAfterNewData()
         }
+        // Re-timed workout: its Health copy is keyed by the old start, so drop it before the write-back.
+        model.repo.healthWorkoutRetimed = { [weak bridge] oldStart in
+            await bridge?.removeWorkoutCopy(startTs: oldStart)
+        }
     }
 
     /// The Shortcut-import alert's presentation binding, hoisted OUT of the `.alert` chain.

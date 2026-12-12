@@ -28,7 +28,11 @@ import MapKit
 // MetricDetailView, StressView opening Breathe).
 
 struct WorkoutDetailView: View {
-    let row: WorkoutRow
+    /// The row being shown; replaced after an "Edit time" or a silent energy refresh so the whole page reloads.
+    @State private var current: WorkoutRow
+    private var row: WorkoutRow { current }
+
+    init(row: WorkoutRow) { _current = State(initialValue: row) }
 
     @EnvironmentObject private var repo: Repository
     @StateObject private var profile = ProfileStore()
@@ -70,6 +74,25 @@ struct WorkoutDetailView: View {
     private struct StepReadout { let count: Int; let fromStrap: Bool }
     @State private var steps: StepReadout?
 
+    /// Netto energy split for the window (the Repository resolver), the day's active burn for the share caption,
+    /// the minimum HR, the Sauna skin-temperature trace and the same-sport "typical" medians. nil/empty until loaded.
+    @State private var split: NettoWorkoutCandidates.EnergySplit?
+    @State private var dayActive: Double?
+    @State private var minHr: Int?
+    @State private var skinTemp: [(ts: Int, celsius: Double)] = []
+    private struct Typical { let durationS: Double?; let avgHr: Double?; let strain: Double? }
+    @State private var typical: Typical?
+    @State private var showEditTime = false
+
+    private var isSauna: Bool { row.sport == "Sauna" }
+    /// Only rows the app wrote itself can be re-timed; imported history stays read-only.
+    private var canEditTime: Bool {
+        let c = WorkoutSource.classify(row.source)
+        return c == .manual || c == .detected
+    }
+    /// The Apple Health write-back window is 14 days, so older workouts keep their time.
+    private var tooOldToRetime: Bool { Int(Date().timeIntervalSince1970) - row.startTs > 13 * 86_400 }
+
     var body: some View {
         ScreenScaffold(title: "\(WorkoutSource.displaySport(row.sport))",
                        subtitle: "\(dateLabel(row.startTs))",
@@ -84,22 +107,43 @@ struct WorkoutDetailView: View {
                        // needs no extra macOS NavigationStack of its own.
                        topBackground: liquidScaffoldSky()) {
             headerCard
+            energyCard
             statStrip
-            routeCard
             hrCurveCard
             zonesCard
-            heartRateRecoveryCard
-            if let strain = row.strain {
-                effortCard(strain: strain)
+            skinTempCard
+            if !isSauna {
+                heartRateRecoveryCard
+                if let strain = row.strain {
+                    effortCard(strain: strain)
+                }
             }
+            routeCard
         }
         .toolbar {
             // A Done affordance for the sheet on both platforms (iOS gets the grabber too).
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { dismiss() }
             }
+            if canEditTime {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit time") { showEditTime = true }.disabled(tooOldToRetime)
+                }
+            }
         }
-        .task { await load() }
+        .sheet(isPresented: $showEditTime) {
+            WorkoutEditTimeSheet(start: Date(timeIntervalSince1970: TimeInterval(row.startTs)),
+                                 end: Date(timeIntervalSince1970: TimeInterval(row.endTs))) { s, e in
+                Task {
+                    if let new = await repo.recomputeWorkout(row, start: Int(s.timeIntervalSince1970),
+                                                             end: Int(e.timeIntervalSince1970)) {
+                        current = new
+                        await repo.refresh()
+                    }
+                }
+            }
+        }
+        .task(id: "\(current.startTs)-\(current.endTs)") { await load() }
     }
 
     // MARK: - Load
@@ -157,7 +201,20 @@ struct WorkoutDetailView: View {
             }
         }
 
+        // Netto energy, minimum HR, Sauna skin temperature and the same-sport medians.
+        let energy = await repo.nettoWorkoutEnergy(start: row.startTs, end: row.endTs)
+        let dayKey = Repository.dayString(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+        let activeOfDay = await repo.nettoDays(from: dayKey, to: dayKey, profile: profile.userProfile)[dayKey]?.active
+        let lowest = await repo.workoutMinHr(from: row.startTs, to: row.endTs, source: row.source)
+        let skin = isSauna ? await repo.workoutSkinTemp(from: row.startTs - 600, to: row.endTs + 600) : []
+        let typ = await typicalForSport()
+
         await MainActor.run {
+            self.split = energy
+            self.dayActive = activeOfDay
+            self.minHr = lowest
+            self.skinTemp = skin
+            self.typical = typ
             self.route = routePoints
             self.hrPoints = points
             self.zoneMinutes = minutes
@@ -166,6 +223,28 @@ struct WorkoutDetailView: View {
             self.steps = stepReadout
             self.loaded = true
         }
+
+        // Keep the stored row in step with the resolver: persist silently when its kcal drifted (>= 1 kcal, or
+        // present vs absent). Saved (manual) rows only; Sauna rows carry no kcal on purpose.
+        if WorkoutSource.classify(row.source) == .manual, !isSauna, !tooOldToRetime {
+            let want = energy.active > 0 ? energy.active : nil
+            let have = row.energyKcal
+            let drifted = (have == nil) != (want == nil) || abs((have ?? 0) - (want ?? 0)) >= 1
+            if drifted, let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs) {
+                await MainActor.run { current = new }
+                await repo.refresh()
+            }
+        }
+    }
+
+    /// Median duration / avg HR / Effort of the same sport over the last 90 days (needs at least 3 other rows).
+    private func typicalForSport() async -> Typical? {
+        let others = await repo.workoutRows(days: 90).filter { $0.sport == row.sport && $0.startTs != row.startTs }
+        guard others.count >= 3 else { return nil }
+        func med(_ xs: [Double]) -> Double? { xs.isEmpty ? nil : IntelligenceEngine.medianOf(xs) }
+        return Typical(durationS: med(others.compactMap { $0.durationS }),
+                       avgHr: med(others.compactMap { $0.avgHr.map(Double.init) }),
+                       strain: med(others.compactMap { $0.strain }))
     }
 
     // MARK: - Heart-rate recovery (#516)
@@ -231,6 +310,11 @@ struct WorkoutDetailView: View {
                     Text("\(dateLabel(row.startTs)) · \(timeRangeLabel(row.startTs, row.endTs))")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
+                    if canEditTime && tooOldToRetime {
+                        Text("Older workouts can't be re-timed")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
                 }
                 Spacer(minLength: 0)
                 sourceBadge(row.source)
@@ -255,10 +339,10 @@ struct WorkoutDetailView: View {
                      value: row.maxHr.map { "\($0)" } ?? "–",
                      caption: row.maxHr != nil ? "bpm" : nil,
                      accent: row.maxHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-            StatTile(label: "Calories",
-                     value: row.energyKcal.map { grouped($0) } ?? "–",
-                     caption: row.energyKcal != nil ? "kcal" : nil,
-                     accent: row.energyKcal != nil ? StrandPalette.metricAmber : StrandPalette.textTertiary)
+            StatTile(label: "Min HR",
+                     value: minHr.map { "\($0)" } ?? "–",
+                     caption: minHr != nil ? "bpm" : nil,
+                     accent: minHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
             if row.distanceM != nil {
                 StatTile(label: "Distance",
                          value: distanceLabel(row.distanceM),
@@ -274,6 +358,106 @@ struct WorkoutDetailView: View {
                                                           : String(localized: "phone") },
                          accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
             }
+        }
+    }
+
+    // MARK: - Energy (Netto)
+
+    /// Resting + Active = Total for the workout window, from the one Repository resolver. A Sauna row shows only
+    /// Resting plus the heart-rate estimate it deliberately does not count as activity.
+    @ViewBuilder private var energyCard: some View {
+        if let e = split {
+            VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                SectionHeader("Energy", overline: "This session")
+                NoopCard(tint: StrandPalette.metricAmber) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 0) {
+                            energyStat("Resting burn", e.resting)
+                            if !isSauna {
+                                energyStat("Active burn", e.active)
+                                energyStat("Total burn", e.total)
+                            }
+                        }
+                        if isSauna {
+                            Text("Heart-rate estimate \(grouped(e.heat)) kcal, counted as heat, not activity")
+                                .font(StrandFont.footnote)
+                                .foregroundStyle(StrandPalette.textTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Divider().overlay(StrandPalette.hairline)
+                            energyCaptions(e)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func energyStat(_ label: LocalizedStringKey, _ kcal: Double) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).strandOverline()
+            Text(grouped(kcal))
+                .font(StrandFont.number(24))
+                .foregroundStyle(StrandPalette.textPrimary)
+            Text(verbatim: "kcal")
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func energyCaptions(_ e: NettoWorkoutCandidates.EnergySplit) -> some View {
+        let minutes = max(1.0, Double(row.endTs - row.startTs) / 60)
+        let perMin = String(format: "%.1f", e.active / minutes)
+        let creditedMin = Int((Double(e.creditedSec) / 60).rounded())
+        let totalMin = Int(minutes.rounded())
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(perMin) kcal/min active")
+            if let day = dayActive, day > 0 {
+                Text("\(Int((e.active / day * 100).rounded()))% of the day's active burn")
+            }
+            Text("Active credit in \(creditedMin) of \(totalMin) min · \(Int((Double(e.stillSec) / 60).rounded())) min still · \(Int((Double(e.lowHrSec) / 60).rounded())) min below \(Int(NettoBurn.zeroBpm.rounded())) bpm")
+        }
+        .font(StrandFont.footnote)
+        .foregroundStyle(StrandPalette.textTertiary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - Skin temperature (Sauna)
+
+    /// Wrist skin temperature over the window padded 10 min each side, with a rule at the heat threshold.
+    @ViewBuilder private var skinTempCard: some View {
+        if isSauna, skinTemp.count > 1 {
+            let heat = NettoBurn.heatSkinC
+            let temps = skinTemp.map(\.celsius)
+            let peak = temps.max() ?? heat
+            let hotMin = hotSeconds(above: heat) / 60
+            VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                ChartCard(title: "SKIN TEMPERATURE", subtitle: String(localized: "Skin temperature at the wrist"),
+                          tint: StrandPalette.effortColor) {
+                    TrendChart(
+                        points: skinTemp.map { TrendPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.celsius) },
+                        gradient: StrandPalette.effortGradient,
+                        valueRange: (min(temps.min() ?? heat, heat) - 0.5)...(max(peak, heat) + 0.5),
+                        showsArea: false,
+                        baselineValue: heat,
+                        valueFormat: { String(format: "%.1f °C", $0) },
+                        dateFormat: { Self.tooltipTime.string(from: $0) },
+                        accessibilityLabel: String(localized: "Skin temperature at the wrist"),
+                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs - 600))...Date(timeIntervalSince1970: TimeInterval(row.endTs + 600)))
+                }
+                Text("Peak \(String(format: "%.1f", peak)) °C · \(hotMin) min at or above \(Int(heat)) °C")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+    }
+
+    /// Seconds the skin trace spent at or above `threshold`; gaps over 5 min are not counted.
+    private func hotSeconds(above threshold: Double) -> Int {
+        zip(skinTemp, skinTemp.dropFirst()).reduce(0) { sum, p in
+            p.0.celsius >= threshold && p.1.ts - p.0.ts <= 300 ? sum + p.1.ts - p.0.ts : sum
         }
     }
 
@@ -568,7 +752,23 @@ struct WorkoutDetailView: View {
                         .frame(maxWidth: 240, alignment: .leading)
                 }
             }
+            if let line = typicalLine {
+                Text(line)
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    /// "Typical for you: 45m · 128 bpm · Effort 42.0": medians of the same sport over 90 days. Never kcal.
+    private var typicalLine: String? {
+        guard let t = typical else { return nil }
+        var parts: [String] = []
+        if let d = t.durationS, d > 0 { parts.append(durationLabel(d)) }
+        if let h = t.avgHr { parts.append(String(localized: "\(Int(h.rounded())) bpm")) }
+        if let e = t.strain { parts.append(String(localized: "Effort \(UnitFormatter.effortDisplay(e, scale: effortScale))")) }
+        return parts.isEmpty ? nil : String(localized: "Typical for you: \(parts.joined(separator: " · "))")
     }
 
     // MARK: - Bits
@@ -635,6 +835,45 @@ struct WorkoutDetailView: View {
     private static let intFmt: NumberFormatter = {
         let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0; return f
     }()
+}
+
+// MARK: - Edit time
+
+/// Two date pickers for a saved workout's start and end, validated like the manual sheet's span builder
+/// (60 s to 24 h, not in the future). Save hands the dates back; the caller runs `Repository.recomputeWorkout`.
+private struct WorkoutEditTimeSheet: View {
+    @State var start: Date
+    @State var end: Date
+    let onSave: (Date, Date) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var valid: Bool {
+        WorkoutSource.buildManualRowFromSpan(start: start, end: end, sport: "x", avgHr: nil, energyKcal: nil) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Start", selection: $start, in: ...Date())
+                DatePicker("End", selection: $end, in: ...Date())
+                if !valid {
+                    Text("Choose a span of 1 minute to 24 hours that has already ended.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.statusWarning)
+                }
+            }
+            .navigationTitle("Edit time")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { onSave(start, end); dismiss() }.disabled(!valid)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 240)
+        #endif
+    }
 }
 
 // MARK: - Route map (#524)

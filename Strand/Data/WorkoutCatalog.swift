@@ -174,7 +174,7 @@ enum WorkoutCatalog {
     /// swimming (no footfalls) or gym/court sports (a step tally would be noise). Kept in lockstep with
     /// the Android `WorkoutCatalog.ON_FOOT_SPORTS`.
     static let onFootSportNames: Set<String> = [
-        "Running", "Walking", "Hiking", "Treadmill run", "Treadmill walk",
+        "Running", "Walking", "Hiking", "Treadmill run", "Treadmill walk", "Stair climber", "Manual labor",
     ]
 
     /// Whether `sportName` (a catalogue name, possibly free-typed) is an on-foot sport that should show a

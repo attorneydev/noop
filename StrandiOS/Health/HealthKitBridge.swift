@@ -1283,6 +1283,22 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
+    /// Remove our Health copy of the workout keyed by `startTs` (workout, then its tagged energy/distance samples),
+    /// then write back. Called with a re-timed workout's OLD start: the key follows the start, so the old copy
+    /// would otherwise linger until the orphan sweep. Scoped to this app's own source and key, like every delete here.
+    func removeWorkoutCopy(startTs: Int) async {
+        refreshAuthIfPreviouslyGranted()
+        guard auth == .authorized else { return }
+        let key = HealthWriteback.appleHealthWorkoutKey(startTs: startTs)
+        let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: HKSource.default()),
+            HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: [key]),
+        ])
+        _ = try? await store.deleteObjects(of: .workoutType(), predicate: pred)
+        await deleteWorkoutChildren(keys: [key])
+        _ = await writeBackAfterNewData()
+    }
+
     /// nil on a query error, so a failed read is never taken for "nothing there".
     private func ownSamples(of type: HKSampleType, matching pred: NSPredicate) async -> [HKSample]? {
         await withCheckedContinuation { cont in
