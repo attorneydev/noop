@@ -1287,10 +1287,13 @@ final class HealthKitBridge: ObservableObject {
     /// whose source is this app (`HKSource.default()` only), which clears the copies older builds left
     /// behind, then reruns the normal write-back so each workout gets exactly one tagged sample again.
     /// Returns how many samples were removed, or nil if the delete failed.
-    func removeAllNoopActiveEnergy(whoopStore: WhoopStore) async -> Int? {
-        guard auth == .authorized,
+    func removeAllNoopActiveEnergy() async -> Int? {
+        guard auth == .authorized, !syncing,
               let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return nil }
+        syncing = true   // same single-flight gate as writeBackAfterNewData
+        defer { finishHealthPass() }
+        guard let whoopStore = await repo.storeHandle() else { return nil }
         let pred = HKQuery.predicateForObjects(from: HKSource.default())
         let removed: Int
         do { removed = try await store.deleteObjects(of: type, predicate: pred) } catch { return nil }

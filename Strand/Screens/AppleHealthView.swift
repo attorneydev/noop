@@ -47,6 +47,8 @@ struct AppleHealthView: View {
     #if os(iOS)
     @EnvironmentObject private var health: HealthKitBridge
     @EnvironmentObject private var model: AppModel
+    @State private var confirmEnergyCleanup = false
+    @State private var energyCleanupResult: String?
     #endif
 
     // Imperial/Metric display preference (D#103). Weight and lean mass (stored kg) re-label to lb here;
@@ -467,6 +469,35 @@ struct AppleHealthView: View {
                     .buttonStyle(.bordered)
                     .tint(StrandPalette.metricCyan)
                     .disabled(health.syncing)
+
+                    // User-initiated only: removes the duplicate Active Energy older builds left in Health.
+                    Button {
+                        confirmEnergyCleanup = true
+                    } label: {
+                        Label("Remove duplicate NOOP calories from Apple Health", systemImage: "flame")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(StrandPalette.metricCyan)
+                    .disabled(health.syncing)
+                    .alert("Remove duplicate NOOP calories from Apple Health", isPresented: $confirmEnergyCleanup) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Remove", role: .destructive) {
+                            Task {
+                                if let n = await health.removeAllNoopActiveEnergy() {
+                                    energyCleanupResult = String(localized: "Removed \(n) entries.")
+                                } else {
+                                    energyCleanupResult = String(localized: "Couldn't remove them. Nothing was changed.")
+                                }
+                            }
+                        }
+                    } message: {
+                        Text("This deletes all Active Energy entries written by NOOP. Your Apple Watch, other apps, food, weight and NOOP's heart-rate and sleep entries are not touched.")
+                    }
+                    if let energyCleanupResult {
+                        Text(energyCleanupResult)
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
                 }
 
                 if let err = health.lastError {
