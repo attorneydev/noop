@@ -1224,7 +1224,7 @@ final class HealthKitBridge: ObservableObject {
     /// through its `HKWorkoutBuilder`; they stay in Health as orphans. So `writeWorkouts` tags each of
     /// them with the workout's own external UUID, and this function removes them by that key first
     /// (`deleteWorkoutChildren`). Samples written by an older build carry no key and cannot be reached
-    /// here; the user-initiated `removeAllNoopActiveEnergy` clears those.
+    /// here; the user-initiated `removeDuplicateNoopActiveEnergy` dedupes those.
     ///
     /// Note also that this reads. `authorizationStatus` reports SHARE permission only, and HealthKit
     /// does not let an app ask whether it may read. With write granted and read withheld the query
@@ -1283,11 +1283,13 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
-    /// User-initiated cleanup (Settings), never automatic. Deletes EVERY `activeEnergyBurned` sample
-    /// whose source is this app (`HKSource.default()` only), which clears the copies older builds left
-    /// behind, then reruns the normal write-back so each workout gets exactly one tagged sample again.
-    /// Returns how many samples were removed, or nil if the delete failed.
-    func removeAllNoopActiveEnergy() async -> Int? {
+    /// User-initiated cleanup, never automatic. Reads every `activeEnergyBurned` sample whose source is
+    /// this app (`HKSource.default()` only), groups them by (start, end, kcal rounded to 0.001) and
+    /// deletes all but ONE per group: the one already carrying `HKMetadataKeyExternalUUID`, else the
+    /// smallest UUID (HealthKit exposes no creation date, and the copies are identical anyway). Only samples that were read back and are exact duplicates of a kept
+    /// sample are deleted, so a workout older than the write-back window keeps its energy. Then reruns
+    /// the normal write-back. Returns (removed, kept), or nil if the read or a delete failed.
+    func removeDuplicateNoopActiveEnergy() async -> (removed: Int, kept: Int)? {
         guard auth == .authorized, !syncing,
               let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return nil }
@@ -1295,10 +1297,28 @@ final class HealthKitBridge: ObservableObject {
         defer { finishHealthPass() }
         guard let whoopStore = await repo.storeHandle() else { return nil }
         let pred = HKQuery.predicateForObjects(from: HKSource.default())
-        let removed: Int
-        do { removed = try await store.deleteObjects(of: type, predicate: pred) } catch { return nil }
+        let all: [HKQuantitySample]? = await withCheckedContinuation { (cont: CheckedContinuation<[HKQuantitySample]?, Never>) in
+            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: nil) { _, samples, error in
+                cont.resume(returning: error == nil ? (samples as? [HKQuantitySample] ?? []) : nil)
+            }
+            store.execute(q)
+        }
+        guard let all else { return nil }
+        let groups = Dictionary(grouping: all) { s in
+            "\(s.startDate.timeIntervalSince1970)|\(s.endDate.timeIntervalSince1970)|\((s.quantity.doubleValue(for: .kilocalorie()) * 1000).rounded())"
+        }
+        var doomed: [HKObject] = []
+        for (_, g) in groups where g.count > 1 {
+            let keep = g.first { $0.metadata?[HKMetadataKeyExternalUUID] != nil }
+                ?? g.min { $0.uuid.uuidString < $1.uuid.uuidString }!
+            doomed += g.filter { $0.uuid != keep.uuid }
+        }
+        for batch in stride(from: 0, to: doomed.count, by: 500) {
+            do { try await store.delete(Array(doomed[batch..<min(batch + 500, doomed.count)])) } catch { return nil }
+        }
         try? await writeBack(whoopStore: whoopStore)
-        return removed
+        return (doomed.count, groups.count)
     }
 
     private func writeWorkouts(whoopStore: WhoopStore, fromTs: Int, toTs: Int) async throws {

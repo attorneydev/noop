@@ -483,15 +483,15 @@ struct AppleHealthView: View {
                         Button("Cancel", role: .cancel) {}
                         Button("Remove", role: .destructive) {
                             Task {
-                                if let n = await health.removeAllNoopActiveEnergy() {
-                                    energyCleanupResult = String(localized: "Removed \(n) entries.")
+                                if let r = await health.removeDuplicateNoopActiveEnergy() {
+                                    energyCleanupResult = String(localized: "Removed \(r.removed) duplicate entries (kept \(r.kept)).")
                                 } else {
                                     energyCleanupResult = String(localized: "Couldn't remove them. Nothing was changed.")
                                 }
                             }
                         }
                     } message: {
-                        Text("This deletes all Active Energy entries written by NOOP. Your Apple Watch, other apps, food, weight and NOOP's heart-rate and sleep entries are not touched.")
+                        Text("This removes duplicate Active Energy entries written by NOOP and keeps one entry per workout. Your Apple Watch, other apps, food, weight and NOOP's heart-rate and sleep entries are not touched.")
                     }
                     if let energyCleanupResult {
                         Text(energyCleanupResult)
