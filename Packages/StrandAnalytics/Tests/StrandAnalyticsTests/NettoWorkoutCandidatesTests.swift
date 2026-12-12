@@ -1,0 +1,81 @@
+import XCTest
+@testable import StrandAnalytics
+
+/// Netto fork: floor, heat masking, gap splitting and ranking in front of the unchanged `AutoWorkoutDetector`.
+final class NettoWorkoutCandidatesTests: XCTestCase {
+    /// A multiple of 300 so heat windows line up with the series.
+    private let t0 = 1_000_000_200
+
+    /// 1 Hz series from consecutive `(minutes, bpm)` blocks, starting at `t0` plus `at` seconds.
+    private func series(_ blocks: [(min: Int, bpm: Int)], at: Int = 0) -> [(ts: Int, bpm: Int)] {
+        var out: [(ts: Int, bpm: Int)] = []
+        var t = t0 + at
+        for b in blocks { for _ in 0..<(b.min * 60) { out.append((t, b.bpm)); t += 1 } }
+        return out
+    }
+
+    private func heat(fromMin: Int, minutes: Int) -> [NettoWindow] {
+        (0..<(minutes / 5)).map {
+            NettoWindow(start: t0 + (fromMin + $0 * 5) * 60, meanHR: 120, stillShare: 0.6, skinMax: 37.0)
+        }
+    }
+
+    private func detect(_ hr: [(ts: Int, bpm: Int)], rest: Int = 44, max: Int = 188,
+                        windows: [NettoWindow] = []) -> [DetectedWorkout] {
+        NettoWorkoutCandidates.detect(hr: hr, restingBpm: rest, hrMax: max, windows: windows)
+    }
+
+    func testFloor() {
+        XCTAssertEqual(NettoWorkoutCandidates.floorBpm(restingBpm: 44, hrMax: 188), 102)
+        XCTAssertEqual(NettoWorkoutCandidates.floorBpm(restingBpm: 60, hrMax: 190), 112)
+        XCTAssertEqual(NettoWorkoutCandidates.floorBpm(restingBpm: 80, hrMax: 150), 110, "rest + 30 guard")
+        XCTAssertEqual(NettoWorkoutCandidates.floorBpm(restingBpm: 44, hrMax: nil), 74)
+    }
+
+    func testBelowFloorTwoHoursFindsNothing() {
+        XCTAssertTrue(detect(series([(120, 95)])).isEmpty)
+    }
+
+    func testOnlyBlocksAtOrAboveFloorSurvive() {
+        let rest = (min: 20, bpm: 80)
+        let hr = series([(20, 100), rest, (20, 104), rest, (20, 110), rest, (20, 150)])
+        let starts = detect(hr).map(\.startSec).sorted()
+        XCTAssertEqual(starts, [t0 + 40 * 60, t0 + 80 * 60, t0 + 120 * 60])
+        XCTAssertEqual(detect(hr, rest: 60, max: 190).map(\.startSec), [t0 + 120 * 60], "floor 112 keeps only the 150 block")
+    }
+
+    func testWindowEndsAtHeatStartAndHeatAloneIsNothing() {
+        let hr = series([(30, 130), (15, 120)])
+        let out = detect(hr, windows: heat(fromMin: 30, minutes: 15))
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out.first?.startSec, t0)
+        XCTAssertEqual(out.first?.endSec, t0 + 30 * 60 - 1)
+        XCTAssertTrue(detect(series([(15, 120)]), windows: heat(fromMin: 0, minutes: 15)).isEmpty)
+    }
+
+    func testShortDipDoesNotSplit() {
+        var s = series([(10, 130)])
+        s += (0..<80).map { (ts: t0 + 600 + $0, bpm: 80) }
+        s += (0..<600).map { (ts: t0 + 680 + $0, bpm: 130) }
+        XCTAssertEqual(detect(s).count, 1)
+    }
+
+    func testDataHoleIsNotBridged() {
+        let hr = series([(10, 130)]) + series([(10, 130)], at: 80 * 60)
+        XCTAssertTrue(detect(hr).isEmpty)
+    }
+
+    func testRankingPrefersLongSolidSessionOverShortLightOne() {
+        let big = DetectedWorkout(startSec: 0, endSec: 6420, avgBpm: 132, peakBpm: 170, durationMin: 107)
+        let small = DetectedWorkout(startSec: 9000, endSec: 9960, avgBpm: 104, peakBpm: 110, durationMin: 16)
+        XCTAssertEqual(NettoWorkoutCandidates.rank([small, big], floorBpm: 102), [big, small])
+    }
+
+    func testActiveKcalWeightsOverlapAndSkipsStillWindows() {
+        let moving = NettoWindow(start: t0, meanHR: 120, stillShare: 0.1, skinMax: nil)
+        let still = NettoWindow(start: t0 + 300, meanHR: 120, stillShare: 0.9, skinMax: nil)
+        let full = NettoBurn.activeKcal(meanHR: 120)
+        XCTAssertEqual(NettoWorkoutCandidates.activeKcal(windows: [moving, still], start: t0, end: t0 + 600), full, accuracy: 1e-9)
+        XCTAssertEqual(NettoWorkoutCandidates.activeKcal(windows: [moving], start: t0 + 150, end: t0 + 900), full / 2, accuracy: 1e-9)
+    }
+}

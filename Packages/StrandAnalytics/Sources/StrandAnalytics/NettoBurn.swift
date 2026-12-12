@@ -61,6 +61,12 @@ public enum NettoBurn {
         return Double(windowSeconds) / 60.0 * max(0, slopePerBpm * hr - interceptKcalPerMin)
     }
 
+    /// Active kcal one window credits: the HR curve, zero when the window was still.
+    static func windowActiveKcal(_ w: NettoWindow) -> Double {
+        if let s = w.stillShare, s >= stillGate { return 0 }
+        return activeKcal(meanHR: w.meanHR)
+    }
+
     public static func isHeatCandidate(_ w: NettoWindow) -> Bool {
         guard let t = w.skinMax, let s = w.stillShare else { return false }
         return t >= heatSkinC && s >= heatStillShare
@@ -72,8 +78,10 @@ public enum NettoBurn {
     ///   - spanSeconds: 86 400 (23/25 h on DST days) for a past day, the elapsed seconds for today.
     ///   - offsetPerDay: user calibration in kcal/day, scaled by `spanSeconds / 86 400`.
     ///   - confirmedHeat: spans the user confirmed as sauna/heat; active inside them becomes `heatRemoved`.
+    ///   - dismissedHeat: spans the user said were not heat; they are never listed as candidates again.
     public static func day(dayStart: Int, spanSeconds: Int, windows: [NettoWindow], bmrPerDay: Double,
-                           offsetPerDay: Double, confirmedHeat: [NettoSpan]) -> NettoDay? {
+                           offsetPerDay: Double, confirmedHeat: [NettoSpan],
+                           dismissedHeat: [NettoSpan] = []) -> NettoDay? {
         let dayEnd = dayStart + spanSeconds
         var active = 0.0, removed = 0.0
         var hrSlots = Set<Int>()
@@ -81,8 +89,7 @@ public enum NettoBurn {
         var open: (start: Int, end: Int, kcal: Double)?
         for w in windows.sorted(by: { $0.start < $1.start }) where w.start >= dayStart && w.start < dayEnd {
             if w.meanHR != nil { hrSlots.insert(w.start / windowSeconds) }
-            var a = activeKcal(meanHR: w.meanHR)
-            if let s = w.stillShare, s >= stillGate { a = 0 }
+            let a = windowActiveKcal(w)
             let end = w.start + windowSeconds
             let candidate = isHeatCandidate(w)
             if candidate, let o = open, o.end == w.start {
@@ -98,7 +105,7 @@ public enum NettoBurn {
         guard !hrSlots.isEmpty else { return nil }
         // A span that credited nothing (all windows at rest HR) is not worth a prompt.
         let unconfirmed = cands.filter { c in
-            c.kcal >= 1 && !confirmedHeat.contains(where: { c.start < $0.end && c.end > $0.start })
+            c.kcal >= 1 && !(confirmedHeat + dismissedHeat).contains(where: { c.start < $0.end && c.end > $0.start })
         }
         // Slots are counted inside the span only, so a half-elapsed slot at "now" does not overcount.
         let first = dayStart / windowSeconds, last = (dayEnd - 1) / windowSeconds

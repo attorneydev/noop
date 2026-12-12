@@ -488,14 +488,6 @@
     {
       "type": "platform_specific",
       "kind": "add-unpaired-function",
-      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::day/6#1",
-      "identity_sha256": "64a28d36823c160e675f4dccd625f1b710b4a606ba6e3cf453b7e3057aeec158",
-      "platform": "swift",
-      "rationale": "Netto fork display-layer per-day burn for the Energy screen and the Today Net Energy tile, which exist only in the Swift app; the stored activeKcalEst and its Kotlin twin are untouched and no stored value changes."
-    },
-    {
-      "type": "platform_specific",
-      "kind": "add-unpaired-function",
       "identity": "swift\u0000Packages/WhoopStore/Sources/WhoopStore/Reads.swift::nettoSlots/3#1",
       "identity_sha256": "1cf1caa159b00ee59d7dfb27fd9f6a841f4e34707fe6c7d3a3e79d03f8b0ee46",
       "platform": "swift",
@@ -588,6 +580,78 @@
       "identity_sha256": "a7ded17209384c6a2f6224611c49c7965bd98ba565f3e396247b50abee0a38d4",
       "platform": "swift",
       "rationale": "Computed sum on the Swift-only Netto display type (resting + active + offset); it is derived on read, stored nowhere and feeds no analytics value."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::day/7#1",
+      "identity_sha256": "50de9da45088c1423f0aa6228c8cc350d7055f7eeddfc9002835ecea934a9e55",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer per-day burn for the Energy screen and the Today Net Energy tile, which exist only in the Swift app; it now also takes the spans the user answered No to so they are not asked again; the stored activeKcalEst and its Kotlin twin are untouched and no stored value changes."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::windowActiveKcal/1#1",
+      "identity_sha256": "78d4b3361bc5bd9bf16c90df00b0f62df8cde56d44f915e0886c54803d98975a",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer helper that gives one 5-minute window's active kcal (the still-gated burn curve), shared by the Energy day total and the workout suggestion calories; Swift-only screens, no stored or analytics value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-file",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift",
+      "identity_sha256": "ef477200e0fdb0cfd67883769ec0673485da098f597335f8c6aa5dc307e0058e",
+      "platform": "swift",
+      "rationale": "Netto fork app-layer inputs for the opt-in workout suggestion card (stricter floor, heat masking, gap splitting, ranking) in front of the unchanged AutoWorkoutDetector; suggest-only, nothing stored, no Android counterpart."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::floorBpm/2#1",
+      "identity_sha256": "de22ec69d7fbf80caf370f5dad00235327bf5ec21e6ce778cb20235a4254dacc",
+      "platform": "swift",
+      "rationale": "Netto fork app-layer helper for the Swift workout suggestion card; it only chooses what the unchanged AutoWorkoutDetector is fed or how its candidates are ordered, and feeds no stored or analytics value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::detect/6#1",
+      "identity_sha256": "eb8cf4eec0294d5350368b8750416d20c93953c5b10cd7da2bde7056c0c22806",
+      "platform": "swift",
+      "rationale": "Netto fork app-layer helper for the Swift workout suggestion card; it only chooses what the unchanged AutoWorkoutDetector is fed or how its candidates are ordered, and feeds no stored or analytics value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::rank/2#1",
+      "identity_sha256": "d4480835c50ed14504deeb208d2c39192763d3e537e5590dfdd883168dbf51c9",
+      "platform": "swift",
+      "rationale": "Netto fork app-layer helper for the Swift workout suggestion card; it only chooses what the unchanged AutoWorkoutDetector is fed or how its candidates are ordered, and feeds no stored or analytics value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::activeKcal/3#1",
+      "identity_sha256": "8b69aea711c5e641cb9a165c61105c1c962e2e111d457a7bb31a33a0e01ebe93",
+      "platform": "swift",
+      "rationale": "Netto fork helper that sums the Energy burn's active kcal over a suggested workout window so the saved row matches the day total; Swift-only app layer, no stored analytics value changes, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::reserveShareTenths",
+      "identity_sha256": "7f1a4d615d626ca5486a74261e1ebf55dcb152e98acb6dd20bb2781f8b17539c",
+      "platform": "swift",
+      "rationale": "Netto fork tuning constant for the Swift workout suggestion card; it only shapes what the unchanged detector is fed and feeds no stored or analytics value, so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoWorkoutCandidates.swift::splitGapSeconds",
+      "identity_sha256": "adf522bb8b8de514e14760ed6d276688cc546fe6160f41aebe174e5f08c9f6a7",
+      "platform": "swift",
+      "rationale": "Netto fork tuning constant for the Swift workout suggestion card; it only shapes what the unchanged detector is fed and feeds no stored or analytics value, so Android has no constant to pair with."
     }
   ]
 }
