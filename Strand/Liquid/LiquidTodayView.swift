@@ -79,6 +79,12 @@ struct LiquidTodayView: View {
     /// strap whose history never offloads, where heart rate exists ONLY for the windows it was connected.
     @State private var hrSegments: [String] = []
     @State private var workouts: [WorkoutRow] = [] // newest-first
+    /// Netto: the workout row opened from the Today list (read-only detail sheet).
+    @State private var workoutDetail: WorkoutDetailTarget?
+    private struct WorkoutDetailTarget: Identifiable {
+        let row: WorkoutRow
+        var id: Int { row.startTs }
+    }
     /// #today-hosted-cards: the shared SleepModel that backs every SleepModel-derived hosted sleep card
     /// (Stages vs typical today; more to follow). Built ONCE in `load()` from the SAME inputs the Sleep tab
     /// uses (`SleepModel.build`), and only when a sleep-origin card is actually hosted — so a Today with no
@@ -470,6 +476,12 @@ struct LiquidTodayView: View {
         .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
+        }
+        .sheet(item: $workoutDetail) { target in
+            NavigationStack { WorkoutDetailView(row: target.row).environmentObject(repo) }
+                #if os(iOS)
+                .noopSheetPresentation(largeFirst: true)
+                #endif
         }
         .sheet(item: $guideSection) { section in
             NavigationStack { ScoringGuideView(initialSection: section, onClose: { guideSection = nil }) }
@@ -1558,15 +1570,20 @@ struct LiquidTodayView: View {
     private var lastWorkoutsSection: some View {
         VStack(spacing: 8) {
             sectionHead("LAST WORKOUTS", trailing: "\(workouts.count) total")
-            if let w = workouts.first {
-                NavigationLink(value: TabRoute.workouts) { workoutCard(w) }
-                    .buttonStyle(LiquidPressStyle())
-            } else {
+            // Netto: start/continue a manual workout from Today (same control as the Workouts screen).
+            WorkoutStartControl()
+            if workouts.isEmpty {
                 card {
                     Text("No workouts yet")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                // Every workout of the shown day, each opening its detail (the old card only showed the newest).
+                ForEach(workouts, id: \.startTs) { w in
+                    Button { workoutDetail = WorkoutDetailTarget(row: w) } label: { workoutCard(w) }
+                        .buttonStyle(LiquidPressStyle())
                 }
             }
         }
@@ -2131,7 +2148,7 @@ struct LiquidTodayView: View {
     }
 
     private func workoutSub(_ w: WorkoutRow) -> String {
-        var parts: [String] = []
+        var parts: [String] = [Date(timeIntervalSince1970: TimeInterval(w.startTs)).formatted(date: .omitted, time: .shortened)]
         let secs = w.durationS ?? Double(max(w.endTs - w.startTs, 0))
         parts.append("\(Int(secs / 60)) min")
         if let dm = w.distanceM, dm > 0 {

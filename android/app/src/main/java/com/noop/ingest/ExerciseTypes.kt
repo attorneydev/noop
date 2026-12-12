@@ -152,6 +152,7 @@ object ExerciseTypes {
         // Polo: as Horseback riding already does.
         "Polo" to EX.EXERCISE_TYPE_OTHER_WORKOUT,
         "Skydiving" to EX.EXERCISE_TYPE_OTHER_WORKOUT,
+        "Manual labor" to EX.EXERCISE_TYPE_OTHER_WORKOUT,
     )
 
     /** Types where a route makes sense -> GPS defaults on. */

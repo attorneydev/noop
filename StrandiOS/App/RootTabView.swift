@@ -278,6 +278,10 @@ struct RootTabView: View {
                     // session bar sits on top of the tab labels.
                     .padding(.bottom, NoopMetrics.tabBarClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                // Netto: the manual workout's bar; one bar at a time (the gym session wins). It observes
+                // AppModel itself, so this shell does not re-render at the 1 Hz HR tick.
+                ActiveWorkoutBar()
             }
         }
         .animation(.easeInOut(duration: 0.25), value: liftSession.isActive)

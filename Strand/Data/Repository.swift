@@ -3377,6 +3377,14 @@ final class Repository: ObservableObject {
             detectedDismissedTokens: dismissedDetectedSpans)
     }
 
+    /// Netto: the day-total active kcal inside `[start, end]` (nil when none), so a live workout's row
+    /// carries the same number the Energy screen counts rather than a separate Keytel estimate.
+    func nettoActiveKcal(start: Int, end: Int) async -> Double? {
+        let k = NettoWorkoutCandidates.activeKcal(windows: await nettoWindows(from: start, to: end),
+                                                  start: start, end: end)
+        return k > 0 ? k : nil
+    }
+
     /// SAVE a suggested window as a manual-style "Workout" (generic sport , we don't claim a sport we
     /// didn't classify). Built through the same `WorkoutSource.buildManualRow` the manual sheet uses, so
     /// it persists exactly like a hand-entered session under the strap source. After saving, the screen

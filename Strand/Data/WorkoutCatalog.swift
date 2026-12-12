@@ -143,6 +143,8 @@ enum WorkoutCatalog {
         Sport(name: "Parkour", isDistanceSport: false),
         Sport(name: "Polo", isDistanceSport: false),
         Sport(name: "Skydiving", isDistanceSport: false),
+        // Netto: physical work shifts (lifting, carrying, building). GPS off; twin of ExerciseTypes EXTRA.
+        Sport(name: "Manual labor", isDistanceSport: false),
         Sport(name: "Other", isDistanceSport: false),
     ]
 
