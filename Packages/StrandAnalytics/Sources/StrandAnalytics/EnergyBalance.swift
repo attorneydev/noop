@@ -5,12 +5,14 @@ public struct EnergyDay: Equatable, Sendable, Identifiable {
     public let day: String
     public var burned: Double?
     public let intake: Double?
-    /// Hours of this day with heart rate recorded; nil when unknown. Burned counts only recorded time.
+    /// Hours of this day with heart rate recorded; nil when unknown. 
     public var coverageHours: Double?
     /// True when `burned` is the imported export's full-day total rather than NOOP's HR estimate.
     public var isExportTotal = false
-    /// Resting kcal added to `burned` for unrecorded time; nil when none was added.
-    public var restingFillKcal: Double?
+    /// Netto breakdown behind `burned`; nil on export days and days without heart rate.
+    public var netto: NettoDay?
+    /// NOOP's own stored day estimate (`activeKcalEst`), shown beside the Netto figure; nil on export days.
+    public var noopKcal: Double?
 
     public init(day: String, burned: Double?, intake: Double?, coverageHours: Double? = nil) {
         self.day = day; self.burned = burned; self.intake = intake; self.coverageHours = coverageHours
@@ -65,18 +67,15 @@ public enum EnergyBalance {
     // why: below 60% of basal metabolism is far more likely a half-logged day than real eating, and it would read as a large false deficit.
     public static let minIntakeFractionOfBMR = 0.6
 
-    /// Adds resting burn for unrecorded time to days whose burned value is NOOP's HR estimate (which
-    /// only counts recorded intervals). Export days (full-day totals) and days without known coverage
-    /// or burned are untouched. `todayElapsedHours` is the span for `today`; other days span 24 h.
-    public static func fillResting(_ days: [EnergyDay], exportDays: Set<String>, bmrPerDay: Double,
-                                   today: String, todayElapsedHours: Double) -> [EnergyDay] {
+    /// Swaps NOOP's stored estimate for the Netto burn on days that have one. Export days (WHOOP's own
+    /// full-day totals) are flagged and left exactly as imported; days without a Netto figure keep NOOP's.
+    public static func applyNetto(_ days: [EnergyDay], netto: [String: NettoDay], exportDays: Set<String>) -> [EnergyDay] {
         days.map { d in
             var d = d
             if exportDays.contains(d.day) { d.isExportTotal = true; return d }
-            guard let burned = d.burned, let cov = d.coverageHours else { return d }
-            let span = d.day == today ? todayElapsedHours : 24.0
-            let fill = bmrPerDay / 24.0 * max(0, span - cov)
-            if fill > 0 { d.burned = burned + fill; d.restingFillKcal = fill }
+            d.noopKcal = d.burned
+            guard let n = netto[d.day] else { return d }
+            d.netto = n; d.burned = n.total; d.coverageHours = n.coverageHours
             return d
         }
     }

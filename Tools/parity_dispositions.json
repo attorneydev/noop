@@ -439,14 +439,6 @@
     },
     {
       "type": "platform_specific",
-      "kind": "add-unpaired-function",
-      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/EnergyBalance.swift::fillResting/5#1",
-      "identity_sha256": "1aec1985b5b7171b09e5492ab367a6f653aa86857a066515def018333195409d",
-      "platform": "swift",
-      "rationale": "Netto fork display-layer helper for the Energy screen, which exists only in the Swift app; it adds resting burn for unrecorded time to the shown burned value and changes no stored or analytics value, so Android has no function to pair with."
-    },
-    {
-      "type": "platform_specific",
       "kind": "add-unpaired-constant",
       "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/EnergyBalance.swift::minCoverageHours",
       "identity_sha256": "944ceee37b025e336a88fe572a83a6ffbe15a271a02f7a1904a721cc9e1535b7",
@@ -468,6 +460,134 @@
       "identity_sha256": "cd4b52639a298211b5f1408be1768fc88ad58da45a18ad48072428451a292728",
       "platform": "swift",
       "rationale": "Netto fork display-layer threshold for the Energy screen weight estimate, which exists only in the Swift app; it only decides which days the shown summary skips and feeds no stored or analytics value, so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/EnergyBalance.swift::applyNetto/3#1",
+      "identity_sha256": "dad84b5348eebd241a15cd06ae56ac2fbd92ce5adcf8b9fdd71b8b2d1fd6e240",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer helper for the Energy screen, which exists only in the Swift app; it swaps NOOP's stored day estimate for the Netto burn in the shown rows and changes no stored or analytics value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::activeKcal/1#1",
+      "identity_sha256": "401cfd7cbad312a5f35630826b83c07b70c47011df6f9be602461af539b847ad",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer burn curve for the Energy screen, which exists only in the Swift app; it is not Calories.estimateDayEnergy, feeds no stored or analytics value, and Android has no Energy screen to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::isHeatCandidate/1#1",
+      "identity_sha256": "7a78e2383dfc772976bddfbff07bcc4d988809ec42af400d615ee227e9397fd7",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer sauna/heat detector for the Energy screen, which exists only in the Swift app; it only flags spans for the user to confirm and feeds no stored or analytics value."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::day/6#1",
+      "identity_sha256": "64a28d36823c160e675f4dccd625f1b710b4a606ba6e3cf453b7e3057aeec158",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer per-day burn for the Energy screen and the Today Net Energy tile, which exist only in the Swift app; the stored activeKcalEst and its Kotlin twin are untouched and no stored value changes."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/WhoopStore/Sources/WhoopStore/Reads.swift::nettoSlots/3#1",
+      "identity_sha256": "1cf1caa159b00ee59d7dfb27fd9f6a841f4e34707fe6c7d3a3e79d03f8b0ee46",
+      "platform": "swift",
+      "rationale": "Netto fork read-only aggregate query for the Swift Energy screen: per-5-minute HR, stillness and skin-temperature summaries computed in SQLite. It writes nothing and adds no stored value, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::gapMinSeconds",
+      "identity_sha256": "daa713171204301b4a48a2ec55079f06f5ae6d2a61009a3e8dd0160a8a2799ef",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::heatSkinC",
+      "identity_sha256": "26f0409982a75fd5f003ecf97bf932defac978d520d734fa1c408fad1efd0143",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::heatStillShare",
+      "identity_sha256": "9cbf5396e6790460ebe2cc0290c084939fe69db722ef5245b2b884f6206e8572",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::interceptKcalPerMin",
+      "identity_sha256": "2d0e4cc74c9c8e712bb86b6f08fd71a50f926e48c877858cd38010d67cd89574",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::slopePerBpm",
+      "identity_sha256": "e2d6e2d6558a183e13f3a0bf5af258a247ed80c2141d3deced8e5ed632e1fffe",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::stillGate",
+      "identity_sha256": "f70f41845c6acf40be143ed9b2f30300c225130861fdef79f50695147e923f62",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::windowSeconds",
+      "identity_sha256": "94fa03d6ef830374ec697fc5da7a2bd3d0c03782f7f2afcfe43bca83188cf088",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer tuning constant for the Energy screen's burn estimate, which exists only in the Swift app; it feeds no stored or analytics value (the stored activeKcalEst and its Kotlin twin are untouched), so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/WhoopStore/Sources/WhoopStore/Reads.swift::stillThresholdG",
+      "identity_sha256": "662a399ef14d30299e04f5791e3878ea0d0128e3cb0231c0af899cd1b5948c12",
+      "platform": "swift",
+      "rationale": "Netto fork constant for the read-only 5-minute aggregate query behind the Swift-only Energy screen; it writes nothing and feeds no stored or analytics value, so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/WhoopStore/Sources/WhoopStore/Reads.swift::windowSeconds",
+      "identity_sha256": "2f4c1f06f037d660b5f668c6c2cb8bdf0b9ed202c7cee9fcdf6e0d67121598e2",
+      "platform": "swift",
+      "rationale": "Netto fork constant for the read-only 5-minute aggregate query behind the Swift-only Energy screen; it writes nothing and feeds no stored or analytics value, so Android has no constant to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-file",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift",
+      "identity_sha256": "49220bfbdbba406f39f1def34ff74ada2275d375b03c687f0391808b1ea70633",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer burn estimator used only by the Swift Energy screen and the Today Net Energy tile; the shared Calories.estimateDayEnergy, the stored activeKcalEst and the Kotlin twin are deliberately untouched, so there is nothing to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-property",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/NettoBurn.swift::total@property#1",
+      "identity_sha256": "a7ded17209384c6a2f6224611c49c7965bd98ba565f3e396247b50abee0a38d4",
+      "platform": "swift",
+      "rationale": "Computed sum on the Swift-only Netto display type (resting + active + offset); it is derived on read, stored nowhere and feeds no analytics value."
     }
   ]
 }

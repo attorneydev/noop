@@ -3,6 +3,24 @@ import Foundation
 import GRDB
 import WhoopProtocol
 
+/// Netto: one 5-minute slot of raw aggregates (see `WhoopStore.nettoSlots`).
+public struct NettoSlotAggregate: Sendable, Equatable {
+    public static let windowSeconds = 300
+    /// Gravity step under this (g) counts as still.
+    public static let stillThresholdG = 0.05
+    public let slot: Int
+    public let meanHR: Double?
+    public let hrCount: Int
+    public var stillShare: Double?
+    /// Highest raw skin-temperature register value in the slot (family-specific scale).
+    public var skinMaxRaw: Int?
+
+    public init(slot: Int, meanHR: Double?, hrCount: Int, stillShare: Double?, skinMaxRaw: Int?) {
+        self.slot = slot; self.meanHR = meanHR; self.hrCount = hrCount
+        self.stillShare = stillShare; self.skinMaxRaw = skinMaxRaw
+    }
+}
+
 /// One downsampled heart-rate point: the bucket's start (unix seconds) and the mean bpm over it.
 /// Returned by the `GROUP BY ts/bucket` aggregate so a day chart plots ~N-minute means instead of
 /// loading the raw ~1 Hz rows (a fully-worn 24h is ~86k samples).
@@ -113,6 +131,52 @@ extension WhoopStore {
             let c: Int = row["c"]
             let m: Int = row["m"]
             return (c, m)
+        }
+    }
+
+    /// Netto: per-5-minute aggregates of one device over `[from, to)`, computed in SQLite so the Energy
+    /// screen never materialises per-second rows. `slot` is `ts / 300`. HR, gravity stillness and skin
+    /// temperature come from three grouped scans merged here; a slot missing a stream has nil for it.
+    /// Stillness is the share of gravity steps in the slot whose L2 distance from the previous gravity
+    /// vector is under `NettoSlotAggregate.stillThresholdG`; the steps are not limited by the time gap
+    /// to the previous vector (that is the definition the owner's offline analysis used). A slot's first
+    /// step reaches back to the last vector of the previous slot, but not past the queried range.
+    public func nettoSlots(deviceId: String, from: Int, to: Int) async throws -> [NettoSlotAggregate] {
+        try syncRead { db in
+            var bySlot: [Int: NettoSlotAggregate] = [:]
+            let w = NettoSlotAggregate.windowSeconds
+            for r in try Row.fetchAll(db, sql: """
+                SELECT ts / ? AS slot, AVG(bpm) AS m, COUNT(*) AS n FROM hrSample
+                WHERE deviceId = ? AND ts >= ? AND ts < ? GROUP BY slot
+                """, arguments: [w, deviceId, from, to]) {
+                let slot: Int = r["slot"]
+                bySlot[slot] = NettoSlotAggregate(slot: slot, meanHR: r["m"], hrCount: r["n"], stillShare: nil, skinMaxRaw: nil)
+            }
+            for r in try Row.fetchAll(db, sql: """
+                SELECT ts / ? AS slot, AVG(d < ?) AS s FROM (
+                    SELECT ts,
+                           sqrt((x - LAG(x) OVER w) * (x - LAG(x) OVER w)
+                              + (y - LAG(y) OVER w) * (y - LAG(y) OVER w)
+                              + (z - LAG(z) OVER w) * (z - LAG(z) OVER w)) AS d
+                    FROM gravitySample WHERE deviceId = ? AND ts >= ? AND ts < ?
+                    WINDOW w AS (ORDER BY ts))
+                WHERE d IS NOT NULL GROUP BY slot
+                """, arguments: [w, NettoSlotAggregate.stillThresholdG, deviceId, from, to]) {
+                let slot: Int = r["slot"]
+                var a = bySlot[slot] ?? NettoSlotAggregate(slot: slot, meanHR: nil, hrCount: 0, stillShare: nil, skinMaxRaw: nil)
+                a.stillShare = r["s"]
+                bySlot[slot] = a
+            }
+            for r in try Row.fetchAll(db, sql: """
+                SELECT ts / ? AS slot, MAX(raw) AS m FROM skinTempSample
+                WHERE deviceId = ? AND ts >= ? AND ts < ? GROUP BY slot
+                """, arguments: [w, deviceId, from, to]) {
+                let slot: Int = r["slot"]
+                var a = bySlot[slot] ?? NettoSlotAggregate(slot: slot, meanHR: nil, hrCount: 0, stillShare: nil, skinMaxRaw: nil)
+                a.skinMaxRaw = r["m"]
+                bySlot[slot] = a
+            }
+            return bySlot.values.sorted { $0.slot < $1.slot }
         }
     }
 

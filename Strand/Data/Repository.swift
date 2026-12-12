@@ -1234,22 +1234,56 @@ final class Repository: ObservableObject {
         return parts.joined(separator: "|")
     }
 
-    /// Hours per day with at least one HR sample, in 5-minute slots, unioned over every raw HR namespace.
-    /// A day with no samples is absent (unknown), not 0.
-    func hrCoverageHours(from: String, to: String) async -> [String: Double] {
+    /// Netto burn per day in `from...to` (inclusive "yyyy-MM-dd", local days). Reads 5-minute aggregates
+    /// from SQLite per day, unioned over every raw HR namespace, and caches them per (day, HR fingerprint)
+    /// so only today and days whose heart rate changed are re-read. Days with no heart rate are absent.
+    func nettoDays(from: String, to: String, profile: UserProfile) async -> [String: NettoDay] {
         guard let store = await ensureStore(),
-              let start = Self.dayFormatter.date(from: from),
-              let end = Self.dayFormatter.date(from: to) else { return [:] }
-        let slot = 300
-        let lo = Int(start.timeIntervalSince1970)
-        let hi = Int(end.addingTimeInterval(2 * 86_400).timeIntervalSince1970)   // covers the last day + DST
-        var slots = Set<Int>()
-        for id in rawPhysiologyReadIds(store: store) {
-            slots.formUnion((try? await store.hrActiveBuckets(deviceId: id, from: lo, to: hi, bucketSeconds: slot)) ?? [])
+              let first = Self.dayFormatter.date(from: from),
+              let lastDay = Self.dayFormatter.date(from: to) else { return [:] }
+        let ids = rawPhysiologyReadIds(store: store)
+        let families = Self.skinTempFamilies(store: store, ids: ids)
+        let bmr = Calories.restingKcalPerDay(profile: profile)
+        let offset = NettoSettings.offsetKcalPerDay
+        let confirmed = NettoSettings.confirmedHeat
+        let cal = Calendar.current
+        let now = Date()
+        let today = Self.dayString(now)
+        var out: [String: NettoDay] = [:]
+        var cursor = cal.startOfDay(for: first)
+        let last = cal.startOfDay(for: lastDay)
+        while cursor <= last {
+            let key = Self.dayString(cursor)
+            guard let next = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
+            let lo = Int(cursor.timeIntervalSince1970), hi = Int(next.timeIntervalSince1970)
+            let fingerprint = await hrFingerprintUnion(from: lo, to: hi - 1)
+            var windows = await NettoWindowCache.shared.windows(day: key, fingerprint: fingerprint)
+            if windows == nil {
+                var merged: [Int: NettoWindow] = [:]
+                for id in ids {   // active strap first: it wins a shared slot
+                    let family = families[id] ?? .whoop5
+                    for a in (try? await store.nettoSlots(deviceId: id, from: lo, to: hi)) ?? [] {
+                        let w = NettoWindow(start: a.slot * NettoBurn.windowSeconds, meanHR: a.hrCount > 0 ? a.meanHR : nil,
+                                            stillShare: a.stillShare,
+                                            skinMax: a.skinMaxRaw.map { skinTempCelsius(raw: $0, family: family) })
+                        if let m = merged[a.slot] {
+                            merged[a.slot] = NettoWindow(start: m.start, meanHR: m.meanHR ?? w.meanHR,
+                                                         stillShare: m.stillShare ?? w.stillShare, skinMax: m.skinMax ?? w.skinMax)
+                        } else { merged[a.slot] = w }
+                    }
+                }
+                windows = merged.values.sorted { $0.start < $1.start }
+                await NettoWindowCache.shared.store(day: key, fingerprint: fingerprint, windows: windows ?? [])
+            }
+            // Today spans only the hours elapsed (floored at 1 h so a readout never rests on ~0 at midnight).
+            let span = key == today ? max(3600, min(hi - lo, Int(now.timeIntervalSince1970) - lo)) : hi - lo
+            if let d = NettoBurn.day(dayStart: lo, spanSeconds: span, windows: windows ?? [], bmrPerDay: bmr,
+                                     offsetPerDay: offset, confirmedHeat: confirmed) {
+                out[key] = d
+            }
+            cursor = next
         }
-        var perDay: [String: Int] = [:]
-        for b in slots { perDay[Self.dayString(Date(timeIntervalSince1970: Double(b * slot))), default: 0] += 1 }
-        return perDay.mapValues { Double($0 * slot) / 3600 }
+        return out
     }
 
     /// Days in `from...to` for which the imported export supplies `key` (the layer that beats computed values).
