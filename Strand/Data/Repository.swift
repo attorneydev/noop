@@ -3,6 +3,7 @@ import Combine
 import WhoopStore
 import WhoopProtocol
 import StrandAnalytics
+import StrandImport   // LiftingImporter ids, for in-place enrichment of imported strength rows
 import StrandDesign   // TrendPoint , the shared chart point type the Deep Timeline series uses
 
 /// Per-day sleep figures the WHOOP export carried verbatim (metricSeries rows written by
@@ -1193,14 +1194,21 @@ final class Repository: ObservableObject {
             return (try? await store.hrSamples(deviceId: deviceIds[0], from: from, to: to,
                                                limit: limit)) ?? []
         }
-        var byTs: [Int: HRSample] = [:]
+        var lists: [[HRSample]] = []
         for id in deviceIds {
-            for s in (try? await store.hrSamples(deviceId: id, from: from, to: to,
-                                                 limit: limit)) ?? [] where byTs[s.ts] == nil {
-                byTs[s.ts] = s
-            }
+            lists.append((try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? [])
         }
-        return byTs.values.sorted { $0.ts < $1.ts }
+        return await Self.mergeHRByTs(lists)
+    }
+
+    /// Dedup by ts (earlier list wins) and sort ascending. A day of 1 Hz HR is ~86k rows per namespace, so the
+    /// merge runs off the main actor (this repository is `@MainActor`) instead of stalling the first frames.
+    nonisolated private static func mergeHRByTs(_ lists: [[HRSample]]) async -> [HRSample] {
+        await Task.detached(priority: .userInitiated) {
+            var byTs: [Int: HRSample] = [:]
+            for l in lists { for s in l where byTs[s.ts] == nil { byTs[s.ts] = s } }
+            return byTs.values.sorted { $0.ts < $1.ts }
+        }.value
     }
 
     /// The most recent banked battery reading, for the stale-battery warning (#2556).
@@ -1350,13 +1358,11 @@ final class Repository: ObservableObject {
         guard ids.count != 1 else {
             return (try? await store.hrSamples(deviceId: deviceId, from: from, to: to, limit: limit)) ?? []
         }
-        var byTs: [Int: HRSample] = [:]
+        var lists: [[HRSample]] = []
         for id in ids {
-            for s in (try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? [] where byTs[s.ts] == nil {
-                byTs[s.ts] = s
-            }
+            lists.append((try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? [])
         }
-        return byTs.values.sorted { $0.ts < $1.ts }
+        return await Self.mergeHRByTs(lists)
     }
 
     /// R-R beats across the active physical WHOOP and canonical history. Exact duplicates are removed
@@ -3288,16 +3294,25 @@ final class Repository: ObservableObject {
         autoDismissedTokens: [String],
         detectedDismissedTokens: [String]
     ) -> DetectedWorkout? {
+        // Netto: callers pass candidates best first (`NettoWorkoutCandidates.rank`), not newest first
+        selectAutoDetectCandidates(candidates, autoDismissedTokens: autoDismissedTokens,
+                                   detectedDismissedTokens: detectedDismissedTokens).first
+    }
+
+    /// Every candidate that survives both dismissal contracts, order preserved (best first).
+    nonisolated static func selectAutoDetectCandidates(
+        _ candidates: [DetectedWorkout],
+        autoDismissedTokens: [String],
+        detectedDismissedTokens: [String]
+    ) -> [DetectedWorkout] {
         let exact = Set(autoDismissedTokens)
         let legacy = WorkoutSource.parseDismissedSpans(detectedDismissedTokens)
-        return candidates
-            .filter { candidate in
-                !exact.contains(autoDetectToken(candidate))
-                    && !legacy.contains { span in
-                        candidate.startSec < span.end && span.start < candidate.endSec
-                    }
-            }
-            .first   // Netto: callers pass candidates best first (`NettoWorkoutCandidates.rank`), not newest first
+        return candidates.filter { candidate in
+            !exact.contains(autoDetectToken(candidate))
+                && !legacy.contains { span in
+                    candidate.startSec < span.end && span.start < candidate.endSec
+                }
+        }
     }
 
     /// Hard cap on the dismissed-span list , a backstop so the UserDefaults array can't grow without
@@ -3340,12 +3355,18 @@ final class Repository: ObservableObject {
     /// Returns nil when the toggle is off, there's nothing to suggest, or detection finds nothing.
     /// PURE READ: never writes a workout. The window scans from `daysBack` days ago to now.
     func autoDetectCandidate(daysBack: Int = 2) async -> DetectedWorkout? {
-        guard PuffinExperiment.autoDetectWorkoutsEnabled else { return nil }
+        await autoDetectCandidates(daysBack: daysBack).first
+    }
+
+    /// Netto: ALL unsaved, undismissed candidates of the last `daysBack` days, best first (the Today rows).
+    /// Windows overlapping any existing row (manual, Sauna, lifting, imported, detected) are already dropped by
+    /// the detector's `savedSpans`. The 1 Hz mapping and the detection run OFF the main actor (~170k samples).
+    func autoDetectCandidates(daysBack: Int = 2) async -> [DetectedWorkout] {
+        guard PuffinExperiment.autoDetectWorkoutsEnabled else { return [] }
         let now = Int(Date().timeIntervalSince1970)
         let from = now - daysBack * 86_400
         let samples = await hrSamples(from: from, to: now, limit: 200_000)
-        guard samples.count >= 2 else { return nil }
-        let hr = samples.map { (ts: $0.ts, bpm: $0.bpm) }
+        guard samples.count >= 2 else { return [] }
 
         // Resting HR: most recent nightly RHR in range, else the detector's own default (60).
         let restingBpm = days.last(where: { $0.restingHr != nil })?.restingHr
@@ -3362,6 +3383,7 @@ final class Repository: ObservableObject {
         // Shadow candidates are compared only with manual/imported labels; legacy detector rows are not
         // ground truth. No shadow output can mutate the DB, visible card, daily scores or anything off-device.
         if TestCentre.active(.workouts), workoutsLog != nil {
+            let hr = samples.map { (ts: $0.ts, bpm: $0.bpm) }
             let (_, trace) = AutoWorkoutDetector.detectTrace(
                 hr: hr, restingBpm: restingBpm, motion: nil, savedSpans: savedSpans,
                 minimumSustainedMinutes: AutoWorkoutDetector.minSustainedMin,
@@ -3382,10 +3404,14 @@ final class Repository: ObservableObject {
             }
             // The trace above describes the upstream policy only; the card uses the Netto candidates below.
         }
-        let candidates = NettoWorkoutCandidates.detect(
-            hr: hr, restingBpm: restingBpm ?? AutoWorkoutDetector.defaultRestingHR, hrMax: hrMax,
-            windows: heatWindows, extraMasked: NettoSettings.confirmedHeat, savedSpans: savedSpans)
-        return Self.selectAutoDetectCandidate(
+        let resting = restingBpm ?? AutoWorkoutDetector.defaultRestingHR
+        let masked = NettoSettings.confirmedHeat
+        let candidates = await Task.detached(priority: .utility) {
+            NettoWorkoutCandidates.detect(
+                hr: samples.map { (ts: $0.ts, bpm: $0.bpm) }, restingBpm: resting, hrMax: hrMax,
+                windows: heatWindows, extraMasked: masked, savedSpans: savedSpans)
+        }.value
+        return Self.selectAutoDetectCandidates(
             candidates,
             autoDismissedTokens: autoDetectDismissedSpans,
             detectedDismissedTokens: dismissedDetectedSpans)
@@ -3431,7 +3457,8 @@ final class Repository: ObservableObject {
             windowSamples: samples, profile: p.userProfile, hrMax: Double(p.hrMax),
             restingHR: days.last(where: { $0.restingHr != nil })?.restingHr.map(Double.init),
             effortMethod: PuffinExperiment.effortMethod)
-        let kcal = sport == "Sauna" ? nil : await nettoActiveKcal(start: start, end: end)
+        // No strap HR in the window: keep a typed / stored kcal of the same window rather than dropping it.
+        let kcal = sport == "Sauna" ? nil : (await nettoActiveKcal(start: start, end: end) ?? (same ? old.energyKcal : nil))
         let isDetected = WorkoutSource.classify(old.source) == .detected
         let new = WorkoutRow(
             startTs: start, endTs: end, sport: sport, source: isDetected ? "manual" : old.source,
@@ -3440,7 +3467,12 @@ final class Repository: ObservableObject {
             strain: scored?.strain ?? (same ? old.strain : nil),
             distanceM: edited != nil ? edited?.distanceM : old.distanceM,
             zonesJSON: nil, notes: edited != nil ? edited?.notes : old.notes, steps: nil)
-        await saveManualWorkout(new, replacing: old)
+        if WorkoutSource.classify(old.source) == .lifting {
+            // Imported Hevy / Liftosaur rows live in their own namespace; enrich in place (never a strap-id copy).
+            _ = try? await ensureStore()?.upsertWorkouts([new], deviceId: LiftingImporter.sourceId)
+        } else {
+            await saveManualWorkout(new, replacing: old)
+        }
         if sport == "Sauna", !same {
             var spans = NettoSettings.confirmedHeat
             spans.removeAll { $0.start < old.endTs && $0.end > old.startTs }
@@ -3450,6 +3482,14 @@ final class Repository: ObservableObject {
         }
         if start != old.startTs { await healthWorkoutRetimed?(old.startTs) }
         return new
+    }
+
+    /// Save a hand-entered workout through `recomputeWorkout`, so it gets avg/min/max HR, Effort, zones and the
+    /// Netto kcal from the strap's own data like a re-timed row (typed values stay where the strap has none).
+    func addManualWorkout(_ row: WorkoutRow) async {
+        if await recomputeWorkout(row, start: row.startTs, end: row.endTs, edited: row) == nil {
+            await saveManualWorkout(row)
+        }
     }
 
     /// Wrist skin temperature (degrees C) over `[from, to]`, unioned over the raw HR namespaces (active strap first).
