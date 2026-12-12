@@ -255,7 +255,7 @@ enum LiquidRender {
             p.addLine(to: CGPoint(x: px(hi), y: py(values[hi])))
         }
         // Resolved ONCE, outside `curve()`. That closure is called twice per frame and this runs inside a
-        // 60fps TimelineView, so leaving the walk in there re-split the whole series 120 times a second for
+        // 30fps TimelineView, so leaving the walk in there re-split the whole series 60 times a second for
         // an answer that cannot change between strokes.
         // One run when nothing says otherwise, and that run is the exact path this drew before.
         var runs: [ClosedRange<Int>] = [0...(n - 1)]
@@ -267,7 +267,7 @@ enum LiquidRender {
         }
         var ctx = base
         // Built ONCE. The glint strokes the same geometry as the line under it, and this runs inside a
-        // 60fps TimelineView, so building it per stroke walked the whole series twice a frame for two
+        // 30fps TimelineView, so building it per stroke walked the whole series twice a frame for two
         // identical paths.
         let line = curve()
         ctx.stroke(line, with: .color(tint.opacity(0.9)), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
@@ -471,7 +471,10 @@ struct LiquidThread: View {
     }
 
     private var liveThread: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { tl in   // 60fps to flow smoothly on ProMotion
+        // Capped at 30fps: a thin line redrawn on the main thread needs no more. SwiftUI already stops an
+        // `.animation` timeline when the view is off-screen or the app is inactive; an explicit pause was
+        // measured as busier for the render server (see the gauge above), so none is added.
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
             let now = liquidSeconds(tl.date)
             Canvas { context, size in
                 LiquidRender.thread(context, size, values: bpm, now: now, tint: tint, segments: segments)

@@ -1161,18 +1161,10 @@ final class HealthKitBridge: ObservableObject {
         ])
         _ = try? await store.deleteObjects(of: type, predicate: pred)
 
-        let unit = HKUnit.count().unitDivided(by: .minute())
-        var samples: [HKQuantitySample] = []
-        samples.reserveCapacity(buckets.count)
-        for b in buckets {
-            let start = Date(timeIntervalSince1970: TimeInterval(b.ts))
-            // Span the bucket, clamped so a bucket at the window edge can't end in the future
-            // (HealthKit rejects future-dated samples).
-            let end = Date(timeIntervalSince1970: TimeInterval(min(b.ts + 60, nowTs)))
-            samples.append(HKQuantitySample(type: type,
-                                            quantity: .init(unit: unit, doubleValue: b.bpm),
-                                            start: start, end: max(start, end)))
-        }
+        // Built off the main actor: ~2.9k samples per run, ~20k on the first. Same values as before.
+        let samples = await Task.detached(priority: .utility) {
+            Self.heartRateSamples(type: type, buckets: buckets, nowTs: nowTs)
+        }.value
         // First run backfills ~20k samples (14 d × 1440/day); chunk the saves so no single HealthKit
         // transaction is oversized. Cursor only advances past what actually saved.
         var lastSaved = cursor
@@ -1186,6 +1178,19 @@ final class HealthKitBridge: ObservableObject {
             try await store.save(chunk)
             lastSaved = max(lastSaved, chunkTs.last ?? lastSaved)
             UserDefaults.standard.set(lastSaved, forKey: hrWriteCursorKey)
+        }
+    }
+
+    nonisolated private static func heartRateSamples(type: HKQuantityType, buckets: [HRBucket],
+                                                     nowTs: Int) -> [HKQuantitySample] {
+        let unit = HKUnit.count().unitDivided(by: .minute())
+        return buckets.map { b in
+            let start = Date(timeIntervalSince1970: TimeInterval(b.ts))
+            // Span the bucket, clamped so a bucket at the window edge can't end in the future
+            // (HealthKit rejects future-dated samples).
+            let end = Date(timeIntervalSince1970: TimeInterval(min(b.ts + 60, nowTs)))
+            return HKQuantitySample(type: type, quantity: .init(unit: unit, doubleValue: b.bpm),
+                                    start: start, end: max(start, end))
         }
     }
 
@@ -1215,18 +1220,11 @@ final class HealthKitBridge: ObservableObject {
     /// A workout of ours with no external UUID at all is LEFT ALONE. It cannot be matched against the
     /// store, so deleting it would be guessing, and the #1503 sweep already exists for that class.
     ///
-    /// ONE assumption this rests on, and it is newly load-bearing: that deleting an `HKWorkout` also
-    /// removes the energy and distance samples `writeWorkouts` attached through its `HKWorkoutBuilder`.
-    /// The key-based delete already assumed it, but harmlessly, because every delete there is followed
-    /// immediately by a rewrite of the same key, so a surviving child is replaced rather than stranded.
-    /// An orphan is deleted and NOT rewritten, so if the assumption is wrong its children are left in
-    /// Health attributed to us with no workout above them, and nothing here will ever collect them.
-    ///
-    /// There is no fallback handle. `builder.addMetadata` puts the external UUID on the WORKOUT; the
-    /// samples go through `builder.addSamples` carrying no metadata at all, so they cannot be found by
-    /// key. Finding them by type and range instead would sweep `activeEnergyBurned` written by our own
-    /// vitals path and by every other source, which is precisely the blind range delete this function
-    /// exists to avoid. Verifying the assumption needs a device (#2210).
+    /// Deleting an `HKWorkout` does NOT delete the energy and distance samples `writeWorkouts` attached
+    /// through its `HKWorkoutBuilder`; they stay in Health as orphans. So `writeWorkouts` tags each of
+    /// them with the workout's own external UUID, and this function removes them by that key first
+    /// (`deleteWorkoutChildren`). Samples written by an older build carry no key and cannot be reached
+    /// here; the user-initiated `removeDuplicateNoopActiveEnergy` dedupes those.
     ///
     /// Note also that this reads. `authorizationStatus` reports SHARE permission only, and HealthKit
     /// does not let an app ask whether it may read. With write granted and read withheld the query
@@ -1263,7 +1261,64 @@ final class HealthKitBridge: ObservableObject {
             store.execute(q)
         }
         guard !orphans.isEmpty else { return }
+        await deleteWorkoutChildren(keys: orphans.compactMap { $0.metadata?[HKMetadataKeyExternalUUID] as? String })
         _ = try? await store.delete(orphans)
+    }
+
+    /// Delete the active-energy and distance samples THIS app attached to workouts carrying [keys].
+    /// Predicate per type: `HKQuery.predicateForObjects(from: HKSource.default())` AND
+    /// `HKMetadataKeyExternalUUID in keys` (all keys start with `noop:workout:`). Another source's
+    /// samples fail the source clause regardless of their metadata, so Apple Watch, Yazio and WHOOP
+    /// samples are unreachable. Failures are non-fatal, as for every other delete here.
+    private func deleteWorkoutChildren(keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        let ids: [HKQuantityTypeIdentifier] = [.activeEnergyBurned, .distanceWalkingRunning, .distanceCycling]
+        let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: HKSource.default()),
+            HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: keys),
+        ])
+        for id in ids {
+            guard let t = HKQuantityType.quantityType(forIdentifier: id) else { continue }
+            _ = try? await store.deleteObjects(of: t, predicate: pred)
+        }
+    }
+
+    /// User-initiated cleanup, never automatic. Reads every `activeEnergyBurned` sample whose source is
+    /// this app (`HKSource.default()` only), groups them by (start, end, kcal rounded to 0.001) and
+    /// deletes all but ONE per group: the one already carrying `HKMetadataKeyExternalUUID`, else the
+    /// smallest UUID (HealthKit exposes no creation date, and the copies are identical anyway). Only samples that were read back and are exact duplicates of a kept
+    /// sample are deleted, so a workout older than the write-back window keeps its energy. Then reruns
+    /// the normal write-back. Returns (removed, kept), or nil if the read or a delete failed.
+    func removeDuplicateNoopActiveEnergy() async -> (removed: Int, kept: Int)? {
+        guard auth == .authorized, !syncing,
+              let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+              store.authorizationStatus(for: type) == .sharingAuthorized else { return nil }
+        syncing = true   // same single-flight gate as writeBackAfterNewData
+        defer { finishHealthPass() }
+        guard let whoopStore = await repo.storeHandle() else { return nil }
+        let pred = HKQuery.predicateForObjects(from: HKSource.default())
+        let all: [HKQuantitySample]? = await withCheckedContinuation { (cont: CheckedContinuation<[HKQuantitySample]?, Never>) in
+            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: nil) { _, samples, error in
+                cont.resume(returning: error == nil ? (samples as? [HKQuantitySample] ?? []) : nil)
+            }
+            store.execute(q)
+        }
+        guard let all else { return nil }
+        let groups = Dictionary(grouping: all) { s in
+            "\(s.startDate.timeIntervalSince1970)|\(s.endDate.timeIntervalSince1970)|\((s.quantity.doubleValue(for: .kilocalorie()) * 1000).rounded())"
+        }
+        var doomed: [HKObject] = []
+        for (_, g) in groups where g.count > 1 {
+            let keep = g.first { $0.metadata?[HKMetadataKeyExternalUUID] != nil }
+                ?? g.min { $0.uuid.uuidString < $1.uuid.uuidString }!
+            doomed += g.filter { $0.uuid != keep.uuid }
+        }
+        for batch in stride(from: 0, to: doomed.count, by: 500) {
+            do { try await store.delete(Array(doomed[batch..<min(batch + 500, doomed.count)])) } catch { return nil }
+        }
+        try? await writeBack(whoopStore: whoopStore)
+        return (doomed.count, groups.count)
     }
 
     private func writeWorkouts(whoopStore: WhoopStore, fromTs: Int, toTs: Int) async throws {
@@ -1310,6 +1365,8 @@ final class HealthKitBridge: ObservableObject {
                                         allowedValues: rows.map(key)),
         ])
         _ = try? await store.deleteObjects(of: .workoutType(), predicate: pred)
+        // The workout delete leaves its attached energy/distance samples behind, so remove them by key too.
+        await deleteWorkoutChildren(keys: rows.map(key))
 
         for row in rows {
             let start = Date(timeIntervalSince1970: TimeInterval(row.startTs))
@@ -1326,14 +1383,16 @@ final class HealthKitBridge: ObservableObject {
                    let t = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
                    store.authorizationStatus(for: t) == .sharingAuthorized {
                     extras.append(HKQuantitySample(type: t, quantity: .init(unit: .kilocalorie(), doubleValue: kcal),
-                                                   start: start, end: end))
+                                                   start: start, end: end,
+                                                   metadata: [HKMetadataKeyExternalUUID: key(row)]))
                 }
                 if let meters = row.distanceM, meters > 0,
                    let id = Self.distanceTypeId(forSport: row.sport),
                    let t = HKQuantityType.quantityType(forIdentifier: id),
                    store.authorizationStatus(for: t) == .sharingAuthorized {
                     extras.append(HKQuantitySample(type: t, quantity: .init(unit: .meter(), doubleValue: meters),
-                                                   start: start, end: end))
+                                                   start: start, end: end,
+                                                   metadata: [HKMetadataKeyExternalUUID: key(row)]))
                 }
                 if !extras.isEmpty { try await builder.addSamples(extras) }
                 try await builder.endCollection(at: end)

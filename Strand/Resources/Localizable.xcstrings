@@ -160637,6 +160637,238 @@
         }
       }
     },
+    "Remove duplicate NOOP calories from Apple Health": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Doppelte NOOP-Kalorien aus Apple Health entfernen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar calorías duplicadas de NOOP de Apple Health"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer les calories NOOP en double d'Apple Santé"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi le calorie NOOP duplicate da Apple Salute"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuń zduplikowane kalorie NOOP z Apple Zdrowie"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remover calorias duplicadas do NOOP do Apple Saúde"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить дубликаты калорий NOOP из Apple Здоровье"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从“健康”中移除重复的 NOOP 卡路里"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從「健康」移除重複的 NOOP 卡路里"
+          }
+        }
+      }
+    },
+    "This removes duplicate Active Energy entries written by NOOP and keeps one entry per workout. Your Apple Watch, other apps, food, weight and NOOP's heart-rate and sleep entries are not touched.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dadurch werden doppelte von NOOP geschriebene Einträge für aktive Energie entfernt; pro Training bleibt einer erhalten. Deine Apple Watch, andere Apps, Ernährung, Gewicht sowie die Herzfrequenz- und Schlafeinträge von NOOP bleiben unberührt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se eliminan las entradas duplicadas de Energía activa escritas por NOOP y se conserva una por entrenamiento. Tu Apple Watch, otras apps, la alimentación, el peso y las entradas de frecuencia cardíaca y sueño de NOOP no se tocan."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cela supprime les entrées d'énergie active en double écrites par NOOP et en conserve une par séance. Votre Apple Watch, les autres apps, l'alimentation, le poids et les entrées de fréquence cardiaque et de sommeil de NOOP ne sont pas modifiés."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vengono rimosse le voci duplicate di Energia attiva scritte da NOOP, mantenendone una per allenamento. Apple Watch, altre app, alimentazione, peso e le voci di frequenza cardiaca e sonno di NOOP non vengono toccati."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuwa zduplikowane wpisy Aktywnej energii zapisane przez NOOP i zachowuje jeden wpis na trening. Twój Apple Watch, inne aplikacje, jedzenie, waga oraz wpisy tętna i snu zapisane przez NOOP nie zostaną zmienione."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove as entradas duplicadas de Energia ativa escritas pelo NOOP e mantém uma por treino. O seu Apple Watch, outras apps, alimentação, peso e as entradas de frequência cardíaca e sono do NOOP não são alterados."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удаляются дубликаты записей об активной энергии, сделанных NOOP; для каждой тренировки остаётся одна запись. Apple Watch, другие приложения, питание, вес, а также записи NOOP о пульсе и сне не затрагиваются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将移除 NOOP 写入的重复活动能量记录，每次锻炼保留一条。你的 Apple Watch、其他 App、饮食、体重，以及 NOOP 的心率和睡眠记录不会受到影响。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這會移除 NOOP 寫入的重複活動能量記錄，每次體能訓練保留一筆。你的 Apple Watch、其他 App、飲食、體重，以及 NOOP 的心率和睡眠記錄不會受到影響。"
+          }
+        }
+      }
+    },
+    "Removed %lld duplicate entries (kept %lld).": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld doppelte Einträge entfernt (%lld behalten)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se eliminaron %lld entradas duplicadas (se conservaron %lld)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld entrées en double supprimées (%lld conservées)."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimosse %lld voci duplicate (%lld mantenute)."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usunięto zduplikowane wpisy: %lld (zachowano: %lld)."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removidas %lld entradas duplicadas (mantidas %lld)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалено дубликатов: %lld (оставлено: %lld)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 条重复记录（保留 %lld 条）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 筆重複記錄（保留 %lld 筆）。"
+          }
+        }
+      }
+    },
+    "Couldn't remove them. Nothing was changed.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernen nicht möglich. Es wurde nichts geändert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron eliminar. No se cambió nada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de les supprimer. Rien n'a été modifié."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile rimuoverle. Non è stato modificato nulla."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie udało się usunąć. Nic nie zmieniono."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível remover. Nada foi alterado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось удалить. Ничего не изменено."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移除。未做任何更改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法移除。未做任何更改。"
+          }
+        }
+      }
+    },
     "Sync now": {
       "localizations": {
         "de": {
