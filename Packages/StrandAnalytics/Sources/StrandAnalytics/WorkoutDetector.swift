@@ -669,6 +669,15 @@ public enum Calories {
         return max(0.0, bmr) / 86_400.0
     }
 
+    /// Resting energy per day (kcal) for `profile`, with the same unset-profile defaults and coefficients
+    /// `estimateDayEnergy` uses. Netto's Energy screen fills unrecorded time with it.
+    public static func restingKcalPerDay(profile: UserProfile) -> Double {
+        restingKcalPerS(resolveCoeffs(profile.sex),
+                        weightKg: profile.weightKg > 0 ? profile.weightKg : 70.0,
+                        heightCm: profile.heightCm > 0 ? profile.heightCm : 170.0,
+                        age: profile.age > 0 ? profile.age : 30.0) * 86_400.0
+    }
+
     /// Uth–Sørensen VO2max estimate (ml·kg⁻¹·min⁻¹) ≈ 15.3 · HRmax / HRrest. Returns nil when no
     /// usable resting HR — the caller then keeps the base (fitness-blind) Keytel model, so a strap
     /// with no resting baseline is scored exactly as before. A function of HRmax + resting HR ONLY,

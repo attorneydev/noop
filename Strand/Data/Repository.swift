@@ -1252,6 +1252,16 @@ final class Repository: ObservableObject {
         return perDay.mapValues { Double($0 * slot) / 3600 }
     }
 
+    /// Days in `from...to` for which the imported export supplies `key` (the layer that beats computed values).
+    func importedMetricDays(key: String, from: String, to: String) async -> Set<String> {
+        guard let store = await ensureStore() else { return [] }
+        var out = Set<String>()
+        for id in importedReadIds {
+            for p in (try? await store.metricSeries(deviceId: id, key: key, from: from, to: to)) ?? [] { out.insert(p.day) }
+        }
+        return out
+    }
+
     func hrSamples(from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
         guard let store = await ensureStore() else { return [] }
         // UNION the active strap + canonical so the HR trend renders whether the landed day's raw sits under

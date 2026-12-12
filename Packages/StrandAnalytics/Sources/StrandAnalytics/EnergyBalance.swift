@@ -3,10 +3,14 @@ import Foundation
 /// One calendar day of energy balance. `net` is intake − burned: negative is a deficit.
 public struct EnergyDay: Equatable, Sendable, Identifiable {
     public let day: String
-    public let burned: Double?
+    public var burned: Double?
     public let intake: Double?
     /// Hours of this day with heart rate recorded; nil when unknown. Burned counts only recorded time.
     public var coverageHours: Double?
+    /// True when `burned` is the imported export's full-day total rather than NOOP's HR estimate.
+    public var isExportTotal = false
+    /// Resting kcal added to `burned` for unrecorded time; nil when none was added.
+    public var restingFillKcal: Double?
 
     public init(day: String, burned: Double?, intake: Double?, coverageHours: Double? = nil) {
         self.day = day; self.burned = burned; self.intake = intake; self.coverageHours = coverageHours
@@ -23,8 +27,12 @@ public struct EnergyDay: Equatable, Sendable, Identifiable {
 public struct EnergySummary: Equatable, Sendable {
     public let netKcal: Double
     public let countedDays: Int
+    /// Complete days left out because the strap recorded under `EnergyBalance.minCoverageHours`.
+    public let lowCoverageDays: Int
 
-    public init(netKcal: Double, countedDays: Int) { self.netKcal = netKcal; self.countedDays = countedDays }
+    public init(netKcal: Double, countedDays: Int, lowCoverageDays: Int = 0) {
+        self.netKcal = netKcal; self.countedDays = countedDays; self.lowCoverageDays = lowCoverageDays
+    }
 
     public var kg: Double { netKcal / EnergyBalance.kcalPerKg }
 }
@@ -46,10 +54,37 @@ public enum EnergyBalance {
     /// The common rule of thumb for the energy in one kilogram of body fat.
     public static let kcalPerKg = 7_700.0
 
-    /// Net energy summed over days that have both values, leaving out `today` (still in progress).
+    /// Strap days with less recorded time than this are left out of the weight estimate: the resting
+    /// fill assumes rest, so a mostly unrecorded day would hide its activity.
+    public static let minCoverageHours = 18.0
+
+    /// Adds resting burn for unrecorded time to days whose burned value is NOOP's HR estimate (which
+    /// only counts recorded intervals). Export days (full-day totals) and days without known coverage
+    /// or burned are untouched. `todayElapsedHours` is the span for `today`; other days span 24 h.
+    public static func fillResting(_ days: [EnergyDay], exportDays: Set<String>, bmrPerDay: Double,
+                                   today: String, todayElapsedHours: Double) -> [EnergyDay] {
+        days.map { d in
+            var d = d
+            if exportDays.contains(d.day) { d.isExportTotal = true; return d }
+            guard let burned = d.burned, let cov = d.coverageHours else { return d }
+            let span = d.day == today ? todayElapsedHours : 24.0
+            let fill = bmrPerDay / 24.0 * max(0, span - cov)
+            if fill > 0 { d.burned = burned + fill; d.restingFillKcal = fill }
+            return d
+        }
+    }
+
+    /// Net energy summed over days that have both values, leaving out `today` (still in progress) and
+    /// strap days recorded under `minCoverageHours` (counted in `lowCoverageDays`).
     public static func summary(_ days: [EnergyDay], excluding today: String) -> EnergySummary {
-        let nets = days.filter { $0.day != today }.compactMap(\.net)
-        return EnergySummary(netKcal: nets.reduce(0, +), countedDays: nets.count)
+        var nets: [Double] = []
+        var low = 0
+        for d in days where d.day != today {
+            guard let net = d.net else { continue }
+            if !d.isExportTotal, let c = d.coverageHours, c < minCoverageHours { low += 1; continue }
+            nets.append(net)
+        }
+        return EnergySummary(netKcal: nets.reduce(0, +), countedDays: nets.count, lowCoverageDays: low)
     }
 
     private static let fmt: DateFormatter = {

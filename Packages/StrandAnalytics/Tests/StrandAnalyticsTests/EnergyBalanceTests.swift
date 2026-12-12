@@ -52,4 +52,49 @@ final class EnergyBalanceTests: XCTestCase {
         XCTAssertEqual(EnergySummary(netKcal: -7_700, countedDays: 7).kg, -1, accuracy: 1e-9)
         XCTAssertEqual(EnergySummary(netKcal: 3_850, countedDays: 7).kg, 0.5, accuracy: 1e-9)
     }
+
+    private func fill(_ days: [EnergyDay], export: Set<String> = []) -> [EnergyDay] {
+        EnergyBalance.fillResting(days, exportDays: export, bmrPerDay: 2400, today: "2026-12-04", todayElapsedHours: 12)
+    }
+
+    func testFillOnPastDayUses24Hours() {
+        let d = fill([EnergyDay(day: "2026-12-01", burned: 1500, intake: 2000, coverageHours: 20)])[0]
+        XCTAssertEqual(d.restingFillKcal ?? 0, 400, accuracy: 1e-9)   // 4 h × 100 kcal/h
+        XCTAssertEqual(d.burned ?? 0, 1900, accuracy: 1e-9)
+        XCTAssertEqual(d.net ?? 0, 100, accuracy: 1e-9)
+    }
+
+    func testFillOnTodayUsesElapsedHours() {
+        let d = fill([EnergyDay(day: "2026-12-04", burned: 800, intake: nil, coverageHours: 9)])[0]
+        XCTAssertEqual(d.restingFillKcal ?? 0, 300, accuracy: 1e-9)   // (12 − 9) h × 100
+        XCTAssertEqual(d.burned ?? 0, 1100, accuracy: 1e-9)
+    }
+
+    func testNoFillOnExportDays() {
+        let d = fill([EnergyDay(day: "2026-12-01", burned: 2500, intake: 2000, coverageHours: 5)],
+                     export: ["2026-12-01"])[0]
+        XCTAssertNil(d.restingFillKcal)
+        XCTAssertEqual(d.burned, 2500)
+        XCTAssertTrue(d.isExportTotal)
+    }
+
+    func testNoFillWithoutCoverageOrBurned() {
+        let out = fill([EnergyDay(day: "2026-12-01", burned: 1500, intake: 2000),
+                        EnergyDay(day: "2026-12-02", burned: nil, intake: 2000, coverageHours: 3)])
+        XCTAssertEqual(out.map(\.burned), [1500, nil])
+        XCTAssertEqual(out.map(\.restingFillKcal), [nil, nil])
+    }
+
+    func testSummaryLeavesOutLowCoverageStrapDaysButKeepsExport() {
+        var exp = EnergyDay(day: "2026-12-03", burned: 2500, intake: 2000, coverageHours: 2)
+        exp.isExportTotal = true
+        let days = [
+            EnergyDay(day: "2026-12-01", burned: 2500, intake: 2000, coverageHours: 18),   // counted, -500
+            EnergyDay(day: "2026-12-02", burned: 2500, intake: 2000, coverageHours: 17.9), // left out
+            exp,                                                                           // counted, -500
+            EnergyDay(day: "2026-12-04", burned: 100, intake: 0, coverageHours: 1),        // today
+        ]
+        XCTAssertEqual(EnergyBalance.summary(days, excluding: "2026-12-04"),
+                       EnergySummary(netKcal: -1000, countedDays: 2, lowCoverageDays: 1))
+    }
 }

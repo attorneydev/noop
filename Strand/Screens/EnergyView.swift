@@ -145,6 +145,11 @@ struct EnergyView: View {
                     Text("\(Self.signed(summary.netKcal)) kcal net · \(summary.countedDays) of \(pastDayCount) days logged")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textSecondary)
+                    if summary.lowCoverageDays > 0 {
+                        Text("Days left out: \(summary.lowCoverageDays) (under \(Int(EnergyBalance.minCoverageHours)) h recorded)")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
                 } else {
                     Text("—")
                         .font(StrandFont.rounded(40, weight: .bold))
@@ -166,7 +171,7 @@ struct EnergyView: View {
         let now = Date()
         today = Repository.dayString(now)
         let from = Repository.dayString(now.addingTimeInterval(-Double(Self.windowDays - 1) * 86_400))
-        allDays = await repo.energyDays(from: from, to: today, lookback: Self.windowDays + 1)
+        allDays = await repo.energyDays(from: from, to: today, lookback: Self.windowDays + 1, profile: model.profile.userProfile)
         loaded = true
     }
 
@@ -207,11 +212,24 @@ struct EnergyView: View {
     fileprivate static func date(_ day: String) -> Date? { dayParser.date(from: day) }
 }
 
+extension ProfileStore {
+    /// The analytics-layer profile, built the same way the engine builds it for `estimateDayEnergy`.
+    var userProfile: UserProfile {
+        UserProfile(weightKg: weightKg, heightCm: heightCm, age: Double(age), sex: sex, stepTicksPerStep: stepTicksPerStep)
+    }
+}
+
+/// Hours elapsed in the local day so far, floored at 1 so a readout never divides by ~0 at midnight.
+fileprivate func elapsedHoursToday(_ now: Date = Date()) -> Double {
+    max(1.0, min(24.0, now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 3600))
+}
+
 extension Repository {
     /// Netto: burned vs eaten per day — the one read both the Energy screen and the Today Net Energy tile
     /// use, so the two can never disagree. Burned is the imported WHOOP export's day total where it exists,
     /// else NOOP's HR estimate (`exploreSeries` layering); never Apple Health active energy.
-    func energyDays(from: String, to: String, lookback: Int) async -> [EnergyDay] {
+    /// Unrecorded time is filled with resting burn (`EnergyBalance.fillResting`) on HR-estimate days.
+    func energyDays(from: String, to: String, lookback: Int, profile: UserProfile) async -> [EnergyDay] {
         async let burned = exploreSeries(key: "energy_kcal", source: "my-whoop", days: lookback)
         async let intake = series(key: "calories_in", source: "apple-health", days: lookback)
         async let csvIntake = series(key: "calories_in", source: "nutrition-csv", days: lookback)
@@ -219,7 +237,11 @@ extension Repository {
                                       from: from, to: to)
         let coverage = await hrCoverageHours(from: from, to: to)
         for i in days.indices { days[i].coverageHours = coverage[days[i].day] }
-        return days
+        let now = Date()
+        return EnergyBalance.fillResting(days,
+                                         exportDays: await importedMetricDays(key: "energy_kcal", from: from, to: to),
+                                         bmrPerDay: Calories.restingKcalPerDay(profile: profile),
+                                         today: Self.dayString(now), todayElapsedHours: elapsedHoursToday(now))
     }
 }
 
@@ -321,13 +343,6 @@ private struct EnergyCharts: View {
         }
     }
 
-    /// Hours elapsed in the local day so far, floored at 1 so the readout never divides by ~0 at midnight.
-    private static func elapsedHoursToday() -> Double {
-        let now = Date()
-        let start = Calendar.current.startOfDay(for: now)
-        return max(1.0, min(24.0, now.timeIntervalSince(start) / 3600))
-    }
-
     /// The values behind the tapped (or latest) day.
     private var readout: some View {
         let day = readoutPoint?.day
@@ -344,8 +359,13 @@ private struct EnergyCharts: View {
             if let h = day?.coverageHours, let d = day {
                 // Today is compared against the hours it has HAD, not 24: at noon a fully worn strap
                 // would otherwise read "12 of 24 h" and look like a half-missing day.
-                let span = d.day == today ? Self.elapsedHoursToday() : 24.0
+                let span = d.day == today ? elapsedHoursToday() : 24.0
                 Text("\(String(format: "%.1f", min(h, span))) of \(String(format: "%.0f", span)) h recorded")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+            }
+            if let fill = day?.restingFillKcal, fill > 0 {
+                Text("incl. \(Int(fill.rounded())) kcal resting estimate for unrecorded time")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
             }

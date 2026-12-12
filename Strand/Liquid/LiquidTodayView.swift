@@ -1654,7 +1654,8 @@ struct LiquidTodayView: View {
         }
         // Netto: same read the Energy screen uses, for the selected day only.
         netEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
-                                             lookback: selectedDayOffset + 2).first
+                                             lookback: selectedDayOffset + 2,
+                                             profile: profile.userProfile).first
         // Resolve the O(days) lookups ONCE here (not on every body re-render): the selected day and the
         // readiness verdict. Both scan repo.days (up to 599 rows); doing it per-render was the stutter.
         let day = resolveDisplayDay()
