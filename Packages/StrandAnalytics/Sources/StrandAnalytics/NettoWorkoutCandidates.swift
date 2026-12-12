@@ -48,11 +48,39 @@ public enum NettoWorkoutCandidates {
         return list.sorted { score($0) != score($1) ? score($0) > score($1) : $0.startSec > $1.startSec }
     }
 
-    /// Netto active kcal inside `[start, end)`, each window weighted by its overlap; same still-gate as the day total.
-    public static func activeKcal(windows: [NettoWindow], start: Int, end: Int) -> Double {
-        windows.reduce(0) { sum, w in
-            let overlap = min(end, w.start + NettoBurn.windowSeconds) - max(start, w.start)
-            return overlap > 0 ? sum + NettoBurn.windowActiveKcal(w) * Double(overlap) / Double(NettoBurn.windowSeconds) : sum
+    /// Where a workout's energy comes from. `resting + active = total`; `heat` is active kcal inside confirmed
+    /// heat spans (counted as heat, not activity) and is NOT in `total`. The `*Sec` buckets partition the span.
+    public struct EnergySplit: Equatable, Sendable {
+        public let resting: Double, active: Double, heat: Double
+        public let creditedSec: Int, stillSec: Int, lowHrSec: Int, noHrSec: Int
+        public var total: Double { resting + active }
+    }
+
+    /// Splits `[start, end)` into resting and active energy. Each 5-minute window is weighted by its overlap;
+    /// a window overlapping a confirmed heat span (the whole-window test `NettoBurn.day` uses) goes to `heat`.
+    public static func energySplit(windows: [NettoWindow], start: Int, end: Int, bmrPerDay: Double,
+                                   confirmedHeat: [NettoSpan] = []) -> EnergySplit {
+        var active = 0.0, heat = 0.0
+        var credited = 0, still = 0, low = 0
+        for w in windows {
+            let wEnd = w.start + NettoBurn.windowSeconds
+            let overlap = min(end, wEnd) - max(start, w.start)
+            guard overlap > 0, w.meanHR != nil else { continue }
+            let a = NettoBurn.windowActiveKcal(w) * Double(overlap) / Double(NettoBurn.windowSeconds)
+            if confirmedHeat.contains(where: { w.start < $0.end && wEnd > $0.start }) { heat += a } else { active += a }
+            if (w.stillShare ?? 0) >= NettoBurn.stillGate { still += overlap }
+            else if a > 0 { credited += overlap }
+            else { low += overlap }
         }
+        return EnergySplit(resting: bmrPerDay * Double(max(0, end - start)) / 86_400, active: active, heat: heat,
+                           creditedSec: credited, stillSec: still, lowHrSec: low,
+                           noHrSec: max(0, end - start - credited - still - low))
+    }
+
+    /// Netto active kcal inside `[start, end)` (heat spans excluded), each window weighted by its overlap;
+    /// same still-gate as the day total.
+    public static func activeKcal(windows: [NettoWindow], start: Int, end: Int,
+                                  confirmedHeat: [NettoSpan] = []) -> Double {
+        energySplit(windows: windows, start: start, end: end, bmrPerDay: 0, confirmedHeat: confirmedHeat).active
     }
 }

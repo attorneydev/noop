@@ -3207,7 +3207,9 @@ final class IntelligenceEngine: ObservableObject {
         // yet Effort stays blank forever). `improves` then accepts a strain-only gain for the latter.
         for row in rows where row.source == "manual"
             && (ManualWorkoutRescore.looksUnderScored(currentKcal: row.energyKcal) || row.strain == nil) {
-            // Netto: a Sauna row never gets a kcal (heat time is not activity); strain may still fill once.
+            // Netto: never replace a stored kcal. It is the Netto resolver's number (Repository.recomputeWorkout
+            // fills it on save/edit/detail load); a Keytel estimate here would break "row kcal = Energy screen".
+            // A Sauna row only ever gets its strain filled once.
             let isSauna = row.sport == "Sauna"
             if isSauna && row.strain != nil { continue }
             guard let samples = try? await store.hrSamples(deviceId: deviceId, from: row.startTs,
@@ -3218,13 +3220,9 @@ final class IntelligenceEngine: ObservableObject {
                   ManualWorkoutRescore.improves(s, over: row.energyKcal, currentStrain: row.strain,
                                                 allowStrainOnlyFill: true)
             else { continue }
-            // Never lower a summed kcal: only take the recomputed kcal when it genuinely beats the stored
-            // value; a strain-only fill (merged row) keeps the existing summed energyKcal.
-            let kcalBeatsStored = (s.kcal ?? 0) > (row.energyKcal ?? 0) + ManualWorkoutRescore.improvementMarginKcal
-            let energyKcal = kcalBeatsStored && !isSauna ? s.kcal : row.energyKcal
             updated.append(WorkoutRow(
                 startTs: row.startTs, endTs: row.endTs, sport: row.sport, source: row.source,
-                durationS: row.durationS, energyKcal: energyKcal, avgHr: s.avgHr, maxHr: s.maxHr,
+                durationS: row.durationS, energyKcal: row.energyKcal, avgHr: s.avgHr, maxHr: s.maxHr,
                 strain: s.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON, notes: row.notes,
                 steps: row.steps))
         }

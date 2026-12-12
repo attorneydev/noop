@@ -263,7 +263,12 @@ struct WorkoutsView: View {
             ManualWorkoutSheet(editing: target.editing) { row, replacing in
                 Task {
                     // A copy pre-fills the form but replaces nothing — see `WorkoutSheetTarget.isCopy`.
-                    await repo.saveManualWorkout(row, replacing: target.isCopy ? nil : replacing)
+                    if let old = replacing, !target.isCopy, row.startTs != old.startTs || row.endTs != old.endTs {
+                        // A time edit rebuilds avg/max/Effort/kcal through the one resolver the detail page uses.
+                        await repo.recomputeWorkout(old, start: row.startTs, end: row.endTs, edited: row)
+                    } else {
+                        await repo.saveManualWorkout(row, replacing: target.isCopy ? nil : replacing)
+                    }
                     // #598: rescore the just-added workout from the strap's HR for its window NOW, so its
                     // average / peak HR, strain and calories appear immediately (from your own strap data)
                     // instead of waiting up to 15 minutes for the next analyze tick. No-ops when the strap

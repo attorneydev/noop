@@ -3391,12 +3391,80 @@ final class Repository: ObservableObject {
             detectedDismissedTokens: dismissedDetectedSpans)
     }
 
-    /// Netto: the day-total active kcal inside `[start, end]` (nil when none), so a live workout's row
-    /// carries the same number the Energy screen counts rather than a separate Keytel estimate.
+    /// Netto: the ONE energy resolver for a workout window (rest / active / heat split, and how many minutes the
+    /// active credit covers). Heat spans the user confirmed are excluded from active, like the Energy screen.
+    func nettoWorkoutEnergy(start: Int, end: Int) async -> NettoWorkoutCandidates.EnergySplit {
+        NettoWorkoutCandidates.energySplit(
+            windows: await nettoWindows(from: start, to: end), start: start, end: end,
+            bmrPerDay: Calories.restingKcalPerDay(profile: ProfileStore().userProfile),
+            confirmedHeat: NettoSettings.confirmedHeat)
+    }
+
+    /// Netto: the active kcal inside `[start, end]` (nil when none), so a workout's row carries the same
+    /// number the Energy screen counts rather than a separate Keytel estimate.
     func nettoActiveKcal(start: Int, end: Int) async -> Double? {
-        let k = NettoWorkoutCandidates.activeKcal(windows: await nettoWindows(from: start, to: end),
-                                                  start: start, end: end)
+        let k = await nettoWorkoutEnergy(start: start, end: end).active
         return k > 0 ? k : nil
+    }
+
+    /// Set by the iOS app: removes the Apple Health copy keyed by a workout's OLD start, then writes back.
+    /// Shared code never imports HealthKit, so it only calls this closure.
+    var healthWorkoutRetimed: ((_ oldStartTs: Int) async -> Void)?
+
+    /// Re-time a manual / detected / Sauna row and rebuild everything derived from its window: avg/max/strain
+    /// from the strap HR, kcal from `nettoWorkoutEnergy` (nil for Sauna), zones and steps re-derived on load.
+    /// The ONE path both the detail "Edit time" sheet and the manual sheet use, so they cannot diverge.
+    /// A detected row becomes a manual one (same as relabel). `edited` carries the sheet's sport/distance/notes.
+    /// Returns the saved row, nil when the span is invalid (60 s-24 h, not in the future).
+    @discardableResult
+    func recomputeWorkout(_ old: WorkoutRow, start: Int, end: Int, edited: WorkoutRow? = nil) async -> WorkoutRow? {
+        let sport = edited?.sport ?? old.sport
+        guard WorkoutSource.buildManualRowFromSpan(
+                start: Date(timeIntervalSince1970: TimeInterval(start)),
+                end: Date(timeIntervalSince1970: TimeInterval(end)),
+                sport: sport, avgHr: nil, energyKcal: nil) != nil else { return nil }
+        let same = start == old.startTs && end == old.endTs
+        let ids = Self.workoutHrDeviceIds(source: old.source, activeStrapId: deviceId, importedIds: importedReadIds)
+        let samples = await hrSamples(deviceIds: ids, from: start, to: end, limit: 100_000)
+        let p = ProfileStore()
+        let scored = ManualWorkoutRescore.scored(
+            windowSamples: samples, profile: p.userProfile, hrMax: Double(p.hrMax),
+            restingHR: days.last(where: { $0.restingHr != nil })?.restingHr.map(Double.init),
+            effortMethod: PuffinExperiment.effortMethod)
+        let kcal = sport == "Sauna" ? nil : await nettoActiveKcal(start: start, end: end)
+        let isDetected = WorkoutSource.classify(old.source) == .detected
+        let new = WorkoutRow(
+            startTs: start, endTs: end, sport: sport, source: isDetected ? "manual" : old.source,
+            durationS: Double(end - start), energyKcal: kcal,
+            avgHr: scored?.avgHr ?? (same ? old.avgHr : nil), maxHr: scored?.maxHr ?? (same ? old.maxHr : nil),
+            strain: scored?.strain ?? (same ? old.strain : nil),
+            distanceM: edited != nil ? edited?.distanceM : old.distanceM,
+            zonesJSON: nil, notes: edited != nil ? edited?.notes : old.notes, steps: nil)
+        await saveManualWorkout(new, replacing: old)
+        if sport == "Sauna", !same {
+            var spans = NettoSettings.confirmedHeat
+            spans.removeAll { $0.start < old.endTs && $0.end > old.startTs }
+            spans.append(NettoSpan(start: start, end: end))
+            NettoSettings.confirmedHeat = spans
+            nettoHeatSeq += 1
+        }
+        if start != old.startTs { await healthWorkoutRetimed?(old.startTs) }
+        return new
+    }
+
+    /// Wrist skin temperature (degrees C) over `[from, to]`, unioned over the raw HR namespaces (active strap first).
+    func workoutSkinTemp(from: Int, to: Int) async -> [(ts: Int, celsius: Double)] {
+        guard let store = await ensureStore() else { return [] }
+        let ids = rawPhysiologyReadIds(store: store)
+        let families = Self.skinTempFamilies(store: store, ids: ids)
+        var byTs: [Int: Double] = [:]
+        for id in ids {
+            for s in (try? await store.skinTempSamples(deviceId: id, from: from, to: to, limit: 20_000)) ?? []
+            where byTs[s.ts] == nil {
+                byTs[s.ts] = skinTempCelsius(raw: s.raw, family: families[id] ?? .whoop5)
+            }
+        }
+        return byTs.sorted { $0.key < $1.key }.map { (ts: $0.key, celsius: $0.value) }
     }
 
     /// SAVE a suggested window as a manual-style "Workout" (generic sport , we don't claim a sport we
@@ -3408,11 +3476,10 @@ final class Repository: ObservableObject {
         let durationMin = max(1, w.durationMin)
         let start = Date(timeIntervalSince1970: TimeInterval(w.startSec))
         // Netto: the row carries the same active kcal the day total already counts for this window (not Keytel).
-        let kcal = NettoWorkoutCandidates.activeKcal(windows: await nettoWindows(from: w.startSec, to: w.endSec),
-                                                     start: w.startSec, end: w.endSec)
+        let kcal = await nettoActiveKcal(start: w.startSec, end: w.endSec)
         guard let row = WorkoutSource.buildManualRow(start: start, durationMin: durationMin,
                                                      sport: "Workout", avgHr: w.avgBpm,
-                                                     energyKcal: kcal > 0 ? kcal : nil) else { return false }
+                                                     energyKcal: kcal) else { return false }
         await saveManualWorkout(row)
         return true
     }
@@ -3454,6 +3521,13 @@ final class Repository: ObservableObject {
         return await hrBuckets(deviceIds: ids, from: from, to: to, bucketSeconds: bucket)
     }
 
+    /// Lowest recorded heart rate over a workout window (nil when it holds no HR), read from the same ids as the chart.
+    func workoutMinHr(from: Int, to: Int, source: String = "") async -> Int? {
+        guard to > from else { return nil }
+        let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId, importedIds: importedReadIds)
+        return await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000).map(\.bpm).min()
+    }
+
     /// Raw HR samples binned into per-zone MINUTES for a workout window, using the age-derived
     /// (Tanaka) %HRmax zones , the same display zone model `WorkoutsView` already uses for imported
     /// zone percentages, but computed here from the strap's own samples so a session WITHOUT imported
@@ -3468,7 +3542,8 @@ final class Repository: ObservableObject {
         guard to > from else { return nil }
         let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId,
                                           importedIds: importedReadIds)
-        let samples = await hrSamples(deviceIds: ids, from: from, to: to)
+        // 100k is about 27 h at 1 Hz: the 8 000 default truncated zones after ~2h13m.
+        let samples = await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000)
         guard !samples.isEmpty else { return nil }
         let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
         let minutes = tiz.seconds.map { $0 / 60.0 }

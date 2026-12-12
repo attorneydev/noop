@@ -78,4 +78,25 @@ final class NettoWorkoutCandidatesTests: XCTestCase {
         XCTAssertEqual(NettoWorkoutCandidates.activeKcal(windows: [moving, still], start: t0, end: t0 + 600), full, accuracy: 1e-9)
         XCTAssertEqual(NettoWorkoutCandidates.activeKcal(windows: [moving], start: t0 + 150, end: t0 + 900), full / 2, accuracy: 1e-9)
     }
+
+    func testEnergySplitPartsSumAndAdjacentWorkoutsAddUp() {
+        let a = NettoWindow(start: t0, meanHR: 130, stillShare: 0.1, skinMax: nil)
+        let b = NettoWindow(start: t0 + 300, meanHR: 120, stillShare: 0.9, skinMax: nil)   // still
+        let c = NettoWindow(start: t0 + 600, meanHR: 140, stillShare: 0.1, skinMax: 36.5)  // heat
+        let ws = [a, b, c]
+        let heat = [NettoSpan(start: t0 + 600, end: t0 + 900)]
+        let s = NettoWorkoutCandidates.energySplit(windows: ws, start: t0 + 120, end: t0 + 780, bmrPerDay: 1_728,
+                                                   confirmedHeat: heat)
+        let unsplit = NettoWorkoutCandidates.activeKcal(windows: ws, start: t0 + 120, end: t0 + 780)
+        XCTAssertEqual(s.resting + s.active, s.total, accuracy: 1e-9)
+        XCTAssertEqual(s.active + s.heat, unsplit, accuracy: 1e-9)
+        XCTAssertEqual(s.resting, 1_728 * 660 / 86_400, accuracy: 1e-9)
+        XCTAssertGreaterThan(s.heat, 0)
+        XCTAssertEqual(s.creditedSec + s.stillSec + s.lowHrSec + s.noHrSec, 660)
+        XCTAssertEqual(s.stillSec, 300)
+        XCTAssertEqual(s.creditedSec, 180 + 180)
+        let first = NettoWorkoutCandidates.activeKcal(windows: ws, start: t0 + 120, end: t0 + 400, confirmedHeat: heat)
+        let second = NettoWorkoutCandidates.activeKcal(windows: ws, start: t0 + 400, end: t0 + 780, confirmedHeat: heat)
+        XCTAssertEqual(first + second, s.active, accuracy: 1e-9)
+    }
 }

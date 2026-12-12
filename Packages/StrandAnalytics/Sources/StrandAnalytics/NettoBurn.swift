@@ -48,6 +48,8 @@ public enum NettoBurn {
     /// WHOOP's kcal/min curve fitted on the owner's sessions, minus WHOOP's floor: zero near 90.7 bpm.
     public static let slopePerBpm = 0.193
     public static let interceptKcalPerMin = 17.50
+    /// Heart rate (bpm) at which the curve above reaches zero active kcal.
+    public static var zeroBpm: Double { interceptKcalPerMin / slopePerBpm }
     /// A window at least this still earns no active kcal.
     public static let stillGate = 0.80
     /// Heat candidate: skin at least this warm (°C) while at least this still.
