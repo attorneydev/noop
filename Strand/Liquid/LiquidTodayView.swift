@@ -52,6 +52,8 @@ struct LiquidTodayView: View {
     @State private var hydrationGoalML: Int?
     /// Netto: the selected day's burned/eaten for the Net Energy tile, resolved in `load()`.
     @State private var netEnergyDay: EnergyDay?
+    /// Netto: last-7 / last-30-day net energy (the Energy screen's own summary), loaded after first frames.
+    @State private var netPeriod: (week: EnergySummary, month: EnergySummary)?
 
     // async-loaded via the confirmed Repository accessors
     @State private var restScore: Double?          // sleep_performance, day-keyed
@@ -106,10 +108,14 @@ struct LiquidTodayView: View {
     @State private var showSettings = false
     @State private var synthesisExpanded = false
     @State private var showLiveSession = false
-
-    /// Live Sessions (silent guardian) beta gate — the SAME key the Settings toggle writes. Default ON
-    /// (the entry is BETA-labelled in-UI); off removes the Start-session control entirely.
-    @AppStorage(LiveSessionPrefs.betaKey) private var liveSessionsBeta = true
+    /// Netto: the "Add workout" sheet, and the launch gate that holds non-critical reads for ~1.5 s so the first
+    /// frames of Today are not shared with the energy tiles, the heat question and workout detection.
+    @State private var showAddWorkout = false
+    @State private var launchSettled = false
+    /// Unsaved, undismissed detected workouts (best first) and the shown day's `[from, to]` window.
+    @State private var detected: [DetectedWorkout] = []
+    @State private var shownWindow: ClosedRange<Int>?
+    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectEnabled = true
     // #today-layout (parity with Android): the user-chosen section order, persisted under the byte-identical
     // "today.sectionOrder" key the Android TodayLayoutPrefs uses. Reordered via the Arrange sheet (native
     // drag-to-reorder rows); every section always renders (decode inserts a missing one at its default spot).
@@ -341,6 +347,20 @@ struct LiquidTodayView: View {
             VStack(spacing: 0) {
                 // Zero-height scroll-to-top anchor (#198 follow-up): the target for an at-root Today re-tap.
                 Color.clear.frame(height: 0).id(Self.topAnchorID)
+                // Launch frame budget: hold the non-critical reads until the first frames are out (~1.5 s), then re-run
+                // whenever the data, the day or the heat answers change, like `load()`.
+                .task { try? await Task.sleep(nanoseconds: 1_500_000_000); launchSettled = true }
+                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
+                    await loadDeferred()
+                }
+                .sheet(isPresented: $showAddWorkout) {
+                    ManualWorkoutSheet { row, _ in
+                        Task {
+                            await repo.addManualWorkout(row)
+                            await repo.refresh()
+                        }
+                    }
+                }
                 // Scroll-offset probe at the very top (before padding), so its minY in the scroll's
                 // coordinate space reads the top OVERSCROLL: ~0 at rest, positive as you pull down.
                 GeometryReader { g in
@@ -377,7 +397,9 @@ struct LiquidTodayView: View {
                         case .hero:
                             heroCard
                             if chargeLegacyRRGap { ChargeLegacyRRGapNote() }
-                        case .liveSession: if liveSessionsBeta { liveSessionStartRow }
+                            // Netto: the sauna/heat question sits right under the scores, where it is found.
+                            if selectedDayOffset == 0 { NettoHeatTodayCard(profile: profile.userProfile) }
+                        case .liveSession: workoutStartRow
                         case .synthesis: synthesisSection
                         case .keyMetrics: keyMetricsSection
                         case .workouts: lastWorkoutsSection
@@ -397,15 +419,8 @@ struct LiquidTodayView: View {
                         case .addedCards: if selectedDayOffset == 0 { hostedCardsSection }
                         }
                     }
-                    // Opt-in "looks like a workout?" suggestion, dropped in the liquid Home rewrite. Its
-                    // Settings toggle (PuffinExperiment.autoDetectWorkoutsKey) had no visible effect on the
-                    // DEFAULT screen: the card's only mount was classic TodayView, so a user could switch
-                    // auto-detect on and never be shown a single suggestion. Same position classic uses
-                    // (after the cards block, before Data Sources) and the same leaf Android renders.
-                    // Self-gates on the toggle AND on the detector finding an unsaved, un-dismissed window,
-                    // so it renders nothing by default.
-                    if selectedDayOffset == 0 { NettoHeatTodayCard(profile: profile.userProfile) }
-                    AutoWorkoutCard()
+                    // Netto: detected workouts are rows inside Today's workouts list (`lastWorkoutsSection`),
+                    // not a one-at-a-time card down here; the heat question moved under the hero.
                     dataSourcesSection
                     Color.clear.frame(height: 90) // floating tab-bar clearance
                 }
@@ -675,39 +690,13 @@ struct LiquidTodayView: View {
         }
     }
 
-    /// One-tap Live Session start (silent guardian, beta) — sits directly under the hero scores, the
-    /// Charge its band is gated on. Same translucent chrome as the hero card so it reads as part of the
-    /// sky scene, quiet by design.
-    private var liveSessionStartRow: some View {
-        Button { showLiveSession = true } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(StrandPalette.metricCyan)
-                // Theme-aware session-start chrome (#1160 parity): NoopPanelSurface + normal text
-                // tokens — light ink on Dark, dark ink on Light. (Was pinned-dark + on-dark tokens.)
-                Text("Start session")
-                    .font(StrandFont.subhead)
-                    .foregroundStyle(StrandPalette.textPrimary)
-                Text("BETA")
-                    .font(StrandFont.overlineScaled(8.5)).tracking(1.2)
-                    .foregroundStyle(StrandPalette.textSecondary)
-                    .padding(.horizontal, 8).padding(.vertical, 2.5)
-                    .background(Capsule().fill(StrandPalette.surfaceInset.opacity(0.72))
-                        .overlay(Capsule().strokeBorder(
-                            StrandPalette.hairline,
-                            lineWidth: NoopMetrics.hairlineWidth
-                        )))
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(NoopPanelSurface(cornerRadius: 18, surfaceOpacity: cardOpacity))
+    /// Netto: start a workout (sport picker, or "View active workout") and add one after the fact. Replaces the
+    /// BETA live-session entry; the live-session screens and `.liveSessionCover` stay in the tree.
+    private var workoutStartRow: some View {
+        VStack(spacing: 8) {
+            WorkoutStartControl()
+            NoopButton("Add workout", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
         }
-        .buttonStyle(LiquidPressStyle())
-        .accessibilityLabel("Start a live session. Beta. Silent strap coaching against today's Charge.")
     }
 
     private var heroCard: some View {
@@ -1459,6 +1448,17 @@ struct LiquidTodayView: View {
                   net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
                   net.map { min(1, abs($0) / 1000) }, opensEnergy: true)
+        case .netEnergyWeek, .netEnergyMonth:
+            // Netto: total over the last 7 / 30 days from the Energy screen's own summary (today left out,
+            // incomplete-intake days excluded). Caption: average per counted day.
+            let sum = (metric == .netEnergyWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
+            let total = sum?.netKcal
+            let signed: (Double) -> String = { $0 > 0 ? "+\(Int($0.rounded()))" : "\(Int($0.rounded()))" }
+            ktile(metric.title, icon: keyMetricIcon(metric), total.map(signed) ?? "—", "kcal",
+                  total.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
+                  total.map { min(1, abs($0) / (metric == .netEnergyWeek ? 7000 : 30000)) },
+                  caption: sum.map { "\(signed($0.netKcal / Double($0.countedDays))) \(String(localized: "avg/day"))" },
+                  opensEnergy: true)
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
             // already a "Your Cards" tile (`DashboardCard.skinTemp`), never a Key Metrics one. Same
@@ -1488,7 +1488,7 @@ struct LiquidTodayView: View {
         case .weight: return "scalemass.fill"
         case .calories: return "flame.fill"
         case .skinTemp: return "thermometer.medium"
-        case .netEnergy: return "plusminus.circle.fill"
+        case .netEnergy, .netEnergyWeek, .netEnergyMonth: return "plusminus.circle.fill"
         }
     }
 
@@ -1570,9 +1570,9 @@ struct LiquidTodayView: View {
     private var lastWorkoutsSection: some View {
         VStack(spacing: 8) {
             sectionHead("LAST WORKOUTS", trailing: "\(workouts.count) total")
-            // Netto: start/continue a manual workout from Today (same control as the Workouts screen).
-            WorkoutStartControl()
-            if workouts.isEmpty {
+            // Netto: every unsaved detected exercise of the shown day, with inline Save / Dismiss.
+            ForEach(shownDetected, id: \.startSec) { detectedRow($0) }
+            if workouts.isEmpty && shownDetected.isEmpty {
                 card {
                     Text("No workouts yet")
                         .font(StrandFont.subhead)
@@ -1589,10 +1589,51 @@ struct LiquidTodayView: View {
         }
     }
 
+    /// Detected candidates that start inside the shown day (already free of overlaps with saved rows).
+    private var shownDetected: [DetectedWorkout] {
+        guard autoDetectEnabled, let win = shownWindow else { return [] }
+        return detected.filter { win.contains($0.startSec) }
+    }
+
+    private func detectedRow(_ w: DetectedWorkout) -> some View {
+        let f = AppClock.hourMinuteFormatter()
+        let range = "\(f.string(from: Date(timeIntervalSince1970: TimeInterval(w.startSec))))–\(f.string(from: Date(timeIntervalSince1970: TimeInterval(w.endSec))))"
+        let avg = String(localized: "avg \(w.avgBpm)")
+        let detail = range + " · " + String(w.durationMin) + "m · " + avg
+        return card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "figure.run").foregroundStyle(StrandPalette.metricPurple).accessibilityHidden(true)
+                    Text(WorkoutSource.displaySport("Workout")).font(StrandFont.number(15))
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    SourceBadge("Detected", tint: StrandPalette.metricPurple)
+                    Spacer(minLength: 0)
+                }
+                Text(verbatim: detail)
+                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                HStack(spacing: 12) {
+                    Button {
+                        detected.removeAll { $0 == w }
+                        Task { _ = await repo.saveDetectedWorkout(w); await repo.refresh() }
+                    } label: { Label("Save", systemImage: "checkmark") }
+                        .buttonStyle(.borderedProminent).tint(StrandPalette.accent)
+                    Button("Dismiss") {
+                        repo.dismissDetectedSuggestion(w)
+                        detected.removeAll { $0 == w }
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
     private func workoutCard(_ w: WorkoutRow) -> some View {
         card {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: WorkoutSource.symbol(sport: w.sport, source: w.source))
+                        .foregroundStyle(StrandPalette.effortColor).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(WorkoutSource.displaySport(w.sport)).font(StrandFont.number(15))
                             .foregroundStyle(StrandPalette.textPrimary)
@@ -1603,7 +1644,10 @@ struct LiquidTodayView: View {
                         + Text(" EFFORT").font(StrandFont.overlineScaled(9)))
                         .foregroundStyle(StrandPalette.textPrimary)
                 }
-                LiquidTube(frac: (w.strain ?? 0) / 100, tint: StrandPalette.effortColor, height: 12, animated: false)
+                // No Effort (e.g. an imported row the strap never covered): an empty tube does nothing, so omit it.
+                if w.strain != nil {
+                    LiquidTube(frac: (w.strain ?? 0) / 100, tint: StrandPalette.effortColor, height: 12, animated: false)
+                }
             }
         }
     }
@@ -1670,10 +1714,6 @@ struct LiquidTodayView: View {
             hydrationTotalML = nil
             hydrationGoalML = nil
         }
-        // Netto: same read the Energy screen uses, for the selected day only.
-        netEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
-                                             lookback: selectedDayOffset + 2,
-                                             profile: profile.userProfile).first
         // Resolve the O(days) lookups ONCE here (not on every body re-render): the selected day and the
         // readiness verdict. Both scan repo.days (up to 599 rows); doing it per-render was the stutter.
         let day = resolveDisplayDay()
@@ -1722,6 +1762,7 @@ struct LiquidTodayView: View {
         let from = cycleMarkers.last(where: { $0.day == selectedDayKey }).map { Int($0.value) } ?? calendarFrom
         let toExclusive = cycleMarkers.last(where: { $0.day == nextDayKey }).map { Int($0.value) } ?? calendarTo
         let to = max(from, toExclusive - 1)
+        shownWindow = from...to
         // #1001: in-progress Effort for TODAY, over the SAME window resolved just above (the day-cycle
         // onset when that mode is on, else calendar midnight → now) with the identical params the daily
         // pass uses, so the live number matches what the engine will eventually persist. Below
@@ -1936,6 +1977,20 @@ struct LiquidTodayView: View {
 
         // First load done — bring the hero gauges + sky to life now the launch churn has settled.
         if !dataLoaded { withAnimation(.easeIn(duration: 0.4)) { dataLoaded = true } }
+    }
+
+    /// Netto: reads the hero does not need (net-energy tiles, workout detection). Runs after the launch gate and
+    /// keeps all pure computation off the main actor (`autoDetectCandidates`, the Energy summaries' windows).
+    private func loadDeferred() async {
+        guard launchSettled else { return }
+        let prof = profile.userProfile
+        netEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
+                                             lookback: selectedDayOffset + 2, profile: prof).first
+        if keyMetricsRaw.contains("netEnergy7d") || keyMetricsRaw.contains("netEnergy30d") {
+            let p = await repo.energyPeriodSummaries(profile: prof)
+            netPeriod = (p.week, p.month)
+        }
+        if autoDetectEnabled { detected = await repo.autoDetectCandidates() } else { detected = [] }
     }
 
     /// Re-read the indexed first-beat bounds on each load, so a new labelled sync clears the note.

@@ -379,8 +379,14 @@ struct StrandiOSApp: App {
                 // and the watch showing stale numbers for the entire re-score every time the app is
                 // opened, which is a worse regression than the bug being fixed. `analyzeRecent`
                 // serialises itself, so overlapping with the sync this foreground also kicks off is safe.
-                Task { await model.runDeferredRescoreIfOwed() }
+                // Launch frame budget: the heavy foreground work (re-score, Health sync, widget and watch pushes)
+                // waits ~1.5 s so the first frames of Today render at full rate; the hero data does not depend on it.
                 Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await model.runDeferredRescoreIfOwed()
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                     health.refreshAuthIfPreviouslyGranted()
                     HealthWritebackBackgroundScheduler.updateSchedule(
                         isAuthorized: health.auth == .authorized)

@@ -297,6 +297,18 @@ extension Repository {
         return EnergyBalance.applyNetto(days, netto: await netto,
                                         exportDays: await importedMetricDays(key: "energy_kcal", from: from, to: to))
     }
+
+    /// Netto: the last 7 and 30 days' net energy through the SAME read and `EnergyBalance.summary` the Energy
+    /// screen's W and M ranges use (today left out, low-coverage and incomplete-intake days excluded), so the
+    /// Today tiles and that screen cannot disagree.
+    func energyPeriodSummaries(profile: UserProfile) async -> (week: EnergySummary, month: EnergySummary) {
+        let now = Date(), today = Repository.dayString(now)
+        let all = await energyDays(from: Repository.dayString(now.addingTimeInterval(-29 * 86_400)), to: today,
+                                   lookback: 31, profile: profile)
+        let bmr = Calories.restingKcalPerDay(profile: profile)
+        return (EnergyBalance.summary(Array(all.suffix(ExploreRange.week.rawValue)), bmrPerDay: bmr, excluding: today),
+                EnergyBalance.summary(Array(all.suffix(ExploreRange.month.rawValue)), bmrPerDay: bmr, excluding: today))
+    }
 }
 
 /// The two charts, split out so scrolling and tap-selection re-render only this view, not the whole screen.
