@@ -460,6 +460,14 @@
       "identity_sha256": "bc12caaf2a12192a8bf1d988a22b3b9beaff017bcc855aea1c008c901173d3eb",
       "platform": "swift",
       "rationale": "Netto fork read-only accessor over the existing resting-rate coefficients so the Energy screen can fill unrecorded time at the same BMR estimateDayEnergy uses; the screen exists only in the Swift app and no stored value changes."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/EnergyBalance.swift::minIntakeFractionOfBMR",
+      "identity_sha256": "cd4b52639a298211b5f1408be1768fc88ad58da45a18ad48072428451a292728",
+      "platform": "swift",
+      "rationale": "Netto fork display-layer threshold for the Energy screen weight estimate, which exists only in the Swift app; it only decides which days the shown summary skips and feeds no stored or analytics value, so Android has no constant to pair with."
     }
   ]
 }

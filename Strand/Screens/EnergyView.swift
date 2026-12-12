@@ -30,7 +30,8 @@ struct EnergyView: View {
     private var visibleDays: Int { min(range.rawValue, 14) }
 
     private var days: [EnergyDay] { Array(allDays.suffix(range.rawValue)) }
-    private var summary: EnergySummary { EnergyBalance.summary(days, excluding: today) }
+    private var summary: EnergySummary { EnergyBalance.summary(days, bmrPerDay: Calories.restingKcalPerDay(profile: model.profile.userProfile),
+                                                                       excluding: today) }
     private var pastDayCount: Int { days.filter { $0.day != today }.count }
     private var hasIntake: Bool { days.contains { $0.intake != nil } }
 
@@ -147,6 +148,11 @@ struct EnergyView: View {
                         .foregroundStyle(StrandPalette.textSecondary)
                     if summary.lowCoverageDays > 0 {
                         Text("Days left out: \(summary.lowCoverageDays) (under \(Int(EnergyBalance.minCoverageHours)) h recorded)")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
+                    if summary.incompleteIntakeDays > 0 {
+                        Text("Days left out: \(summary.incompleteIntakeDays) (food log looks incomplete)")
                             .font(StrandFont.footnote)
                             .foregroundStyle(StrandPalette.textTertiary)
                     }

@@ -43,9 +43,9 @@ final class EnergyBalanceTests: XCTestCase {
             EnergyDay(day: "2026-12-03", burned: 2000, intake: nil),    // incomplete
             EnergyDay(day: "2026-12-04", burned: 1500, intake: 500),    // today, -1000
         ]
-        XCTAssertEqual(EnergyBalance.summary(days, excluding: "2026-12-04"),
+        XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
                        EnergySummary(netKcal: -200, countedDays: 2))
-        XCTAssertEqual(EnergyBalance.summary([days[2]], excluding: "2026-12-04").countedDays, 0)
+        XCTAssertEqual(EnergyBalance.summary([days[2]], bmrPerDay: 2400, excluding: "2026-12-04").countedDays, 0)
     }
 
     func testSevenThousandSevenHundredKcalIsOneKilo() {
@@ -94,7 +94,19 @@ final class EnergyBalanceTests: XCTestCase {
             exp,                                                                           // counted, -500
             EnergyDay(day: "2026-12-04", burned: 100, intake: 0, coverageHours: 1),        // today
         ]
-        XCTAssertEqual(EnergyBalance.summary(days, excluding: "2026-12-04"),
+        XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
                        EnergySummary(netKcal: -1000, countedDays: 2, lowCoverageDays: 1))
+    }
+
+    func testSummaryLeavesOutDaysWithImplausiblyLowIntake() {
+        // bmr 2400 -> threshold 1440 kcal
+        let days = [
+            EnergyDay(day: "2026-12-01", burned: 2500, intake: 1440, coverageHours: 24),   // counted, -1060
+            EnergyDay(day: "2026-12-02", burned: 2500, intake: 1439, coverageHours: 24),   // abandoned log
+            EnergyDay(day: "2026-12-03", burned: 2500, intake: 400, coverageHours: 10),    // both gates: low coverage only
+            EnergyDay(day: "2026-12-04", burned: 100, intake: 0, coverageHours: 24),       // today
+        ]
+        XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
+                       EnergySummary(netKcal: -1060, countedDays: 1, lowCoverageDays: 1, incompleteIntakeDays: 1))
     }
 }
