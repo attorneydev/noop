@@ -442,15 +442,7 @@ private struct EnergyCharts: View {
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                 }
-                ForEach(n.heatCandidates, id: \.start) { c in
-                    Text("Possible sauna/heat \(Self.timeRange(c.start, c.end)) — counted as activity until confirmed")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                }
-                // Netto: ask about today's and yesterday's open spans right here, under the note.
-                if let d = day?.day, d == today || d == Repository.dayString(Date().addingTimeInterval(-86_400)) {
-                    NettoHeatCard(spans: n.heatCandidates)
-                }
+                // Sauna questions live on Today only; a confirmed visit shows up as its own activity row.
             }
         }
     }
