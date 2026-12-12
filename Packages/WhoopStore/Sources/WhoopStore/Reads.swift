@@ -116,6 +116,16 @@ extension WhoopStore {
         }
     }
 
+    /// Distinct `bucketSeconds`-wide slots (as `ts / bucketSeconds`) holding at least one HR sample in
+    /// `[from, to]`: a cheap "which parts of the day were recorded" read over the `(deviceId, ts)` index.
+    public func hrActiveBuckets(deviceId: String, from: Int, to: Int, bucketSeconds: Int) async throws -> [Int] {
+        try syncRead { db in
+            try Int.fetchAll(db, sql: """
+                SELECT DISTINCT ts / ? FROM hrSample WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                """, arguments: [bucketSeconds, deviceId, from, to])
+        }
+    }
+
     /// Whether `deviceId` has ANY heart rate in the window, as a scalar EXISTS rather than a row.
     ///
     /// The day-owner resolver asks this once per candidate per day, so a 60-day steps-calibration window

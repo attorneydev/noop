@@ -5,9 +5,11 @@ public struct EnergyDay: Equatable, Sendable, Identifiable {
     public let day: String
     public let burned: Double?
     public let intake: Double?
+    /// Hours of this day with heart rate recorded; nil when unknown. Burned counts only recorded time.
+    public var coverageHours: Double?
 
-    public init(day: String, burned: Double?, intake: Double?) {
-        self.day = day; self.burned = burned; self.intake = intake
+    public init(day: String, burned: Double?, intake: Double?, coverageHours: Double? = nil) {
+        self.day = day; self.burned = burned; self.intake = intake; self.coverageHours = coverageHours
     }
 
     public var id: String { day }

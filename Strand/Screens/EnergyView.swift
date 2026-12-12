@@ -8,6 +8,8 @@ import SwiftUI
 /// Loss reads green, gain red.
 struct EnergyView: View {
     @EnvironmentObject var repo: Repository
+    @EnvironmentObject var live: LiveState
+    @EnvironmentObject var model: AppModel
     #if os(iOS)
     // Injected at StrandiOSApp root, so it reaches every pushed screen.
     @EnvironmentObject private var health: HealthKitBridge
@@ -42,8 +44,10 @@ struct EnergyView: View {
                 SegmentedPillControl(Self.ranges, selection: $range, adaptsToAvailableWidth: true) { $0.label }
                 if loaded {
                     outcomeCard
+                    catchUpCard
                     if hasIntake {
-                        EnergyCharts(days: days, today: today, visibleDays: visibleDays)
+                        EnergyCharts(days: days, today: today, visibleDays: visibleDays,
+                                     historyEmpty: live.connected && live.historySyncExperimental)
                             .id(range)   // a new range re-opens on the most recent window
                     } else {
                         Text("No calories eaten in this range yet. Log food in an app that writes Dietary Energy to Apple Health, then pull to refresh.")
@@ -62,6 +66,38 @@ struct EnergyView: View {
             }
         }
         .task { await reload() }
+        // An offload that just ended may have banked old heart rate; re-read so burned catches up.
+        .onChange(of: live.backfilling) { busy in
+            if !busy { Task { await repo.refresh(); await reload() } }
+        }
+    }
+
+    // MARK: - Catch up from strap
+
+    /// Same gate as the Health screen's Sync now: `historyReady`, not `bonded` alone (a 5/MG sets `bonded`
+    /// from live HR before it can serve history, and the offload would then be declined silently).
+    private var canCatchUp: Bool { live.connected && live.bonded && live.historyReady && !live.backfilling }
+
+    private var catchUpCaption: String {
+        if live.backfilling { return String(localized: "Pulls heart rate the strap stored while the app wasn't listening, then recalculates burned calories.") }
+        if !live.connected { return String(localized: "Connect your strap to pull its stored heart rate.") }
+        if !canCatchUp { return String(localized: "Waiting for the strap to finish connecting.") }
+        return String(localized: "Pulls heart rate the strap stored while the app wasn't listening, then recalculates burned calories.")
+    }
+
+    private var catchUpCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NoopButton(live.backfilling ? "Syncing…" : "Catch up from strap",
+                       systemImage: "arrow.triangle.2.circlepath",
+                       kind: .secondary, fullWidth: true) {
+                model.ble.syncNow()
+            }
+            .disabled(!canCatchUp)
+            Text(catchUpCaption)
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var refreshButton: some View {
@@ -179,8 +215,11 @@ extension Repository {
         async let burned = exploreSeries(key: "energy_kcal", source: "my-whoop", days: lookback)
         async let intake = series(key: "calories_in", source: "apple-health", days: lookback)
         async let csvIntake = series(key: "calories_in", source: "nutrition-csv", days: lookback)
-        return EnergyBalance.days(burned: await burned, intake: await intake, fallbackIntake: await csvIntake,
-                                  from: from, to: to)
+        var days = EnergyBalance.days(burned: await burned, intake: await intake, fallbackIntake: await csvIntake,
+                                      from: from, to: to)
+        let coverage = await hrCoverageHours(from: from, to: to)
+        for i in days.indices { days[i].coverageHours = coverage[days[i].day] }
+        return days
     }
 }
 
@@ -195,10 +234,12 @@ private struct EnergyCharts: View {
     private let points: [Point]
     private let today: String
     private let visibleDays: Int
+    private let historyEmpty: Bool
     @State private var selectedDate: Date?
     @State private var scrollX: Date   // only drives the iOS 17 / macOS 14 scroll binding
 
-    init(days: [EnergyDay], today: String, visibleDays: Int) {
+    init(days: [EnergyDay], today: String, visibleDays: Int, historyEmpty: Bool) {
+        self.historyEmpty = historyEmpty
         // Parse each day once, not once per mark per render.
         let pts = days.compactMap { d in EnergyView.date(d.day).map { Point(day: d, date: $0) } }
         points = pts
@@ -262,6 +303,13 @@ private struct EnergyCharts: View {
                 .energyInteraction(selection: $selectedDate, scrollX: $scrollX,
                                    initialX: Self.initialX(points, visibleDays), visibleDays: visibleDays)
                 .frame(height: 150)
+
+                if historyEmpty {
+                    Text("Strap connected, but it is not handing over stored history, so gaps won't be recovered.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -285,6 +333,11 @@ private struct EnergyCharts: View {
                 stat(String(localized: "Eaten"), day?.intake, EnergyView.intakeColor)
                 stat(String(localized: "Net"), day?.net,
                      day?.net.map(EnergyView.netColor) ?? StrandPalette.textTertiary, signed: true)
+            }
+            if let h = day?.coverageHours {
+                Text("\(String(format: "%.1f", min(h, 24))) of 24 h recorded")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
             }
         }
     }

@@ -1234,6 +1234,24 @@ final class Repository: ObservableObject {
         return parts.joined(separator: "|")
     }
 
+    /// Hours per day with at least one HR sample, in 5-minute slots, unioned over every raw HR namespace.
+    /// A day with no samples is absent (unknown), not 0.
+    func hrCoverageHours(from: String, to: String) async -> [String: Double] {
+        guard let store = await ensureStore(),
+              let start = Self.dayFormatter.date(from: from),
+              let end = Self.dayFormatter.date(from: to) else { return [:] }
+        let slot = 300
+        let lo = Int(start.timeIntervalSince1970)
+        let hi = Int(end.addingTimeInterval(2 * 86_400).timeIntervalSince1970)   // covers the last day + DST
+        var slots = Set<Int>()
+        for id in rawPhysiologyReadIds(store: store) {
+            slots.formUnion((try? await store.hrActiveBuckets(deviceId: id, from: lo, to: hi, bucketSeconds: slot)) ?? [])
+        }
+        var perDay: [String: Int] = [:]
+        for b in slots { perDay[Self.dayString(Date(timeIntervalSince1970: Double(b * slot))), default: 0] += 1 }
+        return perDay.mapValues { Double($0 * slot) / 3600 }
+    }
+
     func hrSamples(from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
         guard let store = await ensureStore() else { return [] }
         // UNION the active strap + canonical so the HR trend renders whether the landed day's raw sits under
