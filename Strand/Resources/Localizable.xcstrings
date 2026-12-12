@@ -160814,60 +160814,60 @@
         }
       }
     },
-    "Couldn't remove them. Nothing was changed.": {
+    "Couldn't finish. Some duplicates may remain; run it again.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Entfernen nicht möglich. Es wurde nichts geändert."
+            "value": "Nicht abgeschlossen. Einige Duplikate sind möglicherweise noch vorhanden; führe es erneut aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudieron eliminar. No se cambió nada."
+            "value": "No se pudo terminar. Puede que queden duplicados; vuelve a ejecutarlo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible de les supprimer. Rien n'a été modifié."
+            "value": "Impossible de terminer. Des doublons peuvent subsister ; relancez l'opération."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossibile rimuoverle. Non è stato modificato nulla."
+            "value": "Impossibile completare. Alcuni duplicati potrebbero rimanere; eseguilo di nuovo."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nie udało się usunąć. Nic nie zmieniono."
+            "value": "Nie udało się dokończyć. Część duplikatów może pozostać; uruchom ponownie."
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "translated",
-            "value": "Não foi possível remover. Nada foi alterado."
+            "value": "Não foi possível concluir. Podem restar duplicados; execute novamente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось удалить. Ничего не изменено."
+            "value": "Не удалось завершить. Некоторые дубликаты могли остаться; запустите ещё раз."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法移除。未做任何更改。"
+            "value": "未能完成。可能仍有重复项;请再运行一次。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法移除。未做任何更改。"
+            "value": "未能完成。可能仍有重複項;請再執行一次。"
           }
         }
       }

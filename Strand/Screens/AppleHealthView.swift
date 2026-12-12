@@ -486,7 +486,7 @@ struct AppleHealthView: View {
                                 if let r = await health.removeDuplicateNoopActiveEnergy() {
                                     energyCleanupResult = String(localized: "Removed \(r.removed) duplicate entries (kept \(r.kept)).")
                                 } else {
-                                    energyCleanupResult = String(localized: "Couldn't remove them. Nothing was changed.")
+                                    energyCleanupResult = String(localized: "Couldn't finish. Some duplicates may remain; run it again.")
                                 }
                             }
                         }

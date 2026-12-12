@@ -1283,12 +1283,24 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
-    /// User-initiated cleanup, never automatic. Reads every `activeEnergyBurned` sample whose source is
-    /// this app (`HKSource.default()` only), groups them by (start, end, kcal rounded to 0.001) and
-    /// deletes all but ONE per group: the one already carrying `HKMetadataKeyExternalUUID`, else the
-    /// smallest UUID (HealthKit exposes no creation date, and the copies are identical anyway). Only samples that were read back and are exact duplicates of a kept
-    /// sample are deleted, so a workout older than the write-back window keeps its energy. Then reruns
-    /// the normal write-back. Returns (removed, kept), or nil if the read or a delete failed.
+    /// nil on a query error, so a failed read is never taken for "nothing there".
+    private func ownSamples(of type: HKSampleType, matching pred: NSPredicate) async -> [HKSample]? {
+        await withCheckedContinuation { cont in
+            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: nil) { _, samples, error in
+                cont.resume(returning: error == nil ? (samples ?? []) : nil)
+            }
+            store.execute(q)
+        }
+    }
+
+    /// User-initiated cleanup, never automatic. Runs the normal write-back FIRST so in-window workouts
+    /// already hold their tagged, workout-linked copy. Then reads every `activeEnergyBurned` sample whose
+    /// source is this app (`HKSource.default()` only), groups them by (start, end, kcal rounded to 0.001)
+    /// and deletes all but ONE per group. The kept copy is the one an own HKWorkout points at, else the one
+    /// carrying `HKMetadataKeyExternalUUID`, else the smallest UUID. A workout-linked copy is never deleted,
+    /// so a workout older than the write-back window keeps its energy. If any read fails nothing is deleted.
+    /// Returns (removed, kept), or nil if a read or a delete failed.
     func removeDuplicateNoopActiveEnergy() async -> (removed: Int, kept: Int)? {
         guard auth == .authorized, !syncing,
               let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
@@ -1296,28 +1308,29 @@ final class HealthKitBridge: ObservableObject {
         syncing = true   // same single-flight gate as writeBackAfterNewData
         defer { finishHealthPass() }
         guard let whoopStore = await repo.storeHandle() else { return nil }
-        let pred = HKQuery.predicateForObjects(from: HKSource.default())
-        let all: [HKQuantitySample]? = await withCheckedContinuation { (cont: CheckedContinuation<[HKQuantitySample]?, Never>) in
-            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
-                                  sortDescriptors: nil) { _, samples, error in
-                cont.resume(returning: error == nil ? (samples as? [HKQuantitySample] ?? []) : nil)
-            }
-            store.execute(q)
+        try? await writeBack(whoopStore: whoopStore)
+        let mine = HKQuery.predicateForObjects(from: HKSource.default())
+        guard let all = (await ownSamples(of: type, matching: mine))?.compactMap({ $0 as? HKQuantitySample }),
+              let workouts = await ownSamples(of: .workoutType(), matching: mine) else { return nil }
+        var linked = Set<UUID>()
+        for w in workouts {
+            guard let w = w as? HKWorkout,
+                  let kids = await ownSamples(of: type, matching: HKQuery.predicateForObjects(from: w)) else { return nil }
+            linked.formUnion(kids.map(\.uuid))
         }
-        guard let all else { return nil }
         let groups = Dictionary(grouping: all) { s in
             "\(s.startDate.timeIntervalSince1970)|\(s.endDate.timeIntervalSince1970)|\((s.quantity.doubleValue(for: .kilocalorie()) * 1000).rounded())"
         }
         var doomed: [HKObject] = []
         for (_, g) in groups where g.count > 1 {
-            let keep = g.first { $0.metadata?[HKMetadataKeyExternalUUID] != nil }
+            let keep = g.first { linked.contains($0.uuid) }
+                ?? g.first { $0.metadata?[HKMetadataKeyExternalUUID] != nil }
                 ?? g.min { $0.uuid.uuidString < $1.uuid.uuidString }!
-            doomed += g.filter { $0.uuid != keep.uuid }
+            doomed += g.filter { $0.uuid != keep.uuid && !linked.contains($0.uuid) }
         }
         for batch in stride(from: 0, to: doomed.count, by: 500) {
             do { try await store.delete(Array(doomed[batch..<min(batch + 500, doomed.count)])) } catch { return nil }
         }
-        try? await writeBack(whoopStore: whoopStore)
         return (doomed.count, groups.count)
     }
 
