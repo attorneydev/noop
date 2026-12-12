@@ -208,6 +208,8 @@ final class Repository: ObservableObject {
     /// this instead of waiting for a full `refreshSeq` data refresh, which a hydration write never causes,
     /// so the card sat stale until an unrelated sync landed. Race-free: Repository is @MainActor.
     @Published private(set) var hydrationSeq = 0
+    /// Netto: bumps when a heat span is confirmed or dismissed, so Energy and Today re-read `energyDays`.
+    @Published private(set) var nettoHeatSeq = 0
     func noteHydrationChanged() { hydrationSeq += 1 }
 
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
@@ -1246,6 +1248,7 @@ final class Repository: ObservableObject {
         let bmr = Calories.restingKcalPerDay(profile: profile)
         let offset = NettoSettings.offsetKcalPerDay
         let confirmed = NettoSettings.confirmedHeat
+        let dismissed = NettoSettings.dismissedHeat
         let cal = Calendar.current
         let now = Date()
         let today = Self.dayString(now)
@@ -1256,34 +1259,62 @@ final class Repository: ObservableObject {
             let key = Self.dayString(cursor)
             guard let next = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
             let lo = Int(cursor.timeIntervalSince1970), hi = Int(next.timeIntervalSince1970)
-            let fingerprint = await hrFingerprintUnion(from: lo, to: hi - 1)
-            var windows = await NettoWindowCache.shared.windows(day: key, fingerprint: fingerprint)
-            if windows == nil {
-                var merged: [Int: NettoWindow] = [:]
-                for id in ids {   // active strap first: it wins a shared slot
-                    let family = families[id] ?? .whoop5
-                    for a in (try? await store.nettoSlots(deviceId: id, from: lo, to: hi)) ?? [] {
-                        let w = NettoWindow(start: a.slot * NettoBurn.windowSeconds, meanHR: a.hrCount > 0 ? a.meanHR : nil,
-                                            stillShare: a.stillShare,
-                                            skinMax: a.skinMaxRaw.map { skinTempCelsius(raw: $0, family: family) })
-                        if let m = merged[a.slot] {
-                            merged[a.slot] = NettoWindow(start: m.start, meanHR: m.meanHR ?? w.meanHR,
-                                                         stillShare: m.stillShare ?? w.stillShare, skinMax: m.skinMax ?? w.skinMax)
-                        } else { merged[a.slot] = w }
-                    }
-                }
-                windows = merged.values.sorted { $0.start < $1.start }
-                await NettoWindowCache.shared.store(day: key, fingerprint: fingerprint, windows: windows ?? [])
-            }
+            let windows = await nettoWindows(store: store, ids: ids, families: families, key: key, lo: lo, hi: hi)
             // Today spans only the hours elapsed (floored at 1 h so a readout never rests on ~0 at midnight).
             let span = key == today ? max(3600, min(hi - lo, Int(now.timeIntervalSince1970) - lo)) : hi - lo
-            if let d = NettoBurn.day(dayStart: lo, spanSeconds: span, windows: windows ?? [], bmrPerDay: bmr,
-                                     offsetPerDay: offset, confirmedHeat: confirmed) {
+            if let d = NettoBurn.day(dayStart: lo, spanSeconds: span, windows: windows, bmrPerDay: bmr,
+                                     offsetPerDay: offset, confirmedHeat: confirmed, dismissedHeat: dismissed) {
                 out[key] = d
             }
             cursor = next
         }
         return out
+    }
+
+    /// One local day's 5-minute windows, unioned over every raw HR namespace and cached per (day, HR fingerprint).
+    private func nettoWindows(store: WhoopStore, ids: [String], families: [String: DeviceFamily],
+                              key: String, lo: Int, hi: Int) async -> [NettoWindow] {
+        let fingerprint = await hrFingerprintUnion(from: lo, to: hi - 1)
+        if let cached = await NettoWindowCache.shared.windows(day: key, fingerprint: fingerprint) { return cached }
+        var merged: [Int: NettoWindow] = [:]
+        for id in ids {   // active strap first: it wins a shared slot
+            let family = families[id] ?? .whoop5
+            for a in (try? await store.nettoSlots(deviceId: id, from: lo, to: hi)) ?? [] {
+                let w = NettoWindow(start: a.slot * NettoBurn.windowSeconds, meanHR: a.hrCount > 0 ? a.meanHR : nil,
+                                    stillShare: a.stillShare,
+                                    skinMax: a.skinMaxRaw.map { skinTempCelsius(raw: $0, family: family) })
+                if let m = merged[a.slot] {
+                    merged[a.slot] = NettoWindow(start: m.start, meanHR: m.meanHR ?? w.meanHR,
+                                                 stillShare: m.stillShare ?? w.stillShare, skinMax: m.skinMax ?? w.skinMax)
+                } else { merged[a.slot] = w }
+            }
+        }
+        let windows = merged.values.sorted { $0.start < $1.start }
+        await NettoWindowCache.shared.store(day: key, fingerprint: fingerprint, windows: windows)
+        return windows
+    }
+
+    /// Windows of every local day touching `[from, to]` (unix seconds), for the workout suggestion.
+    private func nettoWindows(from: Int, to: Int) async -> [NettoWindow] {
+        guard let store = await ensureStore() else { return [] }
+        let ids = rawPhysiologyReadIds(store: store)
+        let families = Self.skinTempFamilies(store: store, ids: ids)
+        let cal = Calendar.current
+        var cursor = cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(from)))
+        var out: [NettoWindow] = []
+        while Int(cursor.timeIntervalSince1970) <= to, let next = cal.date(byAdding: .day, value: 1, to: cursor) {
+            out += await nettoWindows(store: store, ids: ids, families: families, key: Self.dayString(cursor),
+                                      lo: Int(cursor.timeIntervalSince1970), hi: Int(next.timeIntervalSince1970))
+            cursor = next
+        }
+        return out
+    }
+
+    /// The user's answer to "were you in a sauna?". Yes moves the span's activity to "Heat removed"; No is final.
+    /// The cached windows stay valid (spans are applied in `NettoBurn.day`), so bumping `nettoHeatSeq` is enough.
+    func answerHeat(_ span: NettoSpan, wasHeat: Bool) {
+        if wasHeat { NettoSettings.confirmedHeat.append(span) } else { NettoSettings.dismissedHeat.append(span) }
+        nettoHeatSeq += 1
     }
 
     /// Days in `from...to` for which the imported export supplies `key` (the layer that beats computed values).
@@ -3234,7 +3265,7 @@ final class Repository: ObservableObject {
         "\(w.startSec):\(w.endSec)"
     }
 
-    /// Select the newest published suggestion after applying BOTH durable dismissal contracts. The
+    /// Select the first (best-ranked) published suggestion after applying BOTH durable dismissal contracts. The
     /// suggestion detector historically used exact span tokens; engine-created rows used half-open overlap
     /// tombstones because a re-score could shift the inferred boundary by a few seconds. Preserve both
     /// semantics so neither kind of prior dismissal can reappear during the unification.
@@ -3252,7 +3283,7 @@ final class Repository: ObservableObject {
                         candidate.startSec < span.end && span.start < candidate.endSec
                     }
             }
-            .max(by: { $0.startSec < $1.startSec })
+            .first   // Netto: callers pass candidates best first (`NettoWorkoutCandidates.rank`), not newest first
     }
 
     /// Hard cap on the dismissed-span list , a backstop so the UserDefaults array can't grow without
@@ -3290,7 +3321,8 @@ final class Repository: ObservableObject {
     }
 
     /// Run the opt-in detector over the last `daysBack` days of HR and return the single best
-    /// candidate to suggest , newest first , that is NOT already saved and NOT previously dismissed.
+    /// candidate to suggest , best first by (avg HR - floor) x minutes (Netto), not newest , that is NOT already saved
+    /// and NOT previously dismissed.
     /// Returns nil when the toggle is off, there's nothing to suggest, or detection finds nothing.
     /// PURE READ: never writes a workout. The window scans from `daysBack` days ago to now.
     func autoDetectCandidate(daysBack: Int = 2) async -> DetectedWorkout? {
@@ -3303,6 +3335,9 @@ final class Repository: ObservableObject {
 
         // Resting HR: most recent nightly RHR in range, else the detector's own default (60).
         let restingBpm = days.last(where: { $0.restingHr != nil })?.restingHr
+        // Netto: stricter floor, heat masked with the Energy screen's own resolver, gaps split, best first.
+        let heatWindows = await nettoWindows(from: from, to: now)
+        let hrMax = strainProfile.map { Int($0.hrMax) }
 
         // Exclude every already-saved workout window (any source , strap, manual, imported, detected).
         let saved = await workoutRows()
@@ -3312,9 +3347,8 @@ final class Repository: ObservableObject {
         // local-only comparisons include that 12-minute baseline plus the 10- and 15-minute alternatives.
         // Shadow candidates are compared only with manual/imported labels; legacy detector rows are not
         // ground truth. No shadow output can mutate the DB, visible card, daily scores or anything off-device.
-        let candidates: [DetectedWorkout]
         if TestCentre.active(.workouts), workoutsLog != nil {
-            let (results, trace) = AutoWorkoutDetector.detectTrace(
+            let (_, trace) = AutoWorkoutDetector.detectTrace(
                 hr: hr, restingBpm: restingBpm, motion: nil, savedSpans: savedSpans,
                 minimumSustainedMinutes: AutoWorkoutDetector.minSustainedMin,
                 path: "autoDetect")
@@ -3332,12 +3366,11 @@ final class Repository: ObservableObject {
                 hr: hr, restingBpm: restingBpm, motion: nil, savedSpans: labelledSpans) {
                 emitWorkouts(line)
             }
-            candidates = results
-        } else {
-            candidates = AutoWorkoutDetector.detect(hr: hr, restingBpm: restingBpm,
-                                                    motion: nil, savedSpans: savedSpans,
-                                                    minimumSustainedMinutes: AutoWorkoutDetector.minSustainedMin)
+            // The trace above describes the upstream policy only; the card uses the Netto candidates below.
         }
+        let candidates = NettoWorkoutCandidates.detect(
+            hr: hr, restingBpm: restingBpm ?? AutoWorkoutDetector.defaultRestingHR, hrMax: hrMax,
+            windows: heatWindows, extraMasked: NettoSettings.confirmedHeat, savedSpans: savedSpans)
         return Self.selectAutoDetectCandidate(
             candidates,
             autoDismissedTokens: autoDetectDismissedSpans,
@@ -3352,9 +3385,12 @@ final class Repository: ObservableObject {
     func saveDetectedWorkout(_ w: DetectedWorkout) async -> Bool {
         let durationMin = max(1, w.durationMin)
         let start = Date(timeIntervalSince1970: TimeInterval(w.startSec))
+        // Netto: the row carries the same active kcal the day total already counts for this window (not Keytel).
+        let kcal = NettoWorkoutCandidates.activeKcal(windows: await nettoWindows(from: w.startSec, to: w.endSec),
+                                                     start: w.startSec, end: w.endSec)
         guard let row = WorkoutSource.buildManualRow(start: start, durationMin: durationMin,
                                                      sport: "Workout", avgHr: w.avgBpm,
-                                                     energyKcal: nil) else { return false }
+                                                     energyKcal: kcal > 0 ? kcal : nil) else { return false }
         await saveManualWorkout(row)
         return true
     }

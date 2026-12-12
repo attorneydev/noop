@@ -18,7 +18,7 @@ struct AutoWorkoutCard: View {
     @EnvironmentObject var repo: Repository
 
     /// Whether the toggle is on. Read here too so the card disappears the instant it's switched off.
-    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectEnabled = false
+    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectEnabled = true
 
     /// The current suggestion, loaded in `.task`. nil → nothing to show.
     @State private var candidate: DetectedWorkout?
@@ -67,6 +67,12 @@ struct AutoWorkoutCard: View {
                 Text(promptText(w))
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // Netto: the saved calories are the day total's own activity, so say it is not added on top.
+                Text("Its calories are already part of today's burn, so nothing is counted twice.")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: NoopMetrics.space3) {

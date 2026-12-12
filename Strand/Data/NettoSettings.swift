@@ -12,14 +12,28 @@ enum NettoSettings {
         set { UserDefaults.standard.set(newValue, forKey: offsetKey) }
     }
 
+    private static let dismissedHeatKey = "netto.dismissedHeatSpans"
+
+    private static func spans(_ key: String) -> [NettoSpan] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let spans = try? JSONDecoder().decode([NettoSpan].self, from: data) else { return [] }
+        return spans
+    }
+
+    private static func setSpans(_ spans: [NettoSpan], _ key: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(spans), forKey: key)
+    }
+
     /// Spans (unix seconds) the user confirmed as sauna/heat.
     static var confirmedHeat: [NettoSpan] {
-        get {
-            guard let data = UserDefaults.standard.data(forKey: heatKey),
-                  let spans = try? JSONDecoder().decode([NettoSpan].self, from: data) else { return [] }
-            return spans
-        }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: heatKey) }
+        get { spans(heatKey) }
+        set { setSpans(newValue, heatKey) }
+    }
+
+    /// Spans the user said were not heat; never asked about again.
+    static var dismissedHeat: [NettoSpan] {
+        get { spans(dismissedHeatKey) }
+        set { setSpans(newValue, dismissedHeatKey) }
     }
 }
 

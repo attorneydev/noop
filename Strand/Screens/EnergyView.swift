@@ -113,6 +113,7 @@ private struct EnergyScreen: View {
         }
         .task { await reload() }
         .onChange(of: range) { _ in updateSummary() }
+        .onChange(of: repo.nettoHeatSeq) { _ in Task { await reload() } }
         .onChange(of: offset) { v in
             NettoSettings.offsetKcalPerDay = v
             Task { await reload() }
@@ -433,6 +434,10 @@ private struct EnergyCharts: View {
                     Text("Possible sauna/heat \(Self.timeRange(c.start, c.end)) — counted as activity until confirmed")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
+                }
+                // Netto: ask about today's and yesterday's open spans right here, under the note.
+                if let d = day?.day, d == today || d == Repository.dayString(Date().addingTimeInterval(-86_400)) {
+                    NettoHeatCard(spans: n.heatCandidates)
                 }
             }
         }

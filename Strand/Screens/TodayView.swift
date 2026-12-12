@@ -1532,6 +1532,7 @@ struct TodayView: View {
                 }
                 // Opt-in "looks like a workout?" suggestion (default OFF). Renders only when the
                 // Settings toggle is on AND the detector finds a recent unsaved, un-dismissed window.
+                if selectedDayOffset == 0 { NettoHeatTodayCard(profile: profile.userProfile) }
                 AutoWorkoutCard()
                 sourcesSection
             }
