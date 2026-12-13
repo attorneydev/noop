@@ -48,22 +48,23 @@ struct NettoConsistencyChart: View {
                     Chart {
                         ForEach(data) { b in
                             BarMark(x: .value("Night", b.day, unit: .day),
-                                    yStart: .value("Bed", b.bed), yEnd: .value("Wake", b.wake))
+                                    yStart: .value("Bed", -b.bed), yEnd: .value("Wake", -b.wake))
                                 .foregroundStyle(StrandPalette.restColor)
                         }
-                        RuleMark(y: .value("Average bedtime", meanBed))
+                        RuleMark(y: .value("Average bedtime", -meanBed))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                             .foregroundStyle(StrandPalette.textTertiary)
-                        RuleMark(y: .value("Average wake time", meanWake))
+                        RuleMark(y: .value("Average wake time", -meanWake))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                             .foregroundStyle(StrandPalette.textTertiary)
                     }
-                    .chartYScale(domain: lo...hi)
+                    // Minutes are negated so bedtime plots at the top and wake at the bottom (time flows downward).
+                    .chartYScale(domain: (-hi)...(-lo))
                     .chartYAxis {
                         AxisMarks(values: .stride(by: 120)) { v in
                             AxisGridLine()
                             AxisValueLabel {
-                                if let m = v.as(Double.self) { Text(verbatim: clock(m)) }
+                                if let m = v.as(Double.self) { Text(verbatim: clock(-m)) }
                             }
                         }
                     }
