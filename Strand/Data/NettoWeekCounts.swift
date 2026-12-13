@@ -7,7 +7,7 @@ enum NettoWeekCounts {
     /// by more than half of the shorter one is the same session and is dropped; typed sports are counted before
     /// generic "Workout" / "Activity" rows, so the typed label survives.
     static func counts(_ rows: [WorkoutRow]) -> [(sport: String, count: Int)] {
-        byKey(dedupedSessions(rows))
+        byKey(dedupedSessions(rows).sorted { $0.startTs < $1.startTs })   // oldest first: the first label seen names the sport
     }
 
     /// One session: `primary` is the row to open on tap, `shown` is that row with the group's missing fields filled in.
