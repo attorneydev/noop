@@ -30,7 +30,9 @@ import WhoopStore
 
 struct LabBookView: View {
     @EnvironmentObject var repo: Repository
-    @EnvironmentObject var live: LiveState
+    // Via AppModel (not an observed LiveState): this screen only appends to the log, so a live tick must not re-render it.
+    @EnvironmentObject var model: AppModel
+    private var live: LiveState { model.live }
 
     /// All readings, grouped + ordered for display. Loaded off the store on appear/refresh.
     @State private var markers: [LabMarkerRow] = []
@@ -1054,7 +1056,7 @@ private func labBookPreviewRepo() -> Repository {
 #Preview("Lab Book") {
     LabBookView()
         .environmentObject(labBookPreviewRepo())
-        .environmentObject(LiveState())
+        .environmentObject(AppModel())
         .frame(width: 920, height: 860)
         .preferredColorScheme(.dark)
 }
