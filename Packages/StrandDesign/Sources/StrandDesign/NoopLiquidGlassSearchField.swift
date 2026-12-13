@@ -14,12 +14,15 @@ public struct NoopLiquidGlassSearchField: View {
     private let prompt: String
     private let accessibilityPrompt: String
     private var externalFocus: FocusState<Bool>.Binding?
+    private let verticalPadding: CGFloat
     @FocusState private var internalFocus: Bool
 
     public init(text: Binding<String>,
                 prompt: String,
                 accessibilityLabel: String? = nil,
-                isFocused: FocusState<Bool>.Binding? = nil) {
+                isFocused: FocusState<Bool>.Binding? = nil,
+                verticalPadding: CGFloat = NoopMetrics.space3) {
+        self.verticalPadding = verticalPadding
         self._text = text
         self.prompt = prompt
         self.accessibilityPrompt = accessibilityLabel ?? prompt
@@ -57,7 +60,7 @@ public struct NoopLiquidGlassSearchField: View {
             }
         }
         .padding(.horizontal, NoopMetrics.space4)
-        .padding(.vertical, NoopMetrics.space3)
+        .padding(.vertical, verticalPadding)
         .nativeLiquidGlassSearchChrome()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(accessibilityPrompt))

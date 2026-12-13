@@ -52,7 +52,7 @@ struct WorkoutSelectionScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: NoopMetrics.space5) {
+                LazyVStack(alignment: .leading, spacing: NoopMetrics.space3) {
                     headerCopy
                     WorkoutSearchField(query: $query, isFocused: $searchFocused)
                         .padding(.top, NoopMetrics.space1)
@@ -65,7 +65,7 @@ struct WorkoutSelectionScreen: View {
                         emptyResults
                             .padding(.top, NoopMetrics.space8)
                     } else {
-                        LazyVStack(spacing: NoopMetrics.space4) {
+                        LazyVStack(spacing: NoopMetrics.space2) {
                             ForEach(filtered) { sport in
                                 WorkoutSelectionCard(sport: sport, actionVerb: actionVerb) {
                                     select(sport.name)
@@ -75,7 +75,7 @@ struct WorkoutSelectionScreen: View {
                     }
                 }
                 .padding(.horizontal, NoopMetrics.space5)
-                .padding(.top, NoopMetrics.space2)
+                .padding(.top, 0)
                 .padding(.bottom, NoopMetrics.space10)
             }
             #if os(iOS)
@@ -109,11 +109,11 @@ struct WorkoutSelectionScreen: View {
     private var headerCopy: some View {
         VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             Text(heading)
-                .font(StrandFont.rounded(34, weight: .bold))
+                .font(StrandFont.rounded(28, weight: .bold))
                 .foregroundStyle(StrandPalette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(explainer)
-                .font(StrandFont.subhead)
+                .font(.system(size: 15))
                 .foregroundStyle(StrandPalette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -170,7 +170,8 @@ struct WorkoutSearchField: View {
     var body: some View {
         NoopLiquidGlassSearchField(text: $query,
                                    prompt: String(localized: "Search workouts"),
-                                   isFocused: isFocused)
+                                   isFocused: isFocused,
+                                   verticalPadding: NoopMetrics.space2)
     }
 }
 
@@ -185,15 +186,15 @@ struct RecentWorkoutChip: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: NoopMetrics.space2) {
-                WorkoutTypeIcon(workoutType: sport.name, size: 18, weight: .semibold, color: accent)
+                WorkoutTypeIcon(workoutType: sport.name, size: 16, weight: .semibold, color: accent)
                 Text(sport.name)
-                    .font(StrandFont.subhead)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(StrandPalette.textPrimary)
                     .lineLimit(1)
             }
             .padding(.horizontal, NoopMetrics.space3)
-            .padding(.vertical, NoopMetrics.space2)
-            .frame(minHeight: 44)
+            .padding(.vertical, NoopMetrics.space1)
+            .frame(minHeight: 40)
             .contentShape(Capsule())
         }
         .nativeLiquidGlassWorkoutSelectionControl(capsule: true)
@@ -210,20 +211,22 @@ struct WorkoutSelectionCard: View {
     let onSelect: () -> Void
 
     private var accent: Color { StrandPalette.effortColor }
+    /// Saving/merging a session rather than starting one: the trailing glyph is a checkmark.
+    private var isSave: Bool { actionVerb != String(localized: "Start") }
     private var meta: [WorkoutActivityMeta.Item] {
         WorkoutActivityMeta.items(for: sport)
     }
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .center, spacing: NoopMetrics.space4) {
-                WorkoutTypeIcon(workoutType: sport.name, size: 42, weight: .medium, color: accent)
-                    .frame(width: 52, height: 52)
-                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
+            HStack(alignment: .center, spacing: NoopMetrics.space3) {
+                WorkoutTypeIcon(workoutType: sport.name, size: 22, weight: .medium, color: accent)
+                    .frame(width: 36, height: 36)
+                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(sport.name)
-                        .font(StrandFont.title2)
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(StrandPalette.textPrimary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -233,16 +236,16 @@ struct WorkoutSelectionCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Image(systemName: "play.fill")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(StrandPalette.goldDeepText)
-                    .frame(width: 52, height: 52)
+                Image(systemName: isSave ? "checkmark" : "play.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(StrandPalette.onAccent)
+                    .frame(width: 36, height: 36)
                     .background(Circle().fill(StrandPalette.accent))
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, NoopMetrics.space5)
-            .padding(.vertical, NoopMetrics.space5)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
+            .padding(.horizontal, NoopMetrics.space3)
+            .padding(.vertical, NoopMetrics.space2)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .background {
                 NoopPanelSurface(tint: accent, cornerRadius: NoopMetrics.cardRadius, elevated: true)
             }
@@ -305,10 +308,10 @@ struct WorkoutActivityMetadataView: View {
                 HStack(spacing: 4) {
                     if let symbol = item.symbol {
                         Image(systemName: symbol)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                     }
                     Text(item.text)
-                        .font(StrandFont.footnote)
+                        .font(.system(size: 12))
                 }
                 .foregroundStyle(StrandPalette.textSecondary)
             }
