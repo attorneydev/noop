@@ -456,7 +456,7 @@ struct LiquidTodayView: View {
                     Color.clear.frame(height: 90) // floating tab-bar clearance
                 }
                 .padding(.horizontal, NoopMetrics.screenHPadding)
-                .padding(.top, 30) // sit the title lower into the sky, not jammed under the status bar
+                .padding(.top, 14) // sits the header row just below the status bar without a tall empty band
             }
             #if os(macOS)
             // Keep the phone-shaped column readable + centred on the wide mac detail pane. The sky is a
@@ -627,7 +627,7 @@ struct LiquidTodayView: View {
 
     /// Day navigation: chevron (older) · tappable date with the calendar popover · chevron (newer).
     private var dayNavRow: some View {
-        HStack(spacing: NoopMetrics.space3) {
+        HStack(spacing: 0) {
             Button {
                 withAnimation(StrandMotion.interactive) {
                     selectedDayOffset = Self.clampedDayOffset(current: selectedDayOffset, delta: 1,
@@ -635,8 +635,8 @@ struct LiquidTodayView: View {
                 }
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 30, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -644,17 +644,15 @@ struct LiquidTodayView: View {
             .disabled(selectedDayOffset >= earliestDayOffset)
             .accessibilityLabel("Previous day")
             Button { showDayPicker = true } label: {
-                VStack(spacing: 2) {
-                    Text(dayTitle)
-                        .font(StrandFont.rounded(28))
-                        .foregroundStyle(StrandPalette.textPrimary)
-                        .shadow(color: .black.opacity(0.4), radius: 10, y: 1)
-                    Text(dateLine)
-                        .font(StrandFont.caption)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .shadow(color: .black.opacity(0.35), radius: 8, y: 1)
-                }
-                .contentShape(Rectangle())
+                Text(compactDayLine)
+                    .font(StrandFont.rounded(16).weight(.semibold))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .shadow(color: .black.opacity(0.4), radius: 8, y: 1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(dayTitle). Tap to pick a day, swipe to change day.")
@@ -674,8 +672,8 @@ struct LiquidTodayView: View {
                 }
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 30, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -687,53 +685,44 @@ struct LiquidTodayView: View {
     }
 
     private var scene: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HStack(spacing: headerClusterSpacing) {
-                    // Profile pic (the one set in Settings) → opens Settings, matching the classic Today.
-                    Button { showSettings = true } label: {
-                        Color.clear.frame(
-                            width: NoopMetrics.compactControlSize,
-                            height: NoopMetrics.compactControlSize
-                        )
-                    }
-                    .nativeLiquidGlassHeaderButton()
-                    .overlay {
-                        GeometryReader { proxy in
-                            let diameter = min(proxy.size.width, proxy.size.height)
-                            ProfileAvatarView(imageData: profile.avatarImageData, size: diameter)
-                                .frame(width: diameter, height: diameter)
-                                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    .nativeLiquidGlassPhotoFinish()
-                    .accessibilityLabel("Profile and settings")
-                    LiquidAddButton()
-                    LiquidBatteryButton()
-                    // One entry point for section order/visibility and both nested card editors.
-                    Button { customizationDestination = .today } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(StrandPalette.textPrimary)
-                            .frame(
-                                width: NoopMetrics.compactControlSize,
-                                height: NoopMetrics.compactControlSize
-                            )
-                    }
-                    .nativeLiquidGlassHeaderButton()
-                    .accessibilityLabel("Customize Today")
-                }
+        // One row: profile + customize (left) · day navigation (middle) · add + battery (right). The bottom
+        // pad (10) + the section VStack's 12 spacing keeps the hero gap at the original 22.
+        HStack(spacing: headerClusterSpacing) {
+            // Profile pic (the one set in Settings) → opens Settings, matching the classic Today.
+            Button { showSettings = true } label: {
+                Color.clear.frame(width: Self.headerButtonSize, height: Self.headerButtonSize)
             }
-            // Day navigation (older / date + picker / newer) in the sky between header and hero.
-            // #today-layout: the hero + Start-session row live in the reorderable section block below; the
-            // bottom pad (10) + the section VStack's 12 spacing keeps the hero gap at the original 22.
+            .nativeLiquidGlassHeaderButton()
+            .overlay {
+                GeometryReader { proxy in
+                    let diameter = min(proxy.size.width, proxy.size.height)
+                    ProfileAvatarView(imageData: profile.avatarImageData, size: diameter)
+                        .frame(width: diameter, height: diameter)
+                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                }
+                .allowsHitTesting(false)
+            }
+            .nativeLiquidGlassPhotoFinish()
+            .accessibilityLabel("Profile and settings")
+            // One entry point for section order/visibility and both nested card editors.
+            Button { customizationDestination = .today } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .frame(width: Self.headerButtonSize, height: Self.headerButtonSize)
+            }
+            .nativeLiquidGlassHeaderButton()
+            .accessibilityLabel("Customize Today")
             dayNavRow
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+            LiquidAddButton(size: Self.headerButtonSize)
+            LiquidBatteryButton()
         }
+        .padding(.bottom, 10)
     }
+
+    /// Diameter of the circular header buttons on Today (was `NoopMetrics.compactControlSize`, 36). The
+    /// battery button keeps 36: `ChargeSyncIndicator` sizes itself from that token.
+    private static let headerButtonSize: CGFloat = 32
 
     /// Netto: start a workout (sport picker, or "View active workout") and add one after the fact. Replaces the
     /// BETA live-session entry; the live-session screens and `.liveSessionCover` stay in the tree.
@@ -2405,6 +2394,14 @@ struct LiquidTodayView: View {
     }
 
 
+    /// One-line header text: "Today · Sat 13 Dec" / "Yesterday · Fri 12 Dec", or just "Thu 11 Dec" for older
+    /// days (the weekday is already in the date, so `dayTitle` is not repeated).
+    private var compactDayLine: String {
+        let date = selectedLogicalDay.formatted(
+            .dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppLanguage.activeLocale))
+        return selectedDayOffset <= 1 ? "\(dayTitle) · \(date)" : date
+    }
+
     private var dateLine: String {
         // #1013: localize the sub-header date. The old en_US_POSIX "EEEE, d MMMM" formatter forced English
         // weekday + month names regardless of the UI language. A locale-aware field template localizes both
@@ -2636,16 +2633,14 @@ private let headerClusterSpacing = NoopMetrics.space3
 #endif
 
 private struct LiquidAddButton: View {
+    var size: CGFloat = NoopMetrics.compactControlSize
     @EnvironmentObject var router: NavRouter
     var body: some View {
         Button { router.requestQuickActions() } label: {
             Image(systemName: "plus")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(StrandPalette.textPrimary)
-                .frame(
-                    width: NoopMetrics.compactControlSize,
-                    height: NoopMetrics.compactControlSize
-                )
+                .frame(width: size, height: size)
         }
         .nativeLiquidGlassHeaderButton()
         .accessibilityLabel("Quick actions")
