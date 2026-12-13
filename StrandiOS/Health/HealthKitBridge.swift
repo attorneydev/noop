@@ -753,6 +753,7 @@ final class HealthKitBridge: ObservableObject {
             }
             try await writeBack(whoopStore: store)
             lastSync = Date()
+            repo.noteEnergyIntakeChanged()   // Today's Net Energy tiles re-read the freshly synced intake
             // Record the window alongside the time: an observer wake may only stand down for a sync that
             // actually covered ITS days (see `observerCoalesceWindow`). Set on the success path only.
             lastSyncDays = days

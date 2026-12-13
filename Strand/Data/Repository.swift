@@ -211,6 +211,10 @@ final class Repository: ObservableObject {
     @Published private(set) var hydrationSeq = 0
     /// Netto: bumps when a heat span is confirmed or dismissed, so Energy and Today re-read `energyDays`.
     @Published private(set) var nettoHeatSeq = 0
+    /// Netto: bumped after an Apple Health sync, which writes `calories_in` to metricSeries outside `refresh()`'s diff
+    /// (so `refreshSeq` stays put); Today's Net Energy tiles re-read on it.
+    @Published private(set) var energyIntakeSeq = 0
+    func noteEnergyIntakeChanged() { energyIntakeSeq += 1 }
     /// Netto: `startTs` of lifting rows `enrichLiftingRows` already tried, so a row the strap barely covered is not re-read on every load.
     private var liftingEnrichAttempted: Set<Int> = []
     func noteHydrationChanged() { hydrationSeq += 1 }

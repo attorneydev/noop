@@ -277,7 +277,7 @@ struct LiquidTodayView: View {
         "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)"
     }
     private var deferredLoadKey: String {
-        "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
+        "\(launchSettled)-\(repo.refreshSeq)-\(repo.energyIntakeSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
     }
 
     /// The actual O(days) resolution. Offset 0 prefers live repo.today; past offsets look up. Run ONCE
@@ -1475,22 +1475,29 @@ struct LiquidTodayView: View {
                   fracOver(caloriesCount, 800), key: "energy_kcal", detailMetric: caloriesDetailMetric,
                   opensEnergy: true)   // Netto: tap opens the Energy (burned vs eaten) screen
         case .netEnergy:
-            // Netto: eaten − burned so far for the selected day; deficit green, surplus red.
+            // Netto: eaten − burned so far for the selected day; deficit green, surplus red. Same
+            // `repo.energyDays` row the Energy screen reads. A dash says why: no intake logged, or burn missing.
             let net = netEnergyDay?.net
+            let cap: String? = netEnergyDay.map { d in
+                d.intake == nil ? String(localized: "No food logged") : (selectedDayOffset == 0 ? String(localized: "so far") : "")
+            }.flatMap { $0.isEmpty ? nil : $0 }
             ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
                   net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  net.map { min(1, abs($0) / 1000) }, opensEnergy: true)
+                  net.map { min(1, abs($0) / 1000) }, caption: cap, opensEnergy: true)
         case .netEnergyWeek, .netEnergyMonth:
-            // Netto: total over the last 7 / 30 days from the Energy screen's own summary (today left out,
-            // incomplete-intake days excluded). Caption: average per counted day.
+            // Netto: body-mass change over the last 7 / 30 days from the Energy screen's own summary (today left
+            // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
             let sum = (metric == .netEnergyWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
-            let total = sum?.netKcal
-            let signed: (Double) -> String = { $0 > 0 ? "+\(Int($0.rounded()))" : "\(Int($0.rounded()))" }
-            ktile(metric.title, icon: keyMetricIcon(metric), total.map(signed) ?? "—", "kcal",
-                  total.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  total.map { min(1, abs($0) / (metric == .netEnergyWeek ? 7000 : 30000)) },
-                  caption: sum.map { "\(signed($0.netKcal / Double($0.countedDays))) \(String(localized: "avg/day"))" },
+            let kg = sum?.kg
+            let shown = kg.map { unitSystem == .imperial ? UnitFormatter.kgToPounds($0) : $0 }
+            let kcal = sum.map { s -> String in let n = Int(s.netKcal.rounded()); return n > 0 ? "+\(n)" : "\(n)" }
+            ktile(metric.title, icon: keyMetricIcon(metric),
+                  shown.map { v in (v > 0 ? "+" : v < 0 ? "−" : "") + String(format: "%.2f", abs(v)) } ?? "—",
+                  UnitFormatter.massUnit(unitSystem),
+                  kg.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
+                  kg.map { min(1, abs($0) / (metric == .netEnergyWeek ? 1 : 4)) },
+                  caption: sum.flatMap { s in kcal.map { k in let t = "\(k) kcal"; return String(localized: "\(s.countedDays) days · \(t)") } },
                   opensEnergy: true)
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
