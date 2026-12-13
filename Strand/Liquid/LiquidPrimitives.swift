@@ -22,7 +22,7 @@ enum LiquidRender {
                           width: diameter, height: diameter)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = diameter * 0.39
-        let lineWidth = max(5, diameter * 0.105)
+        let lineWidth = max(4, diameter * 0.08)   // Netto: thinner ring (was 0.105)
         let cap = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
         var ctx = base
 
@@ -583,7 +583,7 @@ struct LiquidScoreGauge: View {
     @State private var shown: Double = 0
 
     private var frac: Double? { score.map { max(0, min(1, $0 / maxValue)) } }
-    private var centerFont: Font { StrandFont.rounded(diameter * 26 / Self.homeHeroDiameter) }
+    private var centerFont: Font { StrandFont.rounded(diameter * 22 / Self.homeHeroDiameter) }   // Netto: was 26
     private var captionFont: Font { StrandFont.rounded(diameter * 0.085, weight: .medium) }
 
     var body: some View {
