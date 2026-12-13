@@ -23,8 +23,14 @@ struct SleepHRChart: View {
     let selectedStage: SleepStage?
     /// Clock-time formatter for the hover readout; callers pass their axis formatter so both agree.
     let timeFormatter: DateFormatter
+    /// iOS press-hold-drag scrub (the pointer hover is unchanged). Pass false where a tap must reach a parent.
+    var touchScrub: Bool = true
 
     @State private var hoverX: CGFloat? = nil
+    #if os(iOS)
+    @State private var scrubEngaged = false
+    @State private var scrubStage: SleepStage? = nil
+    #endif
 
     var body: some View {
         let nightStartTs = night.onsetDate.timeIntervalSince1970
@@ -138,6 +144,43 @@ struct SleepHRChart: View {
         }
     }
 
+    /// The stage interval containing `rel` (seconds after onset), or nil in a gap.
+    private func stageInterval(atRel rel: TimeInterval) -> SleepInterval? {
+        intervals.first { rel >= $0.start && rel < $0.end }
+    }
+
+    #if os(iOS)
+    /// Long-press then drag, as `OverviewHRChart.touchScrubGesture`; the 8 pt hold limit leaves vertical scrolling alone.
+    private func touchScrubGesture(width: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onChanged { value in
+                guard case .second(true, let drag) = value else { return }
+                if !scrubEngaged {
+                    scrubEngaged = true
+                    StrandHaptic.selection.play()
+                }
+                if let drag {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { hoverX = drag.location.x }
+                    let stage = width > 0 ? stageInterval(atRel: origin + Double(drag.location.x / width) * span)?.stage : nil
+                    if stage != scrubStage {
+                        scrubStage = stage
+                        StrandHaptic.selection.play()
+                    }
+                }
+            }
+            .onEnded { _ in
+                scrubEngaged = false
+                scrubStage = nil
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { hoverX = nil }
+            }
+    }
+    #endif
+
     /// Crosshair, dot and time + bpm bubble on the bucket nearest the pointer. Uses the Canvas's own
     /// x/y mapping so the dot sits on the drawn line.
     private func hoverLayer(buckets: [HRBucket], nightStartTs: TimeInterval, lo: Double, hi: Double) -> some View {
@@ -149,6 +192,8 @@ struct SleepHRChart: View {
                     }
                     if let i = ChartHoverMath.nearestIndex(toX: hx, xs: xs) {
                         let b = buckets[i]
+                        let iv = stageInterval(atRel: TimeInterval(b.ts) - nightStartTs)
+                        let when = timeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(b.ts)))
                         let pt = CGPoint(x: xs[i],
                                          y: geo.size.height * (1 - CGFloat((b.bpm - lo) / max(1, hi - lo))))
                         CrosshairRule(x: pt.x, height: geo.size.height)
@@ -158,13 +203,17 @@ struct SleepHRChart: View {
                             container: geo.size,
                             tooltip: ChartTooltip(
                                 value: String(localized: "\(Int(b.bpm.rounded())) bpm"),
-                                label: timeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(b.ts))),
-                                accent: StrandPalette.restColor))
+                                label: iv.map { "\($0.stage.label) · \(when) · \(Int(($0.duration / 60).rounded()))m" }
+                                    ?? "\(String(localized: "No stage")) · \(when)",
+                                accent: iv.map { StrandPalette.sleepStageColor($0.stage) } ?? StrandPalette.restColor))
                     }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
+            #if os(iOS)
+            .gesture(touchScrubGesture(width: geo.size.width), including: touchScrub ? .all : .subviews)
+            #endif
             .onContinuousHover(coordinateSpace: .local) { phase in
                 // Non-animating, as in OverviewHRChart: an animated update makes the readout lag the pointer.
                 var tx = Transaction()
