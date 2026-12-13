@@ -112,8 +112,7 @@ struct LiquidTodayView: View {
     /// frames of Today are not shared with the energy tiles, the heat question and workout detection.
     @State private var showAddWorkout = false
     @State private var launchSettled = false
-    /// Netto: this calendar week's counts by type, the detected row whose sport is being picked, and that picker.
-    @State private var weekHeader: String?
+    /// Netto: the detected row whose sport is being picked, and that picker.
     /// Bed and wake (unix s) of the shown day's main night, read once in `loadDeferred` for the sleep activity row.
     @State private var sleepRowSpan: (start: Int, end: Int)?
     @State private var pendingDetected: DetectedWorkout?
@@ -191,7 +190,6 @@ struct LiquidTodayView: View {
 
     /// Measured width of the trailing header-control cluster, feeding the day title's fade mask. Seeded
     /// with the design-system default so the first frame is not laid out against a reserve of zero.
-    @State private var headerControlsWidth = NoopMetrics.headerControlReserveWidth
 
     /// Mock Vitality purple (#9b7bff) has no exact StrandPalette token in this theme.
     private let liquidPurple = Color(.sRGB, red: 0x9b / 255, green: 0x7b / 255, blue: 0xff / 255, opacity: 1)
@@ -620,41 +618,71 @@ struct LiquidTodayView: View {
 
     // MARK: - Scene (sky title + controls + hero)
 
+    /// Day navigation: chevron (older) · tappable date with the calendar popover · chevron (newer).
+    private var dayNavRow: some View {
+        HStack(spacing: NoopMetrics.space3) {
+            Button {
+                withAnimation(StrandMotion.interactive) {
+                    selectedDayOffset = Self.clampedDayOffset(current: selectedDayOffset, delta: 1,
+                                                              maxOffset: earliestDayOffset)
+                }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(selectedDayOffset >= earliestDayOffset ? StrandPalette.textTertiary : StrandPalette.textPrimary)
+            .disabled(selectedDayOffset >= earliestDayOffset)
+            .accessibilityLabel("Previous day")
+            Button { showDayPicker = true } label: {
+                VStack(spacing: 2) {
+                    Text(dayTitle)
+                        .font(StrandFont.rounded(28))
+                        .foregroundStyle(StrandPalette.textPrimary)
+                        .shadow(color: .black.opacity(0.4), radius: 10, y: 1)
+                    Text(dateLine)
+                        .font(StrandFont.caption)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(dayTitle). Tap to pick a day, swipe to change day.")
+            .popover(isPresented: $showDayPicker) {
+                DatePicker("", selection: dayPickerBinding, in: ...Repository.logicalDay(Date()),
+                           displayedComponents: [.date])
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                    .padding(12)
+                    .frame(minWidth: 320, minHeight: 360)
+                    .liquidPopoverAdaptation()
+            }
+            Button {
+                withAnimation(StrandMotion.interactive) {
+                    selectedDayOffset = Self.clampedDayOffset(current: selectedDayOffset, delta: -1,
+                                                              maxOffset: earliestDayOffset)
+                }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(selectedDayOffset <= 0 ? StrandPalette.textTertiary : StrandPalette.textPrimary)
+            .disabled(selectedDayOffset <= 0)
+            .accessibilityLabel("Next day")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var scene: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topTrailing) {
-                Button { showDayPicker = true } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(dayTitle)
-                            .font(StrandFont.rounded(28))
-                            .foregroundStyle(StrandPalette.textPrimary)
-                            .shadow(color: .black.opacity(0.4), radius: 10, y: 1)
-                        Text(dateLine)
-                            .font(StrandFont.caption)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                            .shadow(color: .black.opacity(0.35), radius: 8, y: 1)
-                    }
-                    .contentShape(Rectangle())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(dayTitle). Tap to pick a day, swipe to change day.")
-                .popover(isPresented: $showDayPicker) {
-                    DatePicker("", selection: dayPickerBinding, in: ...Repository.logicalDay(Date()),
-                               displayedComponents: [.date])
-                        .datePickerStyle(.graphical)
-                        .labelsHidden()
-                        .padding(12)
-                        .frame(minWidth: 320, minHeight: 360)
-                        .liquidPopoverAdaptation()
-                }
-                // Long names fade beneath the trailing controls while an expanded transient control
-                // participates in layout and pushes its preceding siblings left. The reserve is the
-                // cluster's MEASURED width, not a constant: a constant is only ever right for the exact
-                // set of controls it was written against, and this row has already gained one (Customize,
-                // #1207) since. Measuring also means the fade tracks the sync capsule as it expands,
-                // which is the push-left behaviour rather than a separate approximation of it.
-                .headerTrailingControlFadeMask(reserving: headerControlsWidth)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
                 HStack(spacing: headerClusterSpacing) {
                     // Profile pic (the one set in Settings) → opens Settings, matching the classic Today.
                     Button { showSettings = true } label: {
@@ -690,28 +718,12 @@ struct LiquidTodayView: View {
                     .nativeLiquidGlassHeaderButton()
                     .accessibilityLabel("Customize Today")
                 }
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: HeaderControlsWidthKey.self,
-                            value: proxy.size.width
-                        )
-                    }
-                )
-                .zIndex(1)
             }
-            .onPreferenceChange(HeaderControlsWidthKey.self) { measured in
-                // Ignore sub-point churn so a rounding wobble cannot re-render the mask every frame.
-                guard measured > 0, abs(measured - headerControlsWidth) > 0.5 else { return }
-                headerControlsWidth = measured
-            }
-            // Subtle NOOP wordmark in the sky between header and hero. Perfectly centred (a letter row has
-            // no trailing tracking gap the way `Text(...).tracking()` does), with a tap easter egg.
-            // #today-layout: the hero + Start-session row moved OUT of the scene into the reorderable
-            // section block below. The wordmark's bottom pad (10) + the section VStack's 12 spacing keeps
-            // the default hero-under-wordmark gap at the original 22.
-            LiquidWordmark()
-                .padding(.top, 30)
+            // Day navigation (older / date + picker / newer) in the sky between header and hero.
+            // #today-layout: the hero + Start-session row live in the reorderable section block below; the
+            // bottom pad (10) + the section VStack's 12 spacing keeps the hero gap at the original 22.
+            dayNavRow
+                .padding(.top, 14)
                 .padding(.bottom, 10)
         }
     }
@@ -726,6 +738,20 @@ struct LiquidTodayView: View {
 
     private var heroCard: some View {
         HStack(alignment: .top, spacing: 4) {
+            HeroScoreCell(label: String(localized: "Rest"), score: restScore, tint: StrandPalette.restColor,
+                          animated: dataLoaded, onGuide: { guideSection = .rest },
+                          detailRoute: .metric(HeroRingMetric.rest))
+                .overlay(alignment: .top) {
+                    if let sourceLabel = heroSourceLabel {
+                        SourceBadge("\(sourceLabel)", tint: StrandPalette.textSecondary)
+                            // Match the badge's trailing edge to the Rest vessel and centre it on the card border.
+                            .fixedSize()
+                            .frame(width: HeroScoreCell.vesselDiameter, alignment: .trailing)
+                            .offset(y: -(NoopMetrics.space3 + NoopMetrics.sourceBadgeHeight / 2))
+                            .allowsHitTesting(false)
+                            .accessibilityLabel(Text("Source: \(sourceLabel)"))
+                    }
+                }
             // #543 carry: an unscored today shows the last scored night's REAL Charge (labelled as prior by
             // the state pill) rather than an empty vessel, matching the classic Today, the widget/watch/Live
             // Activity (`Repository.widgetAnchor`) and Android. Effort deliberately does NOT carry — it is
@@ -745,22 +771,8 @@ struct LiquidTodayView: View {
                           maxValue: effortScale == .whoop ? 21 : 100,
                           decimals: effortScale == .whoop ? 1 : 0,
                           detailRoute: .metric(HeroRingMetric.effort))
-            HeroScoreCell(label: String(localized: "Rest"), score: restScore, tint: StrandPalette.restColor,
-                          animated: dataLoaded, onGuide: { guideSection = .rest },
-                          detailRoute: .metric(HeroRingMetric.rest))
-                .overlay(alignment: .top) {
-                    if let sourceLabel = heroSourceLabel {
-                        SourceBadge("\(sourceLabel)", tint: StrandPalette.textSecondary)
-                            // Match the badge's trailing edge to the Rest vessel and centre it on the card border.
-                            .fixedSize()
-                            .frame(width: HeroScoreCell.vesselDiameter, alignment: .trailing)
-                            .offset(y: -(NoopMetrics.space4 + NoopMetrics.sourceBadgeHeight / 2))
-                            .allowsHitTesting(false)
-                            .accessibilityLabel(Text("Source: \(sourceLabel)"))
-                    }
-                }
         }
-        .padding(.vertical, NoopMetrics.space4)
+        .padding(.vertical, NoopMetrics.space3)
         .padding(.horizontal, NoopMetrics.space3)
         .background(NoopPanelSurface(cornerRadius: 26, elevated: true, surfaceOpacity: cardOpacity))
     }
@@ -1595,10 +1607,18 @@ struct LiquidTodayView: View {
     private var lastWorkoutsSection: some View {
         VStack(spacing: 8) {
             activitiesHead
-            // Netto: Sleep is the first row, like WHOOP's Activities card; same duration as the Rest tile.
-            sleepActivityRow
-            // Every unsaved detected exercise of the shown day, with inline Save / Dismiss.
-            ForEach(shownDetected, id: \.startSec) { detectedRow($0) }
+            // Netto: sleep, detected suggestions and saved workouts in one list by start time (WHOOP style).
+            ForEach(activityEntries) { entry in
+                switch entry {
+                case .sleep:
+                    sleepActivityRow
+                case .detected(let w):
+                    detectedRow(w)
+                case .workout(let w):
+                    Button { workoutDetail = WorkoutDetailTarget(row: w) } label: { workoutCard(w) }
+                        .buttonStyle(LiquidPressStyle())
+                }
+            }
             if workouts.isEmpty && shownDetected.isEmpty {
                 card {
                     Text("No workouts yet")
@@ -1606,26 +1626,15 @@ struct LiquidTodayView: View {
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } else {
-                // Every workout of the shown day, each opening its detail (the old card only showed the newest).
-                ForEach(workouts, id: \.startTs) { w in
-                    Button { workoutDetail = WorkoutDetailTarget(row: w) } label: { workoutCard(w) }
-                        .buttonStyle(LiquidPressStyle())
-                }
             }
             NoopButton("Add activity", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
         }
     }
 
-    /// "ACTIVITIES", this calendar week's counts by type, and the expand icon that opens the full Workouts list.
+    /// "ACTIVITIES" and the expand icon that opens the full Workouts list.
     private var activitiesHead: some View {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("ACTIVITIES").font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textTertiary)
-                if let weekHeader {
-                    Text(verbatim: weekHeader).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
-                }
-            }
+            Text("ACTIVITIES").font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textTertiary)
             Spacer()
             NavigationLink(value: TabRoute.workouts) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -1637,13 +1646,46 @@ struct LiquidTodayView: View {
         .padding(.top, 4)
     }
 
-    /// Last night's sleep as the first activity row. Duration is the Rest tile's `totalSleepMin`; the times come from
+    /// One row of the merged, time-ordered activity list.
+    private enum ActivityEntry: Identifiable {
+        case sleep(start: Int)
+        case detected(DetectedWorkout)
+        case workout(WorkoutRow)
+
+        var id: String {
+            switch self {
+            case .sleep: return "sleep"
+            case .detected(let w): return "d\(w.startSec)"
+            case .workout(let w): return "w\(w.startTs)"
+            }
+        }
+        var start: Int {
+            switch self {
+            case .sleep(let s): return s
+            case .detected(let w): return w.startSec
+            case .workout(let w): return w.startTs
+            }
+        }
+    }
+
+    /// Sleep (when the day has any), detected suggestions and saved workouts, ordered by start time ascending.
+    private var activityEntries: [ActivityEntry] {
+        var out: [ActivityEntry] = []
+        if let mins = displayDay?.totalSleepMin, mins > 0 {
+            out.append(.sleep(start: sleepRowSpan?.start ?? Int(selectedLogicalDay.timeIntervalSince1970)))
+        }
+        out += shownDetected.map { .detected($0) }
+        out += workouts.map { .workout($0) }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    /// Last night's sleep as an activity row. Duration is the Rest tile's `totalSleepMin`; the times come from
     /// the shown day's main session. Hidden when the day has no sleep duration.
     @ViewBuilder private var sleepActivityRow: some View {
         if let mins = displayDay?.totalSleepMin, mins > 0 {
             let m = Int(mins.rounded())
             NavigationLink(value: TabRoute.sleep) {
-                card {
+                card(padding: 10) {
                     activityRowBody(tint: StrandPalette.restColor, icon: "moon.fill",
                                     tileText: String(format: "%d:%02d", m / 60, m % 60),
                                     title: String(localized: "Sleep"),
@@ -1659,14 +1701,14 @@ struct LiquidTodayView: View {
     private func activityRowBody(tint: Color, icon: String, tileText: String?, title: String,
                                  start: Int?, end: Int?) -> some View {
         let f = AppClock.hourMinuteFormatter()
-        return HStack(spacing: 12) {
+        return HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 16, weight: .semibold))
-                if let tileText { Text(verbatim: tileText).font(StrandFont.number(18)) }
+                Image(systemName: icon).font(.system(size: 13, weight: .semibold))
+                if let tileText { Text(verbatim: tileText).font(StrandFont.number(15)) }
             }
             .foregroundStyle(StrandPalette.onTint)
-            .frame(width: 112, height: 44)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint))
+            .frame(width: 84, height: 34)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
                 .font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
@@ -1679,14 +1721,14 @@ struct LiquidTodayView: View {
                     Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(end))))
                 }
                 .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                .frame(height: 44)
+                .frame(height: 34)
                 VStack(spacing: 0) {
                     Circle().frame(width: 6, height: 6)
                     Capsule().frame(width: 2)
                     Circle().frame(width: 6, height: 6)
                 }
                 .foregroundStyle(tint)
-                .frame(height: 44)
+                .frame(height: 34)
                 .accessibilityHidden(true)
             }
         }
@@ -1708,7 +1750,7 @@ struct LiquidTodayView: View {
     private func detectedRow(_ w: DetectedWorkout) -> some View {
         let avg = String(localized: "avg \(w.avgBpm)")
         let detail = String(w.durationMin) + "m · " + avg
-        return card {
+        return card(padding: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 activityRowBody(tint: StrandPalette.metricPurple, icon: "figure.run", tileText: nil,
                                 title: WorkoutSource.displaySport("Workout"), start: w.startSec, end: w.endSec)
@@ -1738,7 +1780,7 @@ struct LiquidTodayView: View {
     }
 
     private func workoutCard(_ w: WorkoutRow) -> some View {
-        card {
+        card(padding: 10) {
             activityRowBody(tint: StrandPalette.effortColor,
                             icon: WorkoutSource.symbol(sport: w.sport, source: w.source),
                             tileText: w.strain != nil ? effortText(w.strain) : nil,
@@ -1789,9 +1831,9 @@ struct LiquidTodayView: View {
         .padding(.top, 4)
     }
 
-    private func card<V: View>(@ViewBuilder _ content: () -> V) -> some View {
+    private func card<V: View>(padding: CGFloat = 16, @ViewBuilder _ content: () -> V) -> some View {
         content()
-            .padding(16)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(NoopPanelSurface(cornerRadius: 22, surfaceOpacity: cardOpacity))
     }
@@ -2017,8 +2059,6 @@ struct LiquidTodayView: View {
         let nHrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
         let allWorkouts = await wkA
         let nWorkouts = allWorkouts.filter { $0.startTs >= from && $0.startTs < to }
-        let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start.timeIntervalSince1970 ?? 0
-        let nWeekHeader = NettoWeekCounts.header(allWorkouts.filter { Double($0.startTs) >= weekStart })
 
         let (chargeSource, effortSource, restSource) = await (chargeSourceA, effortSourceA, restSourceA)
         let sourceResolutions = [
@@ -2111,7 +2151,6 @@ struct LiquidTodayView: View {
         hrValues = nHrValues
         hrSegments = nHrSegments
         workouts = nWorkouts
-        weekHeader = nWeekHeader
         heroProviderByMetric = nProviders
         hostedSleepModel = nHostedSleepModel
         hostedStressHours = nHostedStressHours
@@ -2400,73 +2439,13 @@ private struct PullOffsetKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-// MARK: - NOOP wordmark (centred, with a tap easter egg)
-
-/// The subtle NOOP wordmark. Built as a row of letters (not `Text(...).tracking()`, which adds a
-/// trailing gap after the last glyph and pushes the word off-centre), so it sits DEAD centre. Tap it
-/// for a little easter egg: it plays one of several random one-shot animations — wiggle, shake, flip,
-/// spin, bounce, or a jelly squash — with a light haptic.
-private struct LiquidWordmark: View {
-    @State private var rot = 0.0      // z-rotation (wiggle / spin)
-    @State private var scaleX = 1.0   // horizontal scale (jelly squash)
-    @State private var scaleY = 1.0   // vertical scale (bounce / jelly)
-    @State private var dx = 0.0       // horizontal offset (shake)
-    @State private var flip = 0.0     // y-axis 3D flip
-    @State private var token = 0      // drives the tap haptic
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ForEach(Array("NOOP".enumerated()), id: \.offset) { _, ch in
-                Text(String(ch))
-                    .font(StrandFont.rounded(16, weight: .bold))
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
-        .shadow(color: .black.opacity(0.25), radius: 6, y: 1)
-        .rotationEffect(.degrees(rot))
-        .scaleEffect(x: scaleX, y: scaleY)
-        .offset(x: dx)
-        .rotation3DEffect(.degrees(flip), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
-        .contentShape(Rectangle())
-        .onTapGesture { playRandomEgg() }
-        .liquidTapHaptic(trigger: token)
-        .frame(maxWidth: .infinity)
-        .accessibilityHidden(true)
-    }
-
-    /// The easter egg: one of several one-shot animations at random. The oscillating ones (wiggle/shake/
-    /// squash) kick the value to an extreme then let an under-damped spring settle it back through zero,
-    /// which reads as a natural wobble without hand-authored keyframes.
-    private func playRandomEgg() {
-        token &+= 1
-        switch Int.random(in: 0..<6) {
-        case 0: // wiggle
-            rot = -14
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.28)) { rot = 0 }
-        case 1: // shake
-            dx = -12
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.26)) { dx = 0 }
-        case 2: // flip
-            withAnimation(.easeInOut(duration: 0.6)) { flip += 360 }
-        case 3: // spin
-            withAnimation(.easeInOut(duration: 0.55)) { rot += 360 }
-        case 4: // bounce
-            scaleX = 1.28; scaleY = 1.28
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.42)) { scaleX = 1; scaleY = 1 }
-        default: // jelly (squash + stretch)
-            scaleX = 1.35; scaleY = 0.7
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.3)) { scaleX = 1; scaleY = 1 }
-        }
-    }
-}
-
 // MARK: - Hero score cell (count-up number over a filling vessel, tap-to-splash)
 
 /// One of the three hero scores (Charge / Effort / Rest). The vessel fills from empty and the number
 /// COUNTS UP to the value when data lands; tapping the gauge itself splashes (the number is
 /// hit-transparent so the tap reaches the vessel). The label row taps through to the scoring guide.
 private struct HeroScoreCell: View {
-    static let vesselDiameter: CGFloat = 96
+    static let vesselDiameter: CGFloat = 78
 
     let label: String
     let score: Double?            // on whatever scale the caller passes (nil = no data yet)
@@ -2523,7 +2502,7 @@ private struct HeroScoreCell: View {
     }
 
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 5) {
             gaugeView
             Button(action: onGuide) {
                 HStack(spacing: 3) {
@@ -2637,15 +2616,6 @@ private extension View {
     /// Drive `debounced` from the raw sync signal through the shared debounce above.
     func debouncedSyncSignal(_ raw: Bool, into debounced: Binding<Bool>) -> some View {
         modifier(DebouncedSyncSignal(raw: raw, debounced: debounced))
-    }
-}
-
-/// Carries the trailing header cluster's measured width out to the day title's fade mask, so the reserve
-/// is whatever the controls actually occupy — including the sync capsule mid-expansion.
-private struct HeaderControlsWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
 
