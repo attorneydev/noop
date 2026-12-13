@@ -2989,7 +2989,8 @@ final class Repository: ObservableObject {
         } else {
             deduped = WorkoutSource.dedupCrossSource(filtered)
         }
-        let visible = deduped.sorted { $0.startTs > $1.startTs }
+        // Netto: one row per real session across sources (WHOOP / Hevy / Apple twins), fields filled from the group.
+        let visible = NettoWeekCounts.dedupedSessions(deduped)
         return await reconcileWorkoutHrWithTrace(visible, store: store)
     }
 
