@@ -1466,8 +1466,7 @@ struct LiquidTodayView: View {
         case .netEnergy:
             // Netto: eaten − burned so far for the selected day; deficit green, surplus red. Same
             // `repo.energyDays` row the Energy screen reads. A dash says why: no intake logged, or burn missing.
-            // No intake logged yet counts as 0 eaten, so the tile shows the burn so far as a deficit.
-            let net = netEnergyDay.flatMap { d in d.net ?? (d.intake == nil ? d.burned.map { -$0 } : nil) }
+            let net = netEnergyDay?.net   // no food logged counts as 0 eaten (EnergyDay.net)
             let cap: String? = netEnergyDay.map { d in
                 d.intake == nil ? String(localized: "No food logged") : (selectedDayOffset == 0 ? String(localized: "so far") : "")
             }.flatMap { $0.isEmpty ? nil : $0 }

@@ -217,11 +217,6 @@ private struct EnergyScreen: View {
                             .font(StrandFont.footnote)
                             .foregroundStyle(StrandPalette.textTertiary)
                     }
-                    if summary.incompleteIntakeDays > 0 {
-                        Text("Days left out: \(summary.incompleteIntakeDays) (food log looks incomplete)")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textTertiary)
-                    }
                 } else {
                     Text("—")
                         .font(StrandFont.rounded(40, weight: .bold))
@@ -299,7 +294,7 @@ extension Repository {
     }
 
     /// Netto: the last 7 and 30 days' net energy through the SAME read and `EnergyBalance.summary` the Energy
-    /// screen's W and M ranges use (today left out, low-coverage and incomplete-intake days excluded), so the
+    /// screen's W and M ranges use (today left out, low-coverage days excluded, unlogged days count as 0 eaten), so the
     /// Today tiles and that screen cannot disagree.
     func energyPeriodSummaries(profile: UserProfile) async -> (week: EnergySummary, month: EnergySummary) {
         let now = Date(), today = Repository.dayString(now)
