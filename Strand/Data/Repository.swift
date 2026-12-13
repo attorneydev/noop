@@ -214,6 +214,10 @@ final class Repository: ObservableObject {
     /// Netto: `startTs` of lifting rows `enrichLiftingRows` already tried, so a row the strap barely covered is not re-read on every load.
     private var liftingEnrichAttempted: Set<Int> = []
     func noteHydrationChanged() { hydrationSeq += 1 }
+    /// Netto: bumped after a workout row is saved / re-scored / re-labelled, because `refresh()` returns early when its
+    /// caches are unchanged and workouts are not among them; Today and the detail page re-read when this moves.
+    @Published private(set) var workoutSeq = 0
+    func noteWorkoutsChanged() { workoutSeq += 1 }
 
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
     /// signal to reload their sensitive local history without forcing a full strap-data refresh.
@@ -3482,7 +3486,10 @@ final class Repository: ObservableObject {
             NettoSettings.confirmedHeat = spans
             nettoHeatSeq += 1
         }
-        if start != old.startTs { await healthWorkoutRetimed?(old.startTs) }
+        // The Health copy is keyed by start, so a re-time AND a sport change (within the 14-day write-back window)
+        // drop the stale copy; the write-back that follows recreates it with the new window / sport.
+        let relabelled = sport != old.sport && Int(Date().timeIntervalSince1970) - old.startTs <= 13 * 86_400
+        if start != old.startTs || relabelled { await healthWorkoutRetimed?(old.startTs) }
         return new
     }
 
@@ -3495,11 +3502,11 @@ final class Repository: ObservableObject {
         }
         var changed = false
         for r in rows {
-            liftingEnrichAttempted.insert(r.startTs)
             guard await workoutMinHr(from: r.startTs, to: r.endTs, source: r.source) != nil else { continue }
+            liftingEnrichAttempted.insert(r.startTs)
             if await recomputeWorkout(r, start: r.startTs, end: r.endTs)?.strain != nil { changed = true }
         }
-        if changed { await refresh() }
+        if changed { await refresh(); noteWorkoutsChanged() }
     }
 
     /// Save a hand-entered workout through `recomputeWorkout`, so it gets avg/min/max HR, Effort, zones and the

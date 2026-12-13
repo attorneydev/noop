@@ -150,11 +150,12 @@ struct WorkoutDetailView: View {
                                                              end: Int(e.timeIntervalSince1970)) {
                         current = new
                         await repo.refresh()
+                        repo.noteWorkoutsChanged()
                     }
                 }
             }
         }
-        .task(id: "\(current.startTs)-\(current.endTs)") { await load() }
+        .task(id: "\(current.startTs)-\(current.endTs)-\(current.sport)") { await load() }
         // After first paint: this sport's typical zone split (reads up to 10 other sessions' HR).
         .task(id: "\(loaded)-\(current.sport)-\(current.startTs)") { if loaded { await loadZoneBands() } }
     }
@@ -162,6 +163,8 @@ struct WorkoutDetailView: View {
     /// Netto: re-label a saved / detected session. Goes through `recomputeWorkout` with a full copy of the row, so notes,
     /// distance and the window are kept and Effort / kcal are rebuilt for the new sport.
     private func setSport(_ sport: String) {
+        // Sauna is heat bookkeeping (confirmed spans), not a plain label.
+        guard sport != "Sauna", !isSauna else { return }
         let edited = WorkoutRow(startTs: row.startTs, endTs: row.endTs, sport: sport, source: row.source,
                                 durationS: row.durationS, energyKcal: row.energyKcal, avgHr: row.avgHr, maxHr: row.maxHr,
                                 strain: row.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON,
@@ -170,6 +173,7 @@ struct WorkoutDetailView: View {
             if let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs, edited: edited) {
                 current = new
                 await repo.refresh()
+                repo.noteWorkoutsChanged()
             }
         }
     }
@@ -291,6 +295,7 @@ struct WorkoutDetailView: View {
             if drifted || unscored, let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs) {
                 await MainActor.run { current = new }
                 await repo.refresh()
+                repo.noteWorkoutsChanged()
             }
         }
     }

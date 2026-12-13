@@ -1059,7 +1059,7 @@ struct WorkoutsView: View {
             LazyVGrid(columns: breakdownColumns, alignment: .leading, spacing: NoopMetrics.gap) {
                 ForEach(groups) { g in
                     // This sport's own sessions, so the card can carry an HR-zone mini-bar.
-                    sportCard(g, zones: WorkoutZones.summary(from: rows.filter { $0.sport == g.sport }))
+                    sportCard(g, zones: WorkoutZones.summary(from: rows.filter { WorkoutSource.sportKey($0.sport) == WorkoutSource.sportKey(g.sport) }))
                 }
             }
         }
@@ -1718,7 +1718,7 @@ struct WorkoutsView: View {
     private func sportGroups(from rows: [WorkoutRow]) -> [SportGroup] {
         // Netto: grouped by `sportKey` (so "Weightlifting" and "weightlifting" are one sport), labelled by the first row seen.
         var bySport: [String: (sport: String, count: Int, time: Double, kcal: Double)] = [:]
-        for r in rows {
+        for r in NettoWeekCounts.dedupedSessions(rows) {   // same overlap rule as the Today header
             let key = WorkoutSource.sportKey(r.sport)
             var acc = bySport[key] ?? (r.sport, 0, 0, 0)
             acc.count += 1

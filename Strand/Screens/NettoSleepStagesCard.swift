@@ -3,14 +3,12 @@ import StrandDesign
 import StrandAnalytics
 
 /// Netto: WHOOP-style stage rows for the sleep detail. One `TypicalRangeRow` per stage (bar = share of time in
-/// bed, hatch = your 30-day p25-p75), then deep + REM against its 30-day typical. Stage figures are on-device
-/// estimates, so the card says so and stays neutral (no red/green on the comparison).
+/// bed, hatch = your 30-day p25-p75). Restorative sleep stays in the headline above. Stage figures are on-device
+/// estimates, so the card says so and stays neutral (no red/green).
 struct NettoSleepStagesCard: View {
     let stages: Stages
     /// SleepView's `stageTypical` (30 days, p25-p75 in minutes, nil below 5 nights).
     let typical: (SleepStage?) -> (lo: Double, hi: Double, mean: Double)?
-    /// SleepView's `restorativeTypical()` (30-day mean of deep + REM minutes).
-    let restorativeTypical: Double?
 
     private func hm(_ minutes: Double) -> String {
         let m = Swift.max(0, Int(minutes.rounded()))
@@ -38,7 +36,6 @@ struct NettoSleepStagesCard: View {
                     row(.light, label: String(localized: "Light"), minutes: stages.light, percent: pct[1], total: total)
                     row(.deep, label: String(localized: "SWS (Deep)"), minutes: stages.deep, percent: pct[2], total: total)
                     row(.rem, label: "REM", minutes: stages.rem, percent: pct[3], total: total)
-                    restorative
                 }
                 Text("stages approximate (on-device)")
                     .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
@@ -54,24 +51,5 @@ struct NettoSleepStagesCard: View {
         return TypicalRangeRow(label: label, valueText: "\(percent)%", trailingText: hm(minutes),
                                value: minutes / total, typical: t,
                                color: StrandPalette.sleepStageColor(stage), labelWidth: 132)
-    }
-
-    @ViewBuilder private var restorative: some View {
-        let mins = stages.deep + stages.rem
-        HStack(alignment: .firstTextBaseline) {
-            Text("Restorative sleep").strandOverline()
-            Text("estimate").font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
-            Spacer()
-            if let typ = restorativeTypical {
-                Image(systemName: mins >= typ ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(StrandPalette.textSecondary)
-                    .accessibilityHidden(true)
-            }
-            Text(hm(mins)).font(StrandFont.bodyNumber).foregroundStyle(StrandPalette.textPrimary)
-            if let typ = restorativeTypical {
-                Text(hm(typ)).font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
     }
 }

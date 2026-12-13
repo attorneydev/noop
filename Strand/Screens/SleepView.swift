@@ -665,7 +665,7 @@ struct SleepView: View {
                 sleepWindowRow(model.night)
                 stageCard(model.night, intervals: model.intervals)
                 napSection(model.night)
-                NettoConsistencyChart(sleeps: repo.sleeps, scorePct: model.consistency.latest)
+                NettoConsistencyChart(nights: model.consistencyNights, scorePct: model.consistency.latest)
             } else if let night = navNight {
                 nightNavHeader(trailing: night.spanLabel)
                 sleepWindowRow(night)
@@ -866,11 +866,11 @@ struct SleepView: View {
                     trailing: durationText(s.asleep),
                     height: NoopMetrics.chartHeight,
                     tint: StrandPalette.restColor,
-                    chart: { stageBar(s) },
-                    footer: { stageBreakdownRows(s) }
+                    chart: { stageBar(s) }
                 )
             }
-            NettoSleepStagesCard(stages: s, typical: stageTypical, restorativeTypical: restorativeTypical())
+            NettoSleepStagesCard(stages: s, typical: stageTypical)
+            nettoNeedLines(asleep: s.asleep, night: night)
             // #407 — subordinate movement/restlessness trace UNDER the hypnogram, on the SAME timeline, for
             // the SAME main-night GROUP blocks the hero resolved (mergeDay's group). Shown only for a real
             // (≥2-segment) hypnogram so the strip aligns with a genuine timeline; the proportional stage-bar
@@ -962,18 +962,6 @@ struct SleepView: View {
                     filled: style.isFilled,
                     stagePalette: style.stagePalette
                 )
-            },
-            // A colour-coded key in the chart's ramp so the bands are decodable (esp. the Garmin ramp's two
-            // pinks), then the per-stage breakdown rows below.
-            footer: {
-                    // #1536: the stage LEGEND that used to sit here is gone, and the rows below now take
-                    // the chart's ramp. Those two go together. The legend decoded the hypnogram above it,
-                    // which is real work — but it listed the stages in a different order than the rows, and
-                    // the rows drew FIXED palette tokens while the chart drew ramp colours, so on
-                    // Oura/Garmin three things in one card disagreed. Ramp-aware rows name and colour every
-                    // stage correctly, which IS the key; a legend above a correct key is the redundancy
-                    // that was reported.
-                    stageBreakdownRows(s, palette: style.stagePalette)
             }
         )
     }
@@ -1469,7 +1457,7 @@ struct SleepView: View {
         VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             // WHOOP's hero pair: HOURS OF SLEEP + RESTORATIVE SLEEP (deep + REM), each against
             // its 30-day typical.
-            sleepHeadline(s, night: night)
+            sleepHeadline(s)
             // WHOOP's sleeping heart-rate chart above the rows: thin HR trace across the night.
             // Selecting a stage tints the trace + washes the chart columns during that stage.
             SleepHRChart(nightHR: nightHR, intervals: smoothed, origin: origin, span: span, night: night,
@@ -1506,7 +1494,7 @@ struct SleepView: View {
     /// with its trailing-30-day typical underneath — the "how does tonight compare" read without
     /// leaving the card.
     @ViewBuilder
-    private func sleepHeadline(_ s: Stages, night: Night) -> some View {
+    private func sleepHeadline(_ s: Stages) -> some View {
         let restorative = s.deep + s.rem
         HStack(alignment: .top, spacing: NoopMetrics.space6) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1522,7 +1510,6 @@ struct SleepView: View {
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                 }
-                nettoNeedLines(asleep: s.asleep, night: night)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(durationText(restorative))
@@ -1543,11 +1530,13 @@ struct SleepView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Netto: "7:24 of 8:00 needed" under Hours of Sleep (the SAME need the debt and Rest use), plus, on the latest
-    /// night, the display-only estimate of tonight's need with all four terms visible.
+    /// Netto: "7:24 of 8:00 needed" under the stage card (imported need for the night's wake day, else the ledger's need,
+    /// which is the same normative need the Rest tile and the debt use), plus, on the latest night, the display-only
+    /// estimate of tonight's need with all four terms visible.
     @ViewBuilder
     private func nettoNeedLines(asleep: Double, night: Night) -> some View {
-        let need = SleepModel.debtNeedMin(days: repo.days)
+        let wakeDay = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(night.session.endTs)))
+        let need = repo.importedSleep[wakeDay]?.needMin ?? model?.sleepDebtLedger.needMin ?? 480
         VStack(alignment: .leading, spacing: 2) {
             Text("\(Self.hm(asleep)) of \(Self.hm(need)) needed")
                 .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)

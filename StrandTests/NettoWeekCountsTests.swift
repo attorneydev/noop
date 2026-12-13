@@ -12,7 +12,7 @@ final class NettoWeekCountsTests: XCTestCase {
     func testOverlapCountsOnceAndKeepsTypedSport() {
         let rows = [row(0, 3600, "Workout"), row(60, 3500, "Strength"), row(10_000, 13_600, "strength"), row(20_000, 21_800, "Stairmaster")]
         let c = NettoWeekCounts.counts(rows)
-        XCTAssertEqual(c.map(\.count), [2, 1])
+        XCTAssertEqual(c.map { $0.count }, [2, 1])
         XCTAssertEqual(c.first?.sport, "Strength")
     }
 }

@@ -114,6 +114,8 @@ struct LiquidTodayView: View {
     @State private var launchSettled = false
     /// Netto: this calendar week's counts by type, the detected row whose sport is being picked, and that picker.
     @State private var weekHeader: String?
+    /// Bed and wake (unix s) of the shown day's main night, read once in `loadDeferred` for the sleep activity row.
+    @State private var sleepRowSpan: (start: Int, end: Int)?
     @State private var pendingDetected: DetectedWorkout?
     @State private var showSavePicker = false
     /// Unsaved, undismissed detected workouts (best first) and the shown day's `[from, to]` window.
@@ -354,7 +356,7 @@ struct LiquidTodayView: View {
                 // Launch frame budget: hold the non-critical reads until the first frames are out (~1.5 s), then re-run
                 // whenever the data, the day or the heat answers change, like `load()`.
                 .task { try? await Task.sleep(nanoseconds: 1_500_000_000); launchSettled = true }
-                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
+                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
                     await loadDeferred()
                 }
                 .workoutSelectionCover(isPresented: $showSavePicker) {
@@ -370,6 +372,7 @@ struct LiquidTodayView: View {
                         Task {
                             await repo.addManualWorkout(row)
                             await repo.refresh()
+                            repo.noteWorkoutsChanged()
                         }
                     }
                 }
@@ -500,7 +503,7 @@ struct LiquidTodayView: View {
         .liquidMediumHaptic(trigger: pullHaptic)
         // hydrationSeq joins the id so logging a drink re-reads the card immediately, the same trigger set
         // classic TodayView's reloadHydration() uses.
-        .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
+        .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
         }
@@ -1628,16 +1631,12 @@ struct LiquidTodayView: View {
     @ViewBuilder private var sleepActivityRow: some View {
         if let mins = displayDay?.totalSleepMin, mins > 0 {
             let m = Int(mins.rounded())
-            let sessions = repo.sleeps.filter {
-                Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == selectedDayKey
-            }
-            let main = SleepView.mainNightSession(sessions)
             NavigationLink(value: TabRoute.sleep) {
                 card {
                     activityRowBody(tint: StrandPalette.restColor, icon: "moon.fill",
                                     tileText: String(format: "%d:%02d", m / 60, m % 60),
                                     title: String(localized: "Sleep"),
-                                    start: main?.effectiveStartTs, end: main?.endTs)
+                                    start: sleepRowSpan?.start, end: sleepRowSpan?.end)
                 }
             }
             .buttonStyle(LiquidPressStyle())
@@ -1690,7 +1689,9 @@ struct LiquidTodayView: View {
 
     private func saveDetected(_ w: DetectedWorkout, sport: String) {
         detected.removeAll { $0 == w }
-        Task { _ = await repo.saveDetectedWorkout(w, sport: sport); await repo.refresh() }
+        // Sauna is heat, not activity: it goes through the heat bookkeeping (confirmed span + recovery row).
+        if sport == "Sauna" { repo.answerHeat(NettoSpan(start: w.startSec, end: w.endSec), wasHeat: true); return }
+        Task { _ = await repo.saveDetectedWorkout(w, sport: sport); await repo.refresh(); repo.noteWorkoutsChanged() }
     }
 
     private func detectedRow(_ w: DetectedWorkout) -> some View {
@@ -1998,7 +1999,10 @@ struct LiquidTodayView: View {
         let hrBuckets = await hrA
         hrValues = hrBuckets.map { $0.bpm }
         hrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
-        workouts = (await wkA).filter { $0.startTs >= from && $0.startTs < to }
+        let allWorkouts = await wkA
+        workouts = allWorkouts.filter { $0.startTs >= from && $0.startTs < to }
+        let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start.timeIntervalSince1970 ?? 0
+        weekHeader = NettoWeekCounts.header(allWorkouts.filter { Double($0.startTs) >= weekStart })
 
         let (chargeSource, effortSource, restSource) = await (chargeSourceA, effortSourceA, restSourceA)
         let sourceResolutions = [
@@ -2074,8 +2078,12 @@ struct LiquidTodayView: View {
         }
         if autoDetectEnabled { detected = await repo.autoDetectCandidates() } else { detected = [] }
         await repo.enrichLiftingRows()   // Hevy rows get Effort from the strap HR, like the detail screen does
-        let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start.timeIntervalSince1970 ?? 0
-        weekHeader = NettoWeekCounts.header(await repo.workoutRows(days: 7).filter { Double($0.startTs) >= weekStart })
+        // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
+        let key = selectedDayKey
+        let blocks = repo.sleeps.filter {
+            Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
+        }
+        sleepRowSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
     }
 
     /// Re-read the indexed first-beat bounds on each load, so a new labelled sync clears the note.

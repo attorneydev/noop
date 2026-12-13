@@ -476,7 +476,19 @@ struct DataSourcesView: View {
                         notes: s.volumeLoadNote(), steps: nil
                     )
                 }
-                try await store.upsertWorkouts(rows, deviceId: LiftingImporter.sourceId)
+                // A re-import writes strain / HR / kcal as nil; carry over what the strap enrichment already scored
+                // for the same session (same start and end), including sessions older than the 14-day re-score window.
+                let lo = rows.map { $0.startTs }.min() ?? 0, hi = (rows.map { $0.endTs }.max() ?? 0) + 1
+                let existing = (try? await store.workouts(deviceId: LiftingImporter.sourceId, from: lo, to: hi, limit: 100_000)) ?? []
+                let prior = Dictionary(existing.map { ($0.startTs, $0) }, uniquingKeysWith: { a, _ in a })
+                let merged = rows.map { r -> WorkoutRow in
+                    guard let o = prior[r.startTs], o.endTs == r.endTs, o.strain != nil else { return r }
+                    return WorkoutRow(startTs: r.startTs, endTs: r.endTs, sport: r.sport, source: r.source,
+                                      durationS: r.durationS, energyKcal: o.energyKcal, avgHr: o.avgHr, maxHr: o.maxHr,
+                                      strain: o.strain, distanceM: r.distanceM, zonesJSON: r.zonesJSON,
+                                      notes: r.notes, steps: r.steps)
+                }
+                try await store.upsertWorkouts(merged, deviceId: LiftingImporter.sourceId)
                 await repo.refresh()
                 await repo.enrichLiftingRows(retry: true)   // Netto: a re-import resets Effort; re-score from the strap HR
                 let totalVolume = result.sessions.reduce(0.0) { $0 + $1.volumeLoadKg }
