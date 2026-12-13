@@ -66,10 +66,12 @@ final class NettoBurnTests: XCTestCase {
         XCTAssertNil(full([w(100, hr: 120)], span: 6 * 3600))   // slot 100 is past hour 6
     }
 
-    func testGapsAreRunsOfTenMinutesOrMore() {
-        // HR in slots 0,1, then missing 2..3 (10 min = gap), HR 4, missing 5 (5 min, not a gap), HR 6.
+    func testGapsAreRunsOfFiveMinutesOrMore() {
+        // Threshold lowered from 10 to 5 minutes (a single missing slot now counts).
+        // HR in slots 0,1, then missing 2..3 (gap), HR 4, missing 5 (5 min, now also a gap), HR 6.
         let d = full([w(0, hr: 70), w(1, hr: 70), w(4, hr: 70), w(6, hr: 70)], span: 7 * 300)!
-        XCTAssertEqual(d.gaps, [NettoSpan(start: day0 + 600, end: day0 + 1200)])
+        XCTAssertEqual(d.gaps, [NettoSpan(start: day0 + 600, end: day0 + 1200),
+                                NettoSpan(start: day0 + 1500, end: day0 + 1800)])
         let tail = full([w(0, hr: 70)], span: 3 * 300)!   // trailing 10 min
         XCTAssertEqual(tail.gaps, [NettoSpan(start: day0 + 300, end: day0 + 900)])
     }
