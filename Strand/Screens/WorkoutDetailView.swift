@@ -529,7 +529,9 @@ struct WorkoutDetailView: View {
                         valueFormat: { String(format: "%.1f °C", $0) },
                         dateFormat: { Self.tooltipTime.string(from: $0) },
                         accessibilityLabel: String(localized: "Skin temperature at the wrist"),
-                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs - 600))...Date(timeIntervalSince1970: TimeInterval(row.endTs + 600)))
+                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs - 600))...Date(timeIntervalSince1970: TimeInterval(row.endTs + 600)),
+                        workoutBounds: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
+                        touchScrub: true)
                 }
                 Text("Peak \(String(format: "%.1f", peak)) °C · \(hotMin) min at or above \(Int(heat)) °C")
                     .font(StrandFont.footnote)
@@ -692,7 +694,8 @@ struct WorkoutDetailView: View {
                         valueFormat: { String(localized: "\(Int($0.rounded())) bpm") },
                         dateFormat: { Self.tooltipTime.string(from: $0) },
                         accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.displaySport(row.sport))"),
-                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs))
+                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
+                        touchScrub: true
                     )
                 } footer: {
                     ChartFooter([
@@ -959,13 +962,17 @@ struct WorkoutRouteMap: RouteMapRepresentable {
         map.isRotateEnabled = false
         map.isPitchEnabled = false
         map.showsUserLocation = false
-        configure(map)
+        configure(map, coordinator: context.coordinator)
         return map
     }
 
     /// Draw the polyline + start/end pins and frame the route. Replaces any existing overlays so a
     /// re-render doesn't stack them.
-    private func configure(_ map: MKMapView) {
+    private func configure(_ map: MKMapView, coordinator: Coordinator) {
+        // PERF: SwiftUI calls updateUIView on every parent re-render; rebuilding the overlay and re-framing
+        // the rect each time re-rasterises tiles and janks scrolling. Only redo it when the route changed.
+        guard coordinator.drawn != points else { return }
+        coordinator.drawn = points
         map.removeOverlays(map.overlays)
         map.removeAnnotations(map.annotations)
         let coords = coordinates
@@ -984,6 +991,7 @@ struct WorkoutRouteMap: RouteMapRepresentable {
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
+        var drawn: [RouteMath.LatLng] = []
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let r = MKPolylineRenderer(polyline: line)
@@ -1000,11 +1008,11 @@ struct WorkoutRouteMap: RouteMapRepresentable {
     #if canImport(UIKit)
     private var UIEdgeInsetsLikePadding: UIEdgeInsets { UIEdgeInsets(top: 24, left: 24, bottom: 24, right: 24) }
     func makeUIView(context: Context) -> MKMapView { makeMap(context: context) }
-    func updateUIView(_ map: MKMapView, context: Context) { configure(map) }
+    func updateUIView(_ map: MKMapView, context: Context) { configure(map, coordinator: context.coordinator) }
     #elseif canImport(AppKit)
     private var UIEdgeInsetsLikePadding: NSEdgeInsets { NSEdgeInsets(top: 24, left: 24, bottom: 24, right: 24) }
     func makeNSView(context: Context) -> MKMapView { makeMap(context: context) }
-    func updateNSView(_ map: MKMapView, context: Context) { configure(map) }
+    func updateNSView(_ map: MKMapView, context: Context) { configure(map, coordinator: context.coordinator) }
     #endif
 }
 
