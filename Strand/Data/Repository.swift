@@ -2568,13 +2568,17 @@ final class Repository: ObservableObject {
 
         // day → value, lowest-priority source first; higher-priority sources overwrite per day so a
         // real import always wins over the computed strap value.
-        var byDay: [String: Double] = [:]
-
         // Layer 3 (lowest): merged daily column for keys that have one. `self.days` is the published
         // imported ∪ computed daily cache (parameter `days` is the lookback window, not this).
-        for d in self.days where byDay[d.day] == nil {
-            if let v = Self.dailyColumn(key: key, day: d) { byDay[d.day] = v }
-        }
+        // Scanned off the main actor over a value snapshot.
+        let daysSnapshot = self.days
+        var byDay: [String: Double] = await Task.detached(priority: .userInitiated) {
+            var m: [String: Double] = [:]
+            for d in daysSnapshot where m[d.day] == nil {
+                if let v = Repository.dailyColumn(key: key, day: d) { m[d.day] = v }
+            }
+            return m
+        }.value
         // Layer 2: computed metricSeries (covers sleep_performance, which has no daily column). UNION the
         // active strap's computed sibling + the canonical computed sibling (canonical first so the active
         // strap's value, applied last, wins per day).
@@ -2587,7 +2591,11 @@ final class Repository: ObservableObject {
             for p in (try? await store.metricSeries(deviceId: id, key: key, from: from, to: to)) ?? [] { byDay[p.day] = p.value }
         }
 
-        return Self.oneSkinTempScale(key: key, byDay.sorted { $0.key < $1.key }.map { (day: $0.key, value: $0.value) })
+        let merged = byDay
+        let ordered = await Task.detached(priority: .userInitiated) {
+            merged.sorted { $0.key < $1.key }.map { (day: $0.key, value: $0.value) }
+        }.value
+        return Self.oneSkinTempScale(key: key, ordered)
     }
 
     /// #1705: reduce a `skin_temp` window to a single scale; every other key passes through untouched.
