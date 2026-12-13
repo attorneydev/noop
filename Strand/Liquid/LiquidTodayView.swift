@@ -112,6 +112,12 @@ struct LiquidTodayView: View {
     /// frames of Today are not shared with the energy tiles, the heat question and workout detection.
     @State private var showAddWorkout = false
     @State private var launchSettled = false
+    /// Netto: this calendar week's counts by type, the detected row whose sport is being picked, and that picker.
+    @State private var weekHeader: String?
+    /// Bed and wake (unix s) of the shown day's main night, read once in `loadDeferred` for the sleep activity row.
+    @State private var sleepRowSpan: (start: Int, end: Int)?
+    @State private var pendingDetected: DetectedWorkout?
+    @State private var showSavePicker = false
     /// Unsaved, undismissed detected workouts (best first) and the shown day's `[from, to]` window.
     @State private var detected: [DetectedWorkout] = []
     @State private var shownWindow: ClosedRange<Int>?
@@ -350,14 +356,23 @@ struct LiquidTodayView: View {
                 // Launch frame budget: hold the non-critical reads until the first frames are out (~1.5 s), then re-run
                 // whenever the data, the day or the heat answers change, like `load()`.
                 .task { try? await Task.sleep(nanoseconds: 1_500_000_000); launchSettled = true }
-                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
+                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
                     await loadDeferred()
+                }
+                .workoutSelectionCover(isPresented: $showSavePicker) {
+                    StartWorkoutSheet(title: String(localized: "Save as"),
+                                      subtitle: String(localized: "Pick the activity this detected session was."),
+                                      actionVerb: String(localized: "Save")) { name in
+                        if let w = pendingDetected { saveDetected(w, sport: name) }
+                        pendingDetected = nil
+                    }
                 }
                 .sheet(isPresented: $showAddWorkout) {
                     ManualWorkoutSheet { row, _ in
                         Task {
                             await repo.addManualWorkout(row)
                             await repo.refresh()
+                            repo.noteWorkoutsChanged()
                         }
                     }
                 }
@@ -488,7 +503,7 @@ struct LiquidTodayView: View {
         .liquidMediumHaptic(trigger: pullHaptic)
         // hydrationSeq joins the id so logging a drink re-reads the card immediately, the same trigger set
         // classic TodayView's reloadHydration() uses.
-        .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
+        .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
         }
@@ -695,7 +710,6 @@ struct LiquidTodayView: View {
     private var workoutStartRow: some View {
         VStack(spacing: 8) {
             WorkoutStartControl()
-            NoopButton("Add workout", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
         }
     }
 
@@ -1569,8 +1583,10 @@ struct LiquidTodayView: View {
 
     private var lastWorkoutsSection: some View {
         VStack(spacing: 8) {
-            sectionHead("LAST WORKOUTS", trailing: "\(workouts.count) total")
-            // Netto: every unsaved detected exercise of the shown day, with inline Save / Dismiss.
+            activitiesHead
+            // Netto: Sleep is the first row, like WHOOP's Activities card; same duration as the Rest tile.
+            sleepActivityRow
+            // Every unsaved detected exercise of the shown day, with inline Save / Dismiss.
             ForEach(shownDetected, id: \.startSec) { detectedRow($0) }
             if workouts.isEmpty && shownDetected.isEmpty {
                 card {
@@ -1586,6 +1602,82 @@ struct LiquidTodayView: View {
                         .buttonStyle(LiquidPressStyle())
                 }
             }
+            NoopButton("Add activity", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
+        }
+    }
+
+    /// "ACTIVITIES", this calendar week's counts by type, and the expand icon that opens the full Workouts list.
+    private var activitiesHead: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ACTIVITIES").font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textTertiary)
+                if let weekHeader {
+                    Text(verbatim: weekHeader).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                }
+            }
+            Spacer()
+            NavigationLink(value: TabRoute.workouts) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(StrandPalette.textTertiary)
+            }
+            .accessibilityLabel("All activities")
+        }
+        .padding(.horizontal, 2)
+        .padding(.top, 4)
+    }
+
+    /// Last night's sleep as the first activity row. Duration is the Rest tile's `totalSleepMin`; the times come from
+    /// the shown day's main session. Hidden when the day has no sleep duration.
+    @ViewBuilder private var sleepActivityRow: some View {
+        if let mins = displayDay?.totalSleepMin, mins > 0 {
+            let m = Int(mins.rounded())
+            NavigationLink(value: TabRoute.sleep) {
+                card {
+                    activityRowBody(tint: StrandPalette.restColor, icon: "moon.fill",
+                                    tileText: String(format: "%d:%02d", m / 60, m % 60),
+                                    title: String(localized: "Sleep"),
+                                    start: sleepRowSpan?.start, end: sleepRowSpan?.end)
+                }
+            }
+            .buttonStyle(LiquidPressStyle())
+        }
+    }
+
+    /// One WHOOP-style activity row: coloured tile (icon + value), the UPPERCASE name, then start over end time
+    /// with a thin line and a dot at each end in the tile colour.
+    private func activityRowBody(tint: Color, icon: String, tileText: String?, title: String,
+                                 start: Int?, end: Int?) -> some View {
+        let f = AppClock.hourMinuteFormatter()
+        return HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold))
+                if let tileText { Text(verbatim: tileText).font(StrandFont.number(18)) }
+            }
+            .foregroundStyle(StrandPalette.onTint)
+            .frame(width: 112, height: 44)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint))
+            .accessibilityHidden(true)
+            Text(verbatim: title.uppercased())
+                .font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            if let start, let end {
+                VStack(alignment: .trailing) {
+                    Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(start))))
+                    Spacer(minLength: 0)
+                    Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(end))))
+                }
+                .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+                .frame(height: 44)
+                VStack(spacing: 0) {
+                    Circle().frame(width: 6, height: 6)
+                    Capsule().frame(width: 2)
+                    Circle().frame(width: 6, height: 6)
+                }
+                .foregroundStyle(tint)
+                .frame(height: 44)
+                .accessibilityHidden(true)
+            }
         }
     }
 
@@ -1595,26 +1687,32 @@ struct LiquidTodayView: View {
         return detected.filter { win.contains($0.startSec) }
     }
 
+    private func saveDetected(_ w: DetectedWorkout, sport: String) {
+        detected.removeAll { $0 == w }
+        // Sauna is heat, not activity: it goes through the heat bookkeeping (confirmed span + recovery row).
+        if sport == "Sauna" { repo.answerHeat(NettoSpan(start: w.startSec, end: w.endSec), wasHeat: true); return }
+        Task { _ = await repo.saveDetectedWorkout(w, sport: sport); await repo.refresh(); repo.noteWorkoutsChanged() }
+    }
+
     private func detectedRow(_ w: DetectedWorkout) -> some View {
-        let f = AppClock.hourMinuteFormatter()
-        let range = "\(f.string(from: Date(timeIntervalSince1970: TimeInterval(w.startSec))))–\(f.string(from: Date(timeIntervalSince1970: TimeInterval(w.endSec))))"
         let avg = String(localized: "avg \(w.avgBpm)")
-        let detail = range + " · " + String(w.durationMin) + "m · " + avg
+        let detail = String(w.durationMin) + "m · " + avg
         return card {
             VStack(alignment: .leading, spacing: 10) {
+                activityRowBody(tint: StrandPalette.metricPurple, icon: "figure.run", tileText: nil,
+                                title: WorkoutSource.displaySport("Workout"), start: w.startSec, end: w.endSec)
                 HStack(spacing: 8) {
-                    Image(systemName: "figure.run").foregroundStyle(StrandPalette.metricPurple).accessibilityHidden(true)
-                    Text(WorkoutSource.displaySport("Workout")).font(StrandFont.number(15))
-                        .foregroundStyle(StrandPalette.textPrimary)
                     SourceBadge("Detected", tint: StrandPalette.metricPurple)
+                    Text(verbatim: detail).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                     Spacer(minLength: 0)
                 }
-                Text(verbatim: detail)
-                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                 HStack(spacing: 12) {
-                    Button {
-                        detected.removeAll { $0 == w }
-                        Task { _ = await repo.saveDetectedWorkout(w); await repo.refresh() }
+                    Menu {
+                        ForEach(Array(RecentSportsPrefs.recent().prefix(RecentSportsPrefs.maxCount)), id: \.self) { name in
+                            Button(WorkoutSource.displaySport(name)) { saveDetected(w, sport: name) }
+                        }
+                        Button("Other…") { pendingDetected = w; showSavePicker = true }
+                        Button("Save as Workout") { saveDetected(w, sport: "Workout") }
                     } label: { Label("Save", systemImage: "checkmark") }
                         .buttonStyle(.borderedProminent).tint(StrandPalette.accent)
                     Button("Dismiss") {
@@ -1630,25 +1728,10 @@ struct LiquidTodayView: View {
 
     private func workoutCard(_ w: WorkoutRow) -> some View {
         card {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: WorkoutSource.symbol(sport: w.sport, source: w.source))
-                        .foregroundStyle(StrandPalette.effortColor).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(WorkoutSource.displaySport(w.sport)).font(StrandFont.number(15))
-                            .foregroundStyle(StrandPalette.textPrimary)
-                        Text(workoutSub(w)).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
-                    }
-                    Spacer()
-                    (Text(effortText(w.strain)).font(StrandFont.number(15))
-                        + Text(" EFFORT").font(StrandFont.overlineScaled(9)))
-                        .foregroundStyle(StrandPalette.textPrimary)
-                }
-                // No Effort (e.g. an imported row the strap never covered): an empty tube does nothing, so omit it.
-                if w.strain != nil {
-                    LiquidTube(frac: (w.strain ?? 0) / 100, tint: StrandPalette.effortColor, height: 12, animated: false)
-                }
-            }
+            activityRowBody(tint: StrandPalette.effortColor,
+                            icon: WorkoutSource.symbol(sport: w.sport, source: w.source),
+                            tileText: w.strain != nil ? effortText(w.strain) : nil,
+                            title: WorkoutSource.displaySport(w.sport), start: w.startTs, end: w.endTs)
         }
     }
 
@@ -1916,7 +1999,10 @@ struct LiquidTodayView: View {
         let hrBuckets = await hrA
         hrValues = hrBuckets.map { $0.bpm }
         hrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
-        workouts = (await wkA).filter { $0.startTs >= from && $0.startTs < to }
+        let allWorkouts = await wkA
+        workouts = allWorkouts.filter { $0.startTs >= from && $0.startTs < to }
+        let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start.timeIntervalSince1970 ?? 0
+        weekHeader = NettoWeekCounts.header(allWorkouts.filter { Double($0.startTs) >= weekStart })
 
         let (chargeSource, effortSource, restSource) = await (chargeSourceA, effortSourceA, restSourceA)
         let sourceResolutions = [
@@ -1991,6 +2077,13 @@ struct LiquidTodayView: View {
             netPeriod = (p.week, p.month)
         }
         if autoDetectEnabled { detected = await repo.autoDetectCandidates() } else { detected = [] }
+        await repo.enrichLiftingRows()   // Hevy rows get Effort from the strap HR, like the detail screen does
+        // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
+        let key = selectedDayKey
+        let blocks = repo.sleeps.filter {
+            Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
+        }
+        sleepRowSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
     }
 
     /// Re-read the indexed first-beat bounds on each load, so a new labelled sync clears the note.
@@ -2202,16 +2295,6 @@ struct LiquidTodayView: View {
         return (UnitFormatter.massFromKilograms(profile.weightKg, system: unitSystem), String(localized: "from profile"))
     }
 
-    private func workoutSub(_ w: WorkoutRow) -> String {
-        var parts: [String] = [Date(timeIntervalSince1970: TimeInterval(w.startTs)).formatted(date: .omitted, time: .shortened)]
-        let secs = w.durationS ?? Double(max(w.endTs - w.startTs, 0))
-        parts.append("\(Int(secs / 60)) min")
-        if let dm = w.distanceM, dm > 0 {
-            parts.append(UnitFormatter.distanceFromMeters(dm, system: distanceUnitSystem))
-        }
-        if let k = w.energyKcal { parts.append("\(Int(k.rounded())) kcal") }
-        return parts.joined(separator: " · ")
-    }
 
     private var dateLine: String {
         // #1013: localize the sub-header date. The old en_US_POSIX "EEEE, d MMMM" formatter forced English

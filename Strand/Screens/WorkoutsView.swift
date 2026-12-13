@@ -1059,7 +1059,7 @@ struct WorkoutsView: View {
             LazyVGrid(columns: breakdownColumns, alignment: .leading, spacing: NoopMetrics.gap) {
                 ForEach(groups) { g in
                     // This sport's own sessions, so the card can carry an HR-zone mini-bar.
-                    sportCard(g, zones: WorkoutZones.summary(from: rows.filter { $0.sport == g.sport }))
+                    sportCard(g, zones: WorkoutZones.summary(from: rows.filter { WorkoutSource.sportKey($0.sport) == WorkoutSource.sportKey(g.sport) }))
                 }
             }
         }
@@ -1716,17 +1716,18 @@ struct WorkoutsView: View {
     /// Sessions grouped by sport, ordered by count (desc), then total time.
     /// Takes the already-windowed rows so `body` builds the groups exactly once.
     private func sportGroups(from rows: [WorkoutRow]) -> [SportGroup] {
-        var bySport: [String: (count: Int, time: Double, kcal: Double)] = [:]
-        for r in rows {
-            var acc = bySport[r.sport] ?? (0, 0, 0)
+        // Netto: grouped by `sportKey` (so "Weightlifting" and "weightlifting" are one sport), labelled by the first row seen.
+        var bySport: [String: (sport: String, count: Int, time: Double, kcal: Double)] = [:]
+        for r in NettoWeekCounts.dedupedSessions(rows) {   // same overlap rule as the Today header
+            let key = WorkoutSource.sportKey(r.sport)
+            var acc = bySport[key] ?? (r.sport, 0, 0, 0)
             acc.count += 1
             acc.time += r.durationS ?? 0
             acc.kcal += r.energyKcal ?? 0
-            bySport[r.sport] = acc
+            bySport[key] = acc
         }
-        return bySport
-            .map { SportGroup(sport: $0.key, count: $0.value.count,
-                              totalTimeS: $0.value.time, totalKcal: $0.value.kcal) }
+        return bySport.values
+            .map { SportGroup(sport: $0.sport, count: $0.count, totalTimeS: $0.time, totalKcal: $0.kcal) }
             .sorted { ($0.count, $0.totalTimeS) > ($1.count, $1.totalTimeS) }
     }
 

@@ -665,6 +665,7 @@ struct SleepView: View {
                 sleepWindowRow(model.night)
                 stageCard(model.night, intervals: model.intervals)
                 napSection(model.night)
+                NettoConsistencyChart(nights: model.consistencyNights, scorePct: model.consistency.latest)
             } else if let night = navNight {
                 nightNavHeader(trailing: night.spanLabel)
                 sleepWindowRow(night)
@@ -865,10 +866,11 @@ struct SleepView: View {
                     trailing: durationText(s.asleep),
                     height: NoopMetrics.chartHeight,
                     tint: StrandPalette.restColor,
-                    chart: { stageBar(s) },
-                    footer: { stageBreakdownRows(s) }
+                    chart: { stageBar(s) }
                 )
             }
+            NettoSleepStagesCard(stages: s, typical: stageTypical)
+            nettoNeedLines(asleep: s.asleep, night: night)
             // #407 — subordinate movement/restlessness trace UNDER the hypnogram, on the SAME timeline, for
             // the SAME main-night GROUP blocks the hero resolved (mergeDay's group). Shown only for a real
             // (≥2-segment) hypnogram so the strip aligns with a genuine timeline; the proportional stage-bar
@@ -960,18 +962,6 @@ struct SleepView: View {
                     filled: style.isFilled,
                     stagePalette: style.stagePalette
                 )
-            },
-            // A colour-coded key in the chart's ramp so the bands are decodable (esp. the Garmin ramp's two
-            // pinks), then the per-stage breakdown rows below.
-            footer: {
-                    // #1536: the stage LEGEND that used to sit here is gone, and the rows below now take
-                    // the chart's ramp. Those two go together. The legend decoded the hypnogram above it,
-                    // which is real work — but it listed the stages in a different order than the rows, and
-                    // the rows drew FIXED palette tokens while the chart drew ramp colours, so on
-                    // Oura/Garmin three things in one card disagreed. Ramp-aware rows name and colour every
-                    // stage correctly, which IS the key; a legend above a correct key is the redundancy
-                    // that was reported.
-                    stageBreakdownRows(s, palette: style.stagePalette)
             }
         )
     }
@@ -1538,6 +1528,34 @@ struct SleepView: View {
             Spacer()
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Netto: "7:24 of 8:00 needed" under the stage card (imported need for the night's wake day, else the ledger's need,
+    /// which is the same normative need the Rest tile and the debt use), plus, on the latest night, the display-only
+    /// estimate of tonight's need with all four terms visible.
+    @ViewBuilder
+    private func nettoNeedLines(asleep: Double, night: Night) -> some View {
+        let wakeDay = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(night.session.endTs)))
+        let need = repo.importedSleep[wakeDay]?.needMin ?? model?.sleepDebtLedger.needMin ?? 480
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(Self.hm(asleep)) of \(Self.hm(need)) needed")
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+            if nightOffset == 0 {
+                let debt = Swift.max(0, -(model?.sleepDebtLedger.balanceMin ?? 0))
+                let nap = SleepView.napSleepMinutes(night.sourceBlocks, habitualMidsleepSec: night.habitualMidsleepSec)
+                let strain21 = (repo.today?.strain ?? 0) / 100 * 21
+                let b = NettoSleepNeedEstimate.tonight(baselineMin: need, strain21: strain21, debtMin: debt, napMin: nap)
+                Text("Tonight's need (estimate) \(Self.hm(b.totalMin))")
+                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+                Text("baseline \(Self.hm(b.baselineMin)) + effort \(Self.hm(b.strainAddMin)) + debt \(Self.hm(b.debtAddMin)) - naps \(Self.hm(b.napMin))")
+                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+    }
+
+    private static func hm(_ minutes: Double) -> String {
+        let m = Swift.max(0, Int(minutes.rounded()))
+        return String(format: "%d:%02d", m / 60, m % 60)
     }
 
     /// The tonight-vs-typical line under the stage rows. Selected: "REM 2h 45m · typically
