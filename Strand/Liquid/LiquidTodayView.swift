@@ -986,7 +986,7 @@ struct LiquidTodayView: View {
     /// for this card so add/remove/reorder in Customise still reads. #today-hosted-cards.
     private var hostedSleepDebtPlaceholder: some View {
         VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-            SectionHeader("Sleep-debt ledger", overline: "Last 14 nights")
+            SectionHeader("Sleep-debt ledger", overline: "Recent nights")
             Text("Not enough nights yet.")
                 .font(StrandFont.subhead)
                 .foregroundStyle(StrandPalette.textTertiary)

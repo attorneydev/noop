@@ -2,7 +2,7 @@ import Foundation
 
 /// Netto: a DISPLAY-ONLY estimate of tonight's sleep need: baseline + an Effort add + a debt add - naps taken.
 /// Never fed into Rest or Charge. Only the 15.0 Effort -> +37 min point and 1:1 nap credit follow WHOOP's published
-/// figures; the curve shape and debt/4 are inferred, so the UI labels the result an estimate.
+/// figures; the curve shape is inferred; the debt add is the ledger's already-discounted carry, taken whole, so the UI labels the result an estimate.
 public enum NettoSleepNeedEstimate {
     public struct Breakdown: Equatable, Sendable {
         public let baselineMin: Double
@@ -19,7 +19,7 @@ public enum NettoSleepNeedEstimate {
         let s = Swift.max(0, strain21)
         return Breakdown(baselineMin: baselineMin,
                          strainAddMin: Swift.min(60, 37 * (s / 15) * (s / 15)),
-                         debtAddMin: Swift.min(60, Swift.max(0, debtMin) / 4),
+                         debtAddMin: Swift.max(0, debtMin),
                          napMin: Swift.max(0, napMin))
     }
 }
