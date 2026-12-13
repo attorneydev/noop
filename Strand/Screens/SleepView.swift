@@ -148,7 +148,8 @@ struct SleepView: View {
         // 1Hz HR ticks pay nothing. When it differs (or on first render) we build once, here,
         // synchronously, so the very first frame already shows content (no empty-state flash).
         let key = dataKey
-        let resolved: SleepModel? = (key == modelKey) ? model : buildModel()
+        // Keep the last model on screen while a refresh rebuilds off-main; build here only when none exists yet.
+        let resolved: SleepModel? = model ?? (key == modelKey ? nil : buildModel())
         // Title lives inside the immersive night hero (Bevel-style composition). Omit the scaffold
         // header + generic sky so the Rest world owns the upper band and everything below returns to
         // the normal Sleep canvas. Empty state still gets a plain scaffold title for orientation.
@@ -195,18 +196,6 @@ struct SleepView: View {
                 }
             }
             // LiquidScoreGauge owns its own count-up animation (same as Home heroes).
-            // Persist the freshly-built model so subsequent renders with the same inputs hit
-            // the cache. Writing State during body is not allowed, so commit it after layout;
-            // `resolved` already drives THIS frame, so there is no flash and no extra rebuild.
-            .onChangeCompat(of: key) { newKey in
-                modelKey = newKey
-                navDaysCache = SleepModel.navDays(navSessions: navSessions)
-                model = buildModel()
-                // New data invalidates a navigated offset — the same offset would silently
-                // point at a different session. Snap back to last night. (#160)
-                nightOffset = 0
-                navNight = nil
-            }
             // The navigated night is decoded once per ◀/▶ press, never per body pass —
             // `decodedNight` JSON-decodes and body re-evaluates at 1Hz while HR streams. (#160)
             .onChangeCompat(of: nightOffset) { newOffset in
@@ -244,7 +233,13 @@ struct SleepView: View {
                 // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
                 // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
                 let motions = await repo.sessionMotions(sessions: sessions)
+                // Build off the main actor from value snapshots; the previous model stays visible until it lands.
+                let inputs = SleepModelInputs(days: repo.days, sleeps: repo.sleeps, allSessions: sessions,
+                                              importedSleep: repo.importedSleep, habitualMidsleepSec: habitual,
+                                              motionByStart: motions)
+                let built = await Task.detached(priority: .userInitiated) { SleepModel.build(inputs) }.value
                 guard !Task.isCancelled, refresh == repo.refreshSeq else { return }
+                // Model, key, offset and selection swap in one synchronous block so they never disagree.
                 allSessions = sessions
                 habitualMidsleepSec = habitual
                 motionByStart = motions
@@ -252,7 +247,7 @@ struct SleepView: View {
                 navNight = nil
                 modelKey = dataKey
                 navDaysCache = SleepModel.navDays(navSessions: navSessions)
-                model = buildModel()
+                model = built
                 loadedSleepRefresh = refresh
                 observeResultChange()
             }

@@ -42,7 +42,9 @@ struct LiveWorkoutView: View {
     private var zoneSet: HRZoneSet { model.profile.hrZoneSet }
     private var zone: Int { model.bpm.map { zoneSet.zoneNumber(forBPM: Double($0)) } ?? 0 }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
                 let cards: [AnyView] = [

@@ -178,7 +178,9 @@ private struct BreathingContent: View {
         return String(localized: String.LocalizationValue(selectedProtocol?.subtitle ?? ""))
     }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         ScreenScaffold(title: "Breathe",
                        subtitle: "Haptic-paced breathing · find your pace · calm down",
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
@@ -1247,7 +1249,9 @@ private struct CalmModeView: View {
         return false
     }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         VStack(spacing: NoopMetrics.gap) {
             explainerCard
             if running { liveCard } else { startCard }

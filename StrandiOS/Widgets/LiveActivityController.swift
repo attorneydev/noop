@@ -57,7 +57,7 @@ final class LiveActivityController {
         // nothing, so the banner kept the last number until iOS's stale date drew the dash.
         LiveHRBannerInputs.settled([model.live.$heartRate.map { _ in () }.eraseToAnyPublisher(),
                                     model.live.$connected.map { _ in () }.eraseToAnyPublisher(),
-                                    model.$bpm.map { _ in () }.eraseToAnyPublisher()])
+                                    model.liveBPM.$value.map { _ in () }.eraseToAnyPublisher()])
             .sink { [weak self] in self?.refreshBanner() }
             .store(in: &cancellables)
         // The switch is the one way to be rid of the banner, so it acts at once — not at the next heart-rate tick,

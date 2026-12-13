@@ -108,7 +108,9 @@ private struct HealthFirstRunContent: View {
     }
     private var hasLiveHR: Bool { displayHR != nil }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         if !hasLiveHR {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 // Even with no history yet, a freshly-connected strap can be told to sync now (#364) —
@@ -296,7 +298,9 @@ private struct HeartRateSection: View {
         }
     }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         // Compute the derived live values ONCE per body pass and thread them into the
         // subviews, instead of re-evaluating heavy computed properties multiple times.
         let displayHR = self.displayHR

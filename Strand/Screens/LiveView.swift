@@ -896,7 +896,9 @@ private struct LiveHeartReadout: View {
 
     @State private var shown: Double = 0
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         let tint = hrTint
         return VStack(alignment: .center, spacing: NoopMetrics.space2) {
             Text("HEART RATE")
@@ -1121,7 +1123,9 @@ private struct LiveSignalTrustRail: View {
         return live.worn || ringStreaming
     }
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: NoopMetrics.gap)],
                   spacing: NoopMetrics.gap) {
             ForEach(Array(signalTiles.enumerated()), id: \.element.id) { idx, tile in
@@ -1217,7 +1221,9 @@ private struct ActiveWorkoutLive: View {
     let workout: AppModel.ActiveWorkout
     let effortScale: EffortScale
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: NoopMetrics.gap) {
                 stat("HR", model.bpm.map { "\($0)" } ?? "—",

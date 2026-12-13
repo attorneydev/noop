@@ -307,7 +307,7 @@ struct StrandiOSApp: App {
                 // `HRPublishThrottle` (60 s, mirroring Android's PushGate HR cadence). `publishLive` then
                 // updates the saved live fields without re-reading the full Rest series, while the throttle
                 // still bounds the App-Group writes + WidgetKit timeline reloads.
-                .onReceive(model.$bpm.dropFirst()) { _ in
+                .onReceive(model.liveBPM.$value.dropFirst()) { _ in
                     guard scenePhase == .active else { return }
                     guard WidgetSnapshot.HRPublishThrottle.admit() else { return }
                     Task { await WidgetSnapshot.publishLive(from: model) }

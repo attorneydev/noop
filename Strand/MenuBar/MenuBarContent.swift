@@ -54,7 +54,9 @@ public struct MenuBarLabel: View {
         return StrandPalette.statusPositive
     }
 
-    public var body: some View {
+    public var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         HStack(spacing: 4) {
             Image(systemName: live.connected ? "heart.fill" : "heart")
                 .font(.system(size: 11, weight: .semibold))
@@ -132,7 +134,9 @@ public struct MenuBarContent: View {
         }
     }
 
-    public var body: some View {
+    public var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
             recoveryBlock

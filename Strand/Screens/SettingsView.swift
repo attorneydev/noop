@@ -14,11 +14,44 @@ import WhoopStore
 // the hardcoded "15" outlived the sequence growing to 16 and declared success a flag early.
 import WhoopProtocol
 
+/// The strap-link fields Settings reads off `LiveState`. Passing these (not the observed object) into the
+/// heavy screen means a ~1 Hz heart-rate tick no longer re-evaluates its ~2,500-line body.
+struct SettingsLiveFlags: Equatable {
+    var connected: Bool
+    var bonded: Bool
+    var encryptedBond: Bool
+    var batteryPct: Double?
+    var charging: Bool?
+    var advertisingName: String?
+    var pairingHint: String?
+    var renameStatus: String?
+    var connectionStatusLabel: String
+    var connectionStatusIsActive: Bool
+    var connectionStatusIsIdle: Bool
+}
+
 /// Settings — profile (powers zones / calories / recovery), strap connection, and about.
 /// Grouped cards on surface.raised with a two-column form feel.
+/// Thin shell: observes `LiveState` and hands the screen only the flags it uses.
 struct SettingsView: View {
-    @EnvironmentObject var model: AppModel
     @EnvironmentObject var live: LiveState
+
+    var body: some View {
+        SettingsScreen(flags: SettingsLiveFlags(
+            connected: live.connected, bonded: live.bonded, encryptedBond: live.encryptedBond,
+            batteryPct: live.batteryPct, charging: live.charging, advertisingName: live.advertisingName,
+            pairingHint: live.pairingHint, renameStatus: live.renameStatus,
+            connectionStatusLabel: live.connectionStatusLabel,
+            connectionStatusIsActive: live.connectionStatusIsActive,
+            connectionStatusIsIdle: live.connectionStatusIsIdle), live: live)
+    }
+}
+
+private struct SettingsScreen: View {
+    let flags: SettingsLiveFlags
+    /// Not observed: only used for the log export actions, which read it at tap time.
+    let live: LiveState
+    @EnvironmentObject var model: AppModel
     @EnvironmentObject var profile: ProfileStore
 
     /// Profile-photo picker selection (PhotosUI). Cleared back to nil once the bytes are loaded.
@@ -1410,9 +1443,9 @@ struct SettingsView: View {
         ) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
-                    StatePill("\(strapStatusTitle)", tone: strapTone, pulsing: live.connected)
-                    if let pct = live.batteryPct {
-                        StatePill(live.charging == true
+                    StatePill("\(strapStatusTitle)", tone: strapTone, pulsing: flags.connected)
+                    if let pct = flags.batteryPct {
+                        StatePill(flags.charging == true
                                   ? "Battery \(Int(pct.rounded()))% · Charging"
                                   : "Battery \(Int(pct.rounded()))%",
                                   tone: batteryTone(pct), showsDot: false)
@@ -1430,7 +1463,7 @@ struct SettingsView: View {
                     NoopButton("Disconnect", systemImage: "xmark.circle", kind: .secondary) {
                         model.disconnect()
                     }
-                    .disabled(!live.connected && !live.bonded)
+                    .disabled(!flags.connected && !flags.bonded)
                 }
 
                 rowDivider
@@ -1461,7 +1494,7 @@ struct SettingsView: View {
                 // wiring, just relocated as power-user tuning rather than shown here at all times.
 
                 // MARK: Strap name — rename the WHOOP 4.0's BLE advertising name (Harvard command set).
-                if live.connected && selectedWhoopModelRaw == WhoopModel.whoop4.rawValue {
+                if flags.connected && selectedWhoopModelRaw == WhoopModel.whoop4.rawValue {
                     rowDivider
                     strapNameControl
                 }
@@ -1477,7 +1510,7 @@ struct SettingsView: View {
     @ViewBuilder private var strapNameControl: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Strap name").strandOverline()
-            Text("Current: \(live.advertisingName ?? "—")")
+            Text("Current: \(flags.advertisingName ?? "—")")
                 .font(StrandFont.subhead)
                 .foregroundStyle(StrandPalette.textSecondary)
             HStack(spacing: NoopMetrics.space3) {
@@ -1497,7 +1530,7 @@ struct SettingsView: View {
                 }
                 .disabled(strapNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            if let status = live.renameStatus {
+            if let status = flags.renameStatus {
                 Text(status)
                     .font(StrandFont.caption)
                     .foregroundStyle(StrandPalette.textSecondary)
@@ -1510,11 +1543,11 @@ struct SettingsView: View {
     }
 
     // Shares LiveState.connectionStatus* with the sidebar footer (RootView) so the two never drift (#266).
-    private var strapStatusTitle: String { live.connectionStatusLabel }
+    private var strapStatusTitle: String { flags.connectionStatusLabel }
 
     private var strapTone: StrandTone {
-        if live.connectionStatusIsActive { return .positive }
-        if live.connectionStatusIsIdle { return .warning }
+        if flags.connectionStatusIsActive { return .positive }
+        if flags.connectionStatusIsIdle { return .warning }
         return .critical
     }
 
@@ -1529,19 +1562,19 @@ struct SettingsView: View {
         // nothing is finishing any more and the old fall-through would describe a handshake that is no
         // longer being attempted. The `bonded && connected` arm below is that fix, matching the Android
         // twin (`SettingsLogic.strapStatusLine`).
-        if live.encryptedBond && live.connected {
+        if flags.encryptedBond && flags.connected {
             return String(localized: "Your strap is paired and sending data. Open Live for a real-time heart rate.")
         }
         // An actionable hint outranks the generic arm: the suppression hint names the one action that
         // restores the handshake, which "not fully paired" alone does not.
-        if live.connected, let hint = live.pairingHint { return hint }
+        if flags.connected, let hint = flags.pairingHint { return hint }
         // Live HR over the UNBONDED standard profile (#69). True whenever the handshake is suppressed or
         // simply has not landed, and the honest description either way.
-        if live.bonded && live.connected {
+        if flags.bonded && flags.connected {
             return String(localized: "Live heart rate is streaming, but your strap is not fully paired. The encrypted pairing is what carries motion, skin temperature, SpO₂ and respiratory rate — without it, sleep is staged from heart rate alone. Buzz, alarms and history sync need it too.")
         }
-        if live.connected { return String(localized: "Connected. Finishing the secure pairing handshake…") }
-        if live.bonded { return String(localized: "Previously paired but not currently connected. Re-scan to reconnect.") }
+        if flags.connected { return String(localized: "Connected. Finishing the secure pairing handshake…") }
+        if flags.bonded { return String(localized: "Previously paired but not currently connected. Re-scan to reconnect.") }
         return String(localized: "No strap connected. Put your WHOOP nearby and tap Re-scan to pair.")
     }
 
