@@ -332,6 +332,10 @@ public struct Hypnogram: View {
                             hoverIndex = nil
                         }
                     }
+                    // iOS press-and-hold then drag drives the same band highlight + tooltip as the pointer.
+                    .chartTouchScrub(enabled: showsHover) { x in
+                        hoverIndex = x.flatMap { intervalIndex(atX: $0.x, in: geo.size) }
+                    }
                     // ONE collapsed VoiceOver element for the whole hypnogram (per-stage totals), instead
                     // of the old O(intervals) per-band layer the accessibility walk re-copied each scroll
                     // frame (#707). The visual bands already live in a `.drawingGroup()` marked

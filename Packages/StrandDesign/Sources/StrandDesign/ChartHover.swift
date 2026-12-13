@@ -124,6 +124,61 @@ public enum ChartHoverMath {
     }
 }
 
+// MARK: - Touch scrub
+
+#if os(iOS)
+private struct ChartTouchScrubModifier: ViewModifier {
+    let enabled: Bool
+    let onScrub: (CGPoint?) -> Void
+    @State private var engaged = false
+
+    /// Long-press then drag, the same gesture `TrendChart` and `OverviewHRChart` use; the 8 pt hold limit
+    /// leaves vertical scrolling alone, and a quick tap never engages it.
+    private var gesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onChanged { value in
+                guard case .second(true, let drag) = value else { return }
+                if !engaged {
+                    engaged = true
+                    StrandHaptic.selection.play()
+                }
+                if let drag { report(drag.location) }
+            }
+            .onEnded { _ in
+                engaged = false
+                report(nil)
+            }
+    }
+
+    /// Non-animating, for the same reason as the pointer hover (TrendChart #104): an animated hover flip
+    /// replays the line's draw-on animation.
+    private func report(_ point: CGPoint?) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) { onScrub(point) }
+    }
+
+    func body(content: Content) -> some View {
+        content.gesture(gesture, including: enabled ? .all : .subviews)
+    }
+}
+#endif
+
+public extension View {
+    /// iOS press-and-hold then drag: reports the finger's position in this view's local space, `nil` on release.
+    /// Feed it to the same state the macOS `onContinuousHover` drives, so touch and pointer share one
+    /// readout. A no-op on macOS, where the pointer hover already covers it.
+    @ViewBuilder
+    func chartTouchScrub(enabled: Bool = true, _ onScrub: @escaping (CGPoint?) -> Void) -> some View {
+        #if os(iOS)
+        modifier(ChartTouchScrubModifier(enabled: enabled, onScrub: onScrub))
+        #else
+        self
+        #endif
+    }
+}
+
 // MARK: - Crosshair rule
 
 /// A thin vertical crosshair line drawn at a given x with a hairline-strong

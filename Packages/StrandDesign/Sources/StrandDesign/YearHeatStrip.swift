@@ -190,6 +190,10 @@ public struct YearHeatStrip: View {
                 hoverCell = nil
             }
         }
+        // iOS press-and-hold then drag drives the same cell highlight + tooltip as the pointer.
+        .chartTouchScrub(enabled: showsHover) { point in
+            hoverCell = point.flatMap { cellIndex(at: $0, weekCount: weeks.count) }
+        }
         // ONE collapsed VoiceOver element for the whole calendar. The 365 coloured cells are pure shapes
         // (hover is dead on touch), and emitting one a11y node PER scored day (the old `cell` did) built
         // an O(days) semantics subtree the accessibility walk re-copied on every scroll — a #707 OOM
