@@ -112,6 +112,8 @@ public enum StrandPalette {
     /// Text/icons drawn ON a saturated tile fill (the Today activity tiles in `restColor` / `effortColor`).
     /// Fixed light in both themes because those fills stay mid-tone in both.
     public static let onTint = Color(hex: "#FFFFFF")
+    /// Near-black text/icons drawn ON a light accent fill (`accentHover`); the same in both themes.
+    public static let onAccent = Color(hex: "#0D0E14")
 
     // MARK: Liquid hero card surface (#1160/#1161)
     // Was pinned near-black in BOTH themes, which read as a broken dark block in Light mode (#1160) and

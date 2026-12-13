@@ -15,7 +15,7 @@ import SwiftUI
 // optional leading icon as one unit, and degrade gracefully under Reduce Motion (the
 // press scale drops; only the dim remains).
 
-/// The four button roles. Colour + emphasis differ; geometry is identical across all four.
+/// The five button roles. Colour + emphasis differ; geometry is identical across all five.
 public enum NoopButtonKind: Sendable {
     /// Filled accent (blue), white label — the one primary action on a screen.
     case primary
@@ -25,6 +25,8 @@ public enum NoopButtonKind: Sendable {
     case tertiary
     /// Filled critical (red), white label — destructive / irreversible actions.
     case destructive
+    /// Lighter accent fill (`accentHover`) with a near-black label (`onAccent`) — a high-visibility start action.
+    case lightAccent
 }
 
 // MARK: - Shared geometry / resolved styling
@@ -80,6 +82,11 @@ struct NoopButtonAppearance {
         case .destructive:
             fill = StrandPalette.statusCritical
             label = StrandPalette.goldDeepText   // crisp white on the critical fill
+            border = nil
+            usesPanelSurface = false
+        case .lightAccent:
+            fill = StrandPalette.accentHover
+            label = StrandPalette.onAccent
             border = nil
             usesPanelSurface = false
         }
