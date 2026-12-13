@@ -74,19 +74,24 @@ public struct TrendPoint: Identifiable, Sendable {
 
 private struct WorkoutTimeAxisModifier: ViewModifier {
     let range: ClosedRange<Date>?
+    /// Clock-time label for a tick (the caller's own formatter, so the app's 12/24 h setting applies).
+    let label: (Date) -> String
 
-    init(_ range: ClosedRange<Date>?) { self.range = range }
+    init(_ range: ClosedRange<Date>?, label: @escaping (Date) -> String) {
+        self.range = range
+        self.label = label
+    }
 
     func body(content: Content) -> some View {
         if let range {
             content
                 .chartXScale(domain: range)
                 .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                AxisMarks(values: Self.ticks(range)) { value in
                     AxisGridLine().foregroundStyle(StrandPalette.hairline.opacity(0.4))
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
-                            Text(elapsedLabel(date, start: range.lowerBound))
+                            Text(label(date))
                         }
                     }
                     .foregroundStyle(StrandPalette.textTertiary)
@@ -98,11 +103,10 @@ private struct WorkoutTimeAxisModifier: ViewModifier {
         }
     }
 
-    private func elapsedLabel(_ date: Date, start: Date) -> String {
-        let elapsed = max(0, Int(date.timeIntervalSince(start)))
-        let minutes = elapsed / 60
-        if minutes >= 60 { return String(format: "%d:%02d", minutes / 60, minutes % 60) }
-        return String(format: String(localized: "%lld minutes"), Int64(minutes))
+    /// Five evenly spaced clock ticks, first and last at the window edges.
+    static func ticks(_ range: ClosedRange<Date>) -> [Date] {
+        let span = range.upperBound.timeIntervalSince(range.lowerBound)
+        return (0...4).map { range.lowerBound.addingTimeInterval(span * Double($0) / 4) }
     }
 }
 
@@ -169,6 +173,12 @@ public struct TrendChart: View {
     public var yDomain: ClosedRange<Double>?
     /// Optional elapsed time window for a workout trace, with workout-relative tick labels.
     public var workoutTimeAxis: ClosedRange<Date>?
+    /// The workout's real start and end, drawn as dashed rules when `workoutTimeAxis` is padded beyond them.
+    public var workoutBounds: ClosedRange<Date>?
+    /// iOS: press-and-hold then drag reads the crosshair and tooltip, as the pointer hover does on macOS.
+    /// Opt-in because most charts sit in scroll views or tap targets that must keep their own touches.
+    public var touchScrub: Bool
+    @State private var scrubEngaged = false
 
     /// Mean of all point values, computed once in `init` so the area fill's gradient
     /// stop doesn't run an O(n) reduce for every mark on every render.
@@ -194,8 +204,12 @@ public struct TrendChart: View {
         workoutTimeAxis: ClosedRange<Date>? = nil,
         yAxisStep: Double? = nil,
         showsBarValues: Bool = false,
-        largeSelection: Bool = false
+        largeSelection: Bool = false,
+        workoutBounds: ClosedRange<Date>? = nil,
+        touchScrub: Bool = false
     ) {
+        self.workoutBounds = workoutBounds
+        self.touchScrub = touchScrub
         let sorted = points.sorted { $0.date < $1.date }
         self.points = sorted
         self.gradient = gradient
@@ -237,6 +251,32 @@ public struct TrendChart: View {
 
     /// The x-position the cursor is hovering, in chart-local coordinates.
     @State private var hoverX: CGFloat? = nil
+
+    #if os(iOS)
+    /// Long-press then drag, as `OverviewHRChart`; the 8 pt hold limit leaves vertical scrolling alone.
+    private var touchScrubGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onChanged { value in
+                guard case .second(true, let drag) = value else { return }
+                if !scrubEngaged {
+                    scrubEngaged = true
+                    StrandHaptic.selection.play()
+                }
+                if let drag {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { hoverX = drag.location.x }
+                }
+            }
+            .onEnded { _ in
+                scrubEngaged = false
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { hoverX = nil }
+            }
+    }
+    #endif
 
     /// PERF: a 365-day (or longer) series feeds Swift Charts hundreds of LineMark/AreaMark vertices, each
     /// catmullRom-interpolated — far more than the ~360pt plot has pixels, so most are sub-pixel and pure
@@ -329,6 +369,14 @@ public struct TrendChart: View {
                 RuleMark(y: .value("Baseline", baselineValue))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .foregroundStyle(.secondary.opacity(0.45))
+            }
+            if let b = workoutBounds, workoutTimeAxis != nil, workoutTimeAxis != b {
+                RuleMark(x: .value("Start", b.lowerBound))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .foregroundStyle(StrandPalette.textTertiary.opacity(0.7))
+                RuleMark(x: .value("End", b.upperBound))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .foregroundStyle(StrandPalette.textTertiary.opacity(0.7))
             }
             if showsBars {
                 // Bar mode: one value-ramp-filled BarMark per (down-sampled) sample, from the baseline.
@@ -429,7 +477,7 @@ public struct TrendChart: View {
                     .font(StrandFont.footnote)
             }
         }
-        .modifier(WorkoutTimeAxisModifier(workoutTimeAxis))
+        .modifier(WorkoutTimeAxisModifier(workoutTimeAxis, label: dateFormat))
         .chartYAxis {
             if let step = yAxisStep, step > 0 {
                 AxisMarks(position: .leading, values: Array(stride(from: 0.0, through: plotYDomain.upperBound, by: step))) { value in
@@ -508,6 +556,9 @@ public struct TrendChart: View {
                     }
                     .onEnded { _ in holdingBar = false; hoverX = nil },
                     including: showsHover && showsBars ? .all : .none)
+                #if os(iOS)
+                .gesture(touchScrubGesture, including: showsHover && touchScrub ? .all : .subviews)
+                #endif
                 .onContinuousHover(coordinateSpace: .local) { phase in
                     guard showsHover else { return }
                     // Update the hover position in a NON-animating transaction. Otherwise entering or
