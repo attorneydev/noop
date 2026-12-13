@@ -57,14 +57,6 @@ struct RootTabView: View {
     /// a no-op). Threaded into each tab's root via `\.scrollToTopSignal`; ScreenScaffold / LiquidTodayView
     /// scroll to their top anchor when their tab's token changes.
     @State private var scrollTop: [Int] = Array(repeating: 0, count: 5)
-    /// Which More-tab groups are expanded (S2). Insights + Body stay open at rest; Data + App collapse to
-    /// just their header until tapped. Persisted (#860 item 2): the user's open/closed choice must SURVIVE
-    /// leaving and re-entering the More tab (and relaunch), not reset to the seed every visit. Backed by an
-    /// `@AppStorage` CSV string (keyed identically to the Android `MoreSectionPrefs`), bridged to a
-    /// `Set<String>` through `MoreSectionPrefs` so the section logic below is unchanged.
-    @AppStorage(MoreSectionPrefs.storageKey) private var expandedMoreSectionsCSV = MoreSectionPrefs.defaultCSV
-    private var expandedMoreSections: Set<String> { MoreSectionPrefs.decode(expandedMoreSectionsCSV) }
-
     /// V8 liquid redesign is the default Today; the Settings toggle lets a user fall back to the classic
     /// Today if they prefer it (keyed identically to the SettingsView toggle). Default ON.
     @AppStorage("noop.liquidTodayEnabled") private var liquidTodayEnabled = true
@@ -464,64 +456,7 @@ struct RootTabView: View {
     // rows in a single grouped NoopCard with hairline dividers — the same row idiom Settings/Health use.
     private func moreTab(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         NavigationStack(path: path) {
-            ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
-                           onRefresh: { await repo.refresh() },
-                           topBackground: liquidScaffoldSky()) {
-                moreSection("Insights") {
-                    MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
-                    MoreRow("Intelligence", "brain.head.profile", .intelligence)
-                    // K3: Coach promoted to a top-level tab — no longer listed under More.
-                    MoreRow("Insights", "lightbulb.fill", .insights)
-                    MoreRow("Explore", "square.grid.2x2.fill", .explore)
-                    MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
-                }
-                moreSection("Body") {
-                    MoreRow("Live", "waveform.path.ecg", .live)
-                    MoreRow("Workouts", "figure.run", .workouts)
-                    MoreRow("Lift Log", "dumbbell.fill", .liftLog)
-                    MoreRow("Health", "heart.text.square.fill", .health)
-                    MoreRow("Lab Book", "books.vertical.fill", .labBook)
-                    MoreRow("Stress", "bolt.heart.fill", .stress)
-                    MoreRow("Breathe", "wind", .breathe)
-                    MoreRow("Intervals", "timer", .intervals)
-                    // Experimental beat-to-beat regularity visualization — self-gates on its own consent.
-                    MoreRow("Rhythm", "waveform.path", .rhythm)
-                }
-                moreSection("Data") {
-                    MoreRow("Your Data, Fused", "square.stack.3d.up.fill", .fusedRecord)
-                    MoreRow("Apple Health", "heart.fill", .appleHealth)
-                    MoreRow("Mi Band", "figure.walk.motion", .miBand)
-                    MoreRow("Data Sources", "externaldrive.fill", .dataSources)
-                    MoreRow("Backup & Sync", "externaldrive.fill.badge.icloud", .backupSync)
-                    // #155: HealthKit-free Apple Health path for sideloaded installs (Siri Shortcut
-                    // reads the opt-in Documents/noop_sync.txt drop file).
-                    MoreRow("Shortcuts Export", "square.and.arrow.up.fill", .shortcutsExport)
-                    // The plain 4.0 vs 5.0/MG capability grid — what NOOP reads live off each strap.
-                    MoreRow("NOOP Limitations", "list.bullet.rectangle", .noopLimitations)
-                }
-                moreSection("App") {
-                    // #805/#811: the v7.3.1 #766 alarm consolidation moved Smart Alarm under a single
-                    // "Alarms" sidebar entry (RootView .smartAlarm) but the regression dropped the row
-                    // from the iPhone More list, leaving Alarms unreachable on iPhone. Restore it here
-                    // (route to SmartAlarmView, the cross-platform iOS/macOS surface).
-                    //
-                    // Notifications (RootView .notifications) is deliberately NOT added: that screen is
-                    // macOS-only (it picks which Mac apps tap your wrist via NSWorkspace, imports AppKit,
-                    // and project.yml excludes Screens/NotificationSettingsView.swift from the iOS target),
-                    // so it can't compile or apply on iPhone. iPhone's wrist-alert controls live on the
-                    // Automations screen instead. Its absence from the iPhone More list is correct.
-                    MoreRow("Alarms", "alarm.fill", .alarms)
-                    MoreRow("Automations", "wand.and.stars", .automations)
-                    // The Test Centre (the diagnostics + bug-report hub) gets a first-class home here, not
-                    // just buried in Settings, so the feedback loop is one tap from the More tab.
-                    MoreRow("Test Centre", "stethoscope", .testCentre)
-                    MoreRow("Siri & Shortcuts", "mic.fill", .siriShortcuts)
-                    // #477 lives here rather than inside Settings: the strap-battery levers are the
-                    // ones people reach for when a strap is running down, so they get their own row.
-                    MoreRow("Power saving", "battery.25", .powerSaving)
-                    MoreRow("Settings", "gearshape.fill", .settings)
-                }
-            }
+            MoreIndexView(repo: repo)
             // The rows push MoreDestination VALUES so a re-tap of the More tab can pop them off the
             // bound path (#135/#198). Each destination keeps the per-screen wrapper the rows used to
             // apply inline (surfaceBase background, inline title bar, hidden bar background):
@@ -539,6 +474,120 @@ struct RootTabView: View {
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
         .tabItem { Label("More", systemImage: "ellipsis") }
+    }
+}
+
+/// Every screen the More index links to, as a `Hashable` value the tab's `NavigationPath` can carry
+/// (#198): a closure-destination push would bypass the path and be un-poppable on tab re-tap. The
+/// per-screen chrome the old inline links applied lives at the single `navigationDestination(for:)`
+/// registration in `moreTab`.
+private enum MoreDestination: Hashable {
+    case insightsHub, intelligence, coach, insights, explore, compare
+    case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
+    case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
+    case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
+
+    @ViewBuilder var destination: some View {
+        switch self {
+        case .insightsHub:     InsightsHubView()
+        case .intelligence:    IntelligenceView()
+        case .coach:           CoachView()
+        case .insights:        InsightsView()
+        case .explore:         MetricExplorerView()
+        case .compare:         CompareView()
+        case .live:            LiveView()
+        case .workouts:        WorkoutsView()
+        case .liftLog:         LiftLogView()
+        case .health:          HealthView()
+        case .labBook:         LabBookView()
+        case .stress:          StressView()
+        case .breathe:         BreathingView()
+        case .intervals:       IntervalTimerView()
+        case .rhythm:          RhythmHost()
+        case .fusedRecord:     FusedRecordHost()
+        case .appleHealth:     AppleHealthView()
+        case .miBand:          XiaomiBandView()
+        case .dataSources:     DataSourcesView()
+        case .noopLimitations: NoopLimitationsView()
+        case .backupSync:      BackupSyncView()
+        case .shortcutsExport: ShortcutExportSettingsView()
+        case .alarms:          SmartAlarmView()
+        case .automations:     AutomationsView()
+        case .testCentre:      TestCentreView()
+        case .siriShortcuts:   SiriShortcutsSettingsView()
+        case .powerSaving:     PowerSavingView()
+        case .settings:        SettingsView()
+        }
+    }
+}
+
+/// The More tab's index. Its own view, holding only the repo reference (a `let`, not observed), so a
+/// Repository publish re-evaluates the shell but not these 28 static rows.
+private struct MoreIndexView: View {
+    let repo: Repository
+    /// Which More-tab groups are expanded (S2); persisted (#860 item 2), keyed identically to Android `MoreSectionPrefs`.
+    @AppStorage(MoreSectionPrefs.storageKey) private var expandedMoreSectionsCSV = MoreSectionPrefs.defaultCSV
+    private var expandedMoreSections: Set<String> { MoreSectionPrefs.decode(expandedMoreSectionsCSV) }
+
+    var body: some View {
+        ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
+                       onRefresh: { await repo.refresh() },
+                       topBackground: liquidScaffoldSky()) {
+            moreSection("Insights") {
+                MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
+                MoreRow("Intelligence", "brain.head.profile", .intelligence)
+                // K3: Coach promoted to a top-level tab — no longer listed under More.
+                MoreRow("Insights", "lightbulb.fill", .insights)
+                MoreRow("Explore", "square.grid.2x2.fill", .explore)
+                MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
+            }
+            moreSection("Body") {
+                MoreRow("Live", "waveform.path.ecg", .live)
+                MoreRow("Workouts", "figure.run", .workouts)
+                MoreRow("Lift Log", "dumbbell.fill", .liftLog)
+                MoreRow("Health", "heart.text.square.fill", .health)
+                MoreRow("Lab Book", "books.vertical.fill", .labBook)
+                MoreRow("Stress", "bolt.heart.fill", .stress)
+                MoreRow("Breathe", "wind", .breathe)
+                MoreRow("Intervals", "timer", .intervals)
+                // Experimental beat-to-beat regularity visualization — self-gates on its own consent.
+                MoreRow("Rhythm", "waveform.path", .rhythm)
+            }
+            moreSection("Data") {
+                MoreRow("Your Data, Fused", "square.stack.3d.up.fill", .fusedRecord)
+                MoreRow("Apple Health", "heart.fill", .appleHealth)
+                MoreRow("Mi Band", "figure.walk.motion", .miBand)
+                MoreRow("Data Sources", "externaldrive.fill", .dataSources)
+                MoreRow("Backup & Sync", "externaldrive.fill.badge.icloud", .backupSync)
+                // #155: HealthKit-free Apple Health path for sideloaded installs (Siri Shortcut
+                // reads the opt-in Documents/noop_sync.txt drop file).
+                MoreRow("Shortcuts Export", "square.and.arrow.up.fill", .shortcutsExport)
+                // The plain 4.0 vs 5.0/MG capability grid — what NOOP reads live off each strap.
+                MoreRow("NOOP Limitations", "list.bullet.rectangle", .noopLimitations)
+            }
+            moreSection("App") {
+                // #805/#811: the v7.3.1 #766 alarm consolidation moved Smart Alarm under a single
+                // "Alarms" sidebar entry (RootView .smartAlarm) but the regression dropped the row
+                // from the iPhone More list, leaving Alarms unreachable on iPhone. Restore it here
+                // (route to SmartAlarmView, the cross-platform iOS/macOS surface).
+                //
+                // Notifications (RootView .notifications) is deliberately NOT added: that screen is
+                // macOS-only (it picks which Mac apps tap your wrist via NSWorkspace, imports AppKit,
+                // and project.yml excludes Screens/NotificationSettingsView.swift from the iOS target),
+                // so it can't compile or apply on iPhone. iPhone's wrist-alert controls live on the
+                // Automations screen instead. Its absence from the iPhone More list is correct.
+                MoreRow("Alarms", "alarm.fill", .alarms)
+                MoreRow("Automations", "wand.and.stars", .automations)
+                // The Test Centre (the diagnostics + bug-report hub) gets a first-class home here, not
+                // just buried in Settings, so the feedback loop is one tap from the More tab.
+                MoreRow("Test Centre", "stethoscope", .testCentre)
+                MoreRow("Siri & Shortcuts", "mic.fill", .siriShortcuts)
+                // #477 lives here rather than inside Settings: the strap-battery levers are the
+                // ones people reach for when a strap is running down, so they get their own row.
+                MoreRow("Power saving", "battery.25", .powerSaving)
+                MoreRow("Settings", "gearshape.fill", .settings)
+            }
+        }
     }
 
     /// One titled, COLLAPSIBLE group in the More index (S2): the app's overline (UPPERCASE) becomes a
@@ -595,51 +644,6 @@ struct RootTabView: View {
         }
     }
 }
-
-/// Every screen the More index links to, as a `Hashable` value the tab's `NavigationPath` can carry
-/// (#198): a closure-destination push would bypass the path and be un-poppable on tab re-tap. The
-/// per-screen chrome the old inline links applied lives at the single `navigationDestination(for:)`
-/// registration in `moreTab`.
-private enum MoreDestination: Hashable {
-    case insightsHub, intelligence, coach, insights, explore, compare
-    case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
-    case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
-    case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
-
-    @ViewBuilder var destination: some View {
-        switch self {
-        case .insightsHub:     InsightsHubView()
-        case .intelligence:    IntelligenceView()
-        case .coach:           CoachView()
-        case .insights:        InsightsView()
-        case .explore:         MetricExplorerView()
-        case .compare:         CompareView()
-        case .live:            LiveView()
-        case .workouts:        WorkoutsView()
-        case .liftLog:         LiftLogView()
-        case .health:          HealthView()
-        case .labBook:         LabBookView()
-        case .stress:          StressView()
-        case .breathe:         BreathingView()
-        case .intervals:       IntervalTimerView()
-        case .rhythm:          RhythmHost()
-        case .fusedRecord:     FusedRecordHost()
-        case .appleHealth:     AppleHealthView()
-        case .miBand:          XiaomiBandView()
-        case .dataSources:     DataSourcesView()
-        case .noopLimitations: NoopLimitationsView()
-        case .backupSync:      BackupSyncView()
-        case .shortcutsExport: ShortcutExportSettingsView()
-        case .alarms:          SmartAlarmView()
-        case .automations:     AutomationsView()
-        case .testCentre:      TestCentreView()
-        case .siriShortcuts:   SiriShortcutsSettingsView()
-        case .powerSaving:     PowerSavingView()
-        case .settings:        SettingsView()
-        }
-    }
-}
-
 
 /// One tappable destination row in the More index. A `NavigationLink` whose label is the standard app row:
 /// the SF Symbol icon tinted `StrandPalette.accent`, the title in the body text colour, a `Spacer`, and a
