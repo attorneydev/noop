@@ -2037,6 +2037,7 @@ private struct WorkoutRecoveryTrendChart: View {
                         }
                     }
                 }
+                .chartTouchScrub { hoverX = $0?.x }
             }
         }
         .accessibilityLabel("Heart-rate recovery trend in beats per minute")

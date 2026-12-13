@@ -420,6 +420,8 @@ private struct DoseCurveChart: View {
     let accent: Color
     let unitLabel: String
     let outcomeName: String
+    /// Finger x while the user holds and drags; snaps to the nearest dose marker.
+    @State private var scrubX: CGFloat?
 
     var body: some View {
         GeometryReader { geo in
@@ -473,7 +475,26 @@ private struct DoseCurveChart: View {
                         .frame(width: 5, height: 5)
                         .position(x: xFor(i), y: yFor(points[i].outcomeDelta))
                 }
+
+                if let sx = scrubX, !points.isEmpty {
+                    let i = min(max(Int((sx / max(w, 1) * CGFloat(n)).rounded()), 0), points.count - 1)
+                    let pt = points[i]
+                    let anchor = CGPoint(x: xFor(i), y: yFor(pt.outcomeDelta))
+                    CrosshairRule(x: anchor.x, height: h)
+                    HighlightDot(color: accent).position(anchor)
+                    PositionedTooltip(
+                        anchor: anchor,
+                        container: geo.size,
+                        tooltip: ChartTooltip(
+                            value: "\(pt.dose) \(unitLabel.lowercased()) · \(String(format: "%+.1f", pt.outcomeDelta))",
+                            label: outcomeName,
+                            accent: accent
+                        )
+                    )
+                }
             }
+            .contentShape(Rectangle())
+            .chartTouchScrub { scrubX = $0?.x }
         }
         .accessibilityElement()
     }

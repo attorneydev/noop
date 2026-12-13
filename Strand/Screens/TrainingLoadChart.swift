@@ -115,6 +115,7 @@ struct TrainingLoadChart: View {
                         }
                     }
                 }
+                .chartTouchScrub { hoverX = $0?.x }
             }
         }
         .accessibilityLabel(Text("Training load: chronic vs acute"))

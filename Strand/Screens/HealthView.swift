@@ -535,6 +535,7 @@ private struct LiveTimeChart: View {
                         }
                     }
                 }
+                .chartTouchScrub { hoverX = $0?.x }
             }
         }
         .clipped()

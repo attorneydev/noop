@@ -10,11 +10,18 @@ struct NettoConsistencyChart: View {
     /// The Sleep tab's consistency % (imported figure when present, else the bed/wake-spread score).
     let scorePct: Double?
 
+    /// Finger x (chart-local) while the user holds and drags; drives the crosshair and callout.
+    @State private var hoverX: CGFloat?
+
     private struct Bar: Identifiable {
         let id: Int
         let day: Date
         let bed: Double
         let wake: Double
+    }
+
+    private static func centre(_ day: Date) -> Date {
+        Calendar.current.startOfDay(for: day).addingTimeInterval(43_200)
     }
 
     private func clock(_ minutes: Double) -> String {
@@ -66,6 +73,33 @@ struct NettoConsistencyChart: View {
                             AxisValueLabel {
                                 if let m = v.as(Double.self) { Text(verbatim: clock(-m)) }
                             }
+                        }
+                    }
+                    .chartOverlay { proxy in
+                        GeometryReader { geo in
+                            let plot = proxy.plotRectCompat(in: geo)
+                            ZStack(alignment: .topLeading) {
+                                // Bars are day-bucketed, so snap to the bucket centre the bar is drawn at.
+                                if let hx = hoverX,
+                                   let at: Date = proxy.value(atX: hx - plot.minX),
+                                   let b = data.min(by: { abs(Self.centre($0.day).timeIntervalSince(at)) < abs(Self.centre($1.day).timeIntervalSince(at)) }),
+                                   let px = proxy.position(forX: Self.centre(b.day)) {
+                                    let cx = px + plot.minX
+                                    CrosshairRule(x: cx, height: geo.size.height)
+                                    PositionedTooltip(
+                                        anchor: CGPoint(x: cx, y: plot.minY + 24),
+                                        container: geo.size,
+                                        tooltip: ChartTooltip(
+                                            value: "\(clock(b.bed)) – \(clock(b.wake))",
+                                            label: b.day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
+                                            accent: StrandPalette.restColor
+                                        )
+                                    )
+                                }
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                            .contentShape(Rectangle())
+                            .chartTouchScrub { hoverX = $0?.x }
                         }
                     }
                     .frame(height: 160)
