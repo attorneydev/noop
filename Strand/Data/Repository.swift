@@ -1696,7 +1696,7 @@ final class Repository: ObservableObject {
         let rawComputedIds = rawComputedReadIds(store: store)
         let importedRaw = await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi)
         let computedRaw = await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi)
-        let (_, habitual) = await Task.detached(priority: .userInitiated) {
+        let (sessions, habitual) = await Task.detached(priority: .userInitiated) {
             Self.sleepUnionDerived(importedRaw: importedRaw, computedRaw: computedRaw)
         }.value
         if days == 4000, epoch == readCacheEpoch, idKey == deviceId {
