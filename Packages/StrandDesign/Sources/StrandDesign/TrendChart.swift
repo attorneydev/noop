@@ -176,7 +176,7 @@ public struct TrendChart: View {
     /// The workout's real start and end, drawn as dashed rules when `workoutTimeAxis` is padded beyond them.
     public var workoutBounds: ClosedRange<Date>?
     /// iOS: press-and-hold then drag reads the crosshair and tooltip, as the pointer hover does on macOS.
-    /// Opt-in because most charts sit in scroll views or tap targets that must keep their own touches.
+    /// On by default: the hold gate leaves scrolling and quick taps alone. Pass false inside a tap target.
     public var touchScrub: Bool
     @State private var scrubEngaged = false
 
@@ -206,7 +206,7 @@ public struct TrendChart: View {
         showsBarValues: Bool = false,
         largeSelection: Bool = false,
         workoutBounds: ClosedRange<Date>? = nil,
-        touchScrub: Bool = false
+        touchScrub: Bool = true
     ) {
         self.workoutBounds = workoutBounds
         self.touchScrub = touchScrub

@@ -63,8 +63,8 @@ public struct OverviewHRChart: View {
     public var height: CGFloat
     public var showsHover: Bool
     /// iPhone touch scrub (#979 spin-off): when true, touch-and-hold pins the hover crosshair under the
-    /// finger and dragging scrubs it — driving the SAME readout layer the Mac pointer hover uses. Off by
-    /// default so every existing call site keeps its exact touch behaviour; the Deep Timeline opts in.
+    /// finger and dragging scrubs it — driving the SAME readout layer the Mac pointer hover uses. On by
+    /// default; the hold gate leaves pan, pinch and quick taps alone.
     public var touchScrub: Bool
     public var valueFormat: (Double) -> String
     public var dateFormat: (Date) -> String
@@ -92,7 +92,7 @@ public struct OverviewHRChart: View {
         xRange: ClosedRange<Date>? = nil,
         height: CGFloat = 220,
         showsHover: Bool = true,
-        touchScrub: Bool = false,
+        touchScrub: Bool = true,
         workoutTint: Color = StrandPalette.strain033,
         zoomDomain: Binding<ClosedRange<Date>?> = .constant(nil),
         zoomBounds: ClosedRange<Date>? = nil,
