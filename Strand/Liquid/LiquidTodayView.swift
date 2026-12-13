@@ -2178,9 +2178,9 @@ struct LiquidTodayView: View {
         // Bumps workoutSeq only when it scored a row; each startTs is tried once per launch, so it cannot loop.
         await repo.enrichLiftingRows()   // Hevy rows get Effort from the strap HR, like the detail screen does
         // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
-        let key = selectedDayKey
+        let dayKey = selectedDayKey
         let blocks = repo.sleeps.filter {
-            Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
+            Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
         }
         let nSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
         if Task.isCancelled { return }
