@@ -177,6 +177,9 @@ struct LiquidTodayView: View {
     /// Flips true once the first load() completes. Until then the hero gauges + sky render STATIC so the
     /// launch data-churn (refresh publish + BLE/HR notifies) isn't fighting 4 live canvases + CoreMotion.
     @State private var dataLoaded = false
+    // Reference boxes: stamping them must not invalidate the body.
+    @State private var loadStamp = LoadStamp()
+    @State private var deferredStamp = LoadStamp()
 
     // Custom liquid pull-to-refresh: a vessel that FILLS as you drag, releases into a refresh (replaces
     // the system spinner). Driven by the scroll's top overscroll offset.
@@ -263,6 +266,14 @@ struct LiquidTodayView: View {
             strictWhoop5: whoop5StrictRR, day: day.day,
             firstRecordedDay: firstRecordedRRDay, firstScorableDay: firstScorableRRDay,
             avgHrv: day.avgHrv, totalSleepMin: day.totalSleepMin)
+    }
+
+    /// The inputs `load()` depends on; doubles as the `.task(id:)` so the skip guard and the trigger cannot drift.
+    private var loadKey: String {
+        "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)"
+    }
+    private var deferredLoadKey: String {
+        "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
     }
 
     /// The actual O(days) resolution. Offset 0 prefers live repo.today; past offsets look up. Run ONCE
@@ -356,7 +367,7 @@ struct LiquidTodayView: View {
                 // Launch frame budget: hold the non-critical reads until the first frames are out (~1.5 s), then re-run
                 // whenever the data, the day or the heat answers change, like `load()`.
                 .task { try? await Task.sleep(nanoseconds: 1_500_000_000); launchSettled = true }
-                .task(id: "\(launchSettled)-\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)") {
+                .task(id: deferredLoadKey) {
                     await loadDeferred()
                 }
                 .workoutSelectionCover(isPresented: $showSavePicker) {
@@ -503,7 +514,7 @@ struct LiquidTodayView: View {
         .liquidMediumHaptic(trigger: pullHaptic)
         // hydrationSeq joins the id so logging a drink re-reads the card immediately, the same trigger set
         // classic TodayView's reloadHydration() uses.
-        .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
+        .task(id: loadKey) {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
         }
@@ -1788,29 +1799,35 @@ struct LiquidTodayView: View {
     // MARK: - Data
 
     private func load() async {
+        // Same inputs as the task id; an identical key inside 5 minutes means nothing changed, so skip the re-read.
+        let key = loadKey
+        if loadStamp.isFresh(key) { return }
+        // Every @State write is held in a local and published in ONE synchronous block at the end, so the
+        // awaits above it cannot each flush a separate evaluation of this view's body.
+        let nHydrationTotalML: Double?
+        let nHydrationGoalML: Int?
         // #989: today's hydration total + goal. One metricSeries row + a UserDefaults read, same as classic
         // TodayView.reloadHydration(). Cleared when the feature is off so the card can't show a stale total.
         if hydrationEnabled {
-            hydrationTotalML = await repo.hydrationTotal(day: Repository.localDayKey(Date()))
-            hydrationGoalML = repo.hydrationGoalML(profileSex: profile.sex)
+            nHydrationTotalML = await repo.hydrationTotal(day: Repository.localDayKey(Date()))
+            nHydrationGoalML = repo.hydrationGoalML(profileSex: profile.sex)
         } else {
-            hydrationTotalML = nil
-            hydrationGoalML = nil
+            nHydrationTotalML = nil
+            nHydrationGoalML = nil
         }
         // Resolve the O(days) lookups ONCE here (not on every body re-render): the selected day and the
         // readiness verdict. Both scan repo.days (up to 599 rows); doing it per-render was the stutter.
         let day = resolveDisplayDay()
-        cachedDisplayDay = day
-        await reloadRRUnitPolicy()
-        cachedReadiness = ReadinessEngine.evaluate(days: repo.days, today: day?.day)
+        let nRR = await rrUnitPolicy()
+        let nReadiness = ReadinessEngine.evaluate(days: repo.days, today: day?.day)
         // Prior-day vitals carry, resolved ONCE here (never in body). Bound to today's own key so it can't
         // echo today's still-forming row; only on today (a past day's own row is the whole story).
-        let tkey = cachedDisplayDay?.day ?? selectedDayKey
-        cachedVitalsDay = (selectedDayOffset == 0) ? Repository.lastVitalsDay(days: repo.days, todayKey: tkey) : nil
-        cachedRespDay = (selectedDayOffset == 0) ? Repository.lastRespDay(days: repo.days, todayKey: tkey) : nil
-        cachedHrvDay = (selectedDayOffset == 0) ? Repository.lastHrvDay(days: repo.days, todayKey: tkey) : nil
-        cachedRestingHrDay = (selectedDayOffset == 0) ? Repository.lastRestingHrDay(days: repo.days, todayKey: tkey) : nil
-        cachedSkinTempReadingDay = (selectedDayOffset == 0) ? Repository.lastSkinTempReadingDay(days: repo.days, todayKey: tkey) : nil
+        let tkey = day?.day ?? selectedDayKey
+        let nVitalsDay = (selectedDayOffset == 0) ? Repository.lastVitalsDay(days: repo.days, todayKey: tkey) : nil
+        let nRespDay = (selectedDayOffset == 0) ? Repository.lastRespDay(days: repo.days, todayKey: tkey) : nil
+        let nHrvDay = (selectedDayOffset == 0) ? Repository.lastHrvDay(days: repo.days, todayKey: tkey) : nil
+        let nRestingHrDay = (selectedDayOffset == 0) ? Repository.lastRestingHrDay(days: repo.days, todayKey: tkey) : nil
+        let nSkinTempReadingDay = (selectedDayOffset == 0) ? Repository.lastSkinTempReadingDay(days: repo.days, todayKey: tkey) : nil
         // Charge carry (#543) + the honest label, resolved here for the same reason as the two above: the
         // selector below scans repo.days. Calibration nights come from the SAME `RecoveryScorer` helper the
         // classic Today reads, so the two screens agree on when a wearer is genuinely mid-calibration
@@ -1826,7 +1843,7 @@ struct LiquidTodayView: View {
             todayScored: day?.recovery != nil,
             isCalibrating: calNights != nil
         )
-        cachedChargeDisplay = ChargeDisplay.resolve(
+        let nChargeDisplay = ChargeDisplay.resolve(
             todayRecovery: day?.recovery,
             priorScored: priorScored,
             calibrationNights: calNights,
@@ -1845,7 +1862,7 @@ struct LiquidTodayView: View {
         let from = cycleMarkers.last(where: { $0.day == selectedDayKey }).map { Int($0.value) } ?? calendarFrom
         let toExclusive = cycleMarkers.last(where: { $0.day == nextDayKey }).map { Int($0.value) } ?? calendarTo
         let to = max(from, toExclusive - 1)
-        shownWindow = from...to
+        let nShownWindow = from...to
         // #1001: in-progress Effort for TODAY, over the SAME window resolved just above (the day-cycle
         // onset when that mode is on, else calendar midnight → now) with the identical params the daily
         // pass uses, so the live number matches what the engine will eventually persist. Below
@@ -1877,7 +1894,6 @@ struct LiquidTodayView: View {
         } else {
             liveStrainLocal = nil
         }
-        liveTodayStrain = liveStrainLocal
 
         async let restA = repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
         async let stressA = repo.series(key: "stress", source: "my-whoop")
@@ -1911,7 +1927,7 @@ struct LiquidTodayView: View {
         // gravity ⇒ no sleep_performance point ever written) used to pin Rest to the weeks-old series tail
         // forever while Charge advanced; freshness-gate the tail-fallback so a stale tail falls through to
         // the Rest hero's No-Data/calibrating state (same empty treatment Effort uses) instead of freezing.
-        restScore = TodayView.freshRestScore(
+        let nRestScore = TodayView.freshRestScore(
             todayValue: restByDay[selectedDayKey], lastDay: restSeries.last?.day,
             lastValue: restSeries.last?.value, isTodaySelected: selectedDayOffset == 0,
             todayKey: selectedDayKey)
@@ -1936,7 +1952,7 @@ struct LiquidTodayView: View {
         // Queue 11a: SpO₂ candidate fallback — day-keyed for the tile's value lookup, windowed for its
         // detailed-mode sparkline below (same shape as `restByDay`/`kSparks["spo2"]` above).
         let spo2CandSeries = await spo2CandA
-        spo2CandidateByDay = Dictionary(spo2CandSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
+        let nSpo2CandidateByDay = Dictionary(spo2CandSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
         var winImportedKcal: [String: Double] = [:]
         for r in appleRowsForSpark where r.day >= sparkCutoff && r.day <= selectedDayKey {
             if let k = r.activeKcal { winImportedKcal[r.day] = max(winImportedKcal[r.day] ?? 0, k) }
@@ -1945,7 +1961,7 @@ struct LiquidTodayView: View {
         for r in sparkRows { if let k = r.activeKcalEst { winOnDeviceKcal[r.day] = k } }
         let energyKcalSpark: [(String, Double)] = Set(winImportedKcal.keys).union(winOnDeviceKcal.keys).sorted()
             .compactMap { day in (winImportedKcal[day] ?? winOnDeviceKcal[day]).map { (day, $0) } }
-        kSparks = [
+        let nKSparks: [String: [(String, Double)]] = [
             "recovery": sparkRows.compactMap { r in r.recovery.map { (r.day, $0) } },
             "strain": sparkRows.compactMap { r in r.strain.map { (r.day, $0) } },
             "hrv": sparkRows.compactMap { r in r.avgHrv.map { (r.day, $0) } },
@@ -1967,42 +1983,42 @@ struct LiquidTodayView: View {
                 .map { ($0.day, $0.value) },
             "weight": (await weightA).filter { $0.day >= sparkCutoff && $0.day <= selectedDayKey },
         ]
-        stress = await Task.detached(priority: .utility) {
+        let nStress = await Task.detached(priority: .utility) {
             StressModel(days: daysSnapshot, stored: storedStress)?.score
         }.value
-        fitnessAge = (await fitA).last?.value   // history-wide latest banked (not day-scoped)
-        vo2max = (await vo2A).last?.value        // #1391: latest banked VO₂max estimate
-        vitality = (await vitA).last?.value
+        let nFitnessAge = (await fitA).last?.value   // history-wide latest banked (not day-scoped)
+        let nVo2max = (await vo2A).last?.value        // #1391: latest banked VO₂max estimate
+        let nVitality = (await vitA).last?.value
         // Steps is a DAILY metric, so key it to the SELECTED day (like restScore above), not the history-wide
         // latest. Without this, swiping to a past day with no strap step count showed today's estimate (the
         // `.last` value) instead of that day's. Mirrors the classic Today's stepsEstByDay[selectedDayKey].
         let stepsByDay = Dictionary(stepsSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
-        stepsEst = stepsByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? stepsSeries.last?.value : nil)
+        let nStepsEst = stepsByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? stepsSeries.last?.value : nil)
         // Imported Apple Health steps for the SELECTED day (max across rows), the middle tier between the
         // measured strap count and the motion estimate. Health Connect is Android-only, so apple-health is
         // the sole import source on iOS. Mirrors Android `stepsForDay` (#377).
-        importedStepsDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.steps }.max()
+        let nImportedStepsDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.steps }.max()
         // #616: same-day imported active energy — the calorie fallback when the strap banked no on-device
         // HR estimate for the day, so the tile/card/detail agree (imported-first, mirrors steps).
-        importedActiveKcalDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.activeKcal }.max()
+        let nImportedActiveKcalDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.activeKcal }.max()
 
         // Weight for the SELECTED day: prefers a real Apple-Health reading (today's daily, else the
         // "weight" series' newest point so a sparse-but-recent value still renders). Falls back to the
         // user's profile weight in the renderer (weightTile).
         let appleRows = await appleA
         let weightSeries = await weightA
-        weightKg = appleRows.filter { $0.day == selectedDayKey }.compactMap { $0.weightKg }.max()
+        let nWeightKg = appleRows.filter { $0.day == selectedDayKey }.compactMap { $0.weightKg }.max()
             ?? weightSeries.last(where: { $0.day <= selectedDayKey })?.value
 
         // Awaited ONCE: the timestamps and the means have to come from the same read, or the segments
         // would describe a different series than the one drawn.
         let hrBuckets = await hrA
-        hrValues = hrBuckets.map { $0.bpm }
-        hrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
+        let nHrValues = hrBuckets.map { $0.bpm }
+        let nHrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
         let allWorkouts = await wkA
-        workouts = allWorkouts.filter { $0.startTs >= from && $0.startTs < to }
+        let nWorkouts = allWorkouts.filter { $0.startTs >= from && $0.startTs < to }
         let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start.timeIntervalSince1970 ?? 0
-        weekHeader = NettoWeekCounts.header(allWorkouts.filter { Double($0.startTs) >= weekStart })
+        let nWeekHeader = NettoWeekCounts.header(allWorkouts.filter { Double($0.startTs) >= weekStart })
 
         let (chargeSource, effortSource, restSource) = await (chargeSourceA, effortSourceA, restSourceA)
         let sourceResolutions = [
@@ -2025,19 +2041,22 @@ struct LiquidTodayView: View {
                 )
             }
         }
-        heroProviderByMetric = providers
+        let nProviders = providers
 
         // #today-hosted-cards: build the shared SleepModel that backs the hosted sleep cards, but ONLY when
         // at least one sleep-origin card is actually hosted — otherwise Today pays no extra Repository cost.
         // The inputs (allSleepSessions / habitualMidsleepSec / sessionMotions) are loaded exactly as the
         // Sleep tab loads them, then handed to the SAME pure `SleepModel.build`, so a hosted card renders
         // numbers byte-identical to the Sleep tab. Reused by every SleepModel-backed hosted card (built once).
+        let nHostedSleepModel: SleepModel?
+        let nHostedStressHours: [DaytimeStress.HourPoint]
+        let nHostedStressMasked: Int
         let sleepOrigin = String(localized: "Sleep")
         if HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(where: { $0.origin == sleepOrigin }) {
             let hostedSessions = await repo.allSleepSessions()
             let hostedHabitual = await repo.habitualMidsleepSec()
             let hostedMotion = await repo.sessionMotions(sessions: hostedSessions)
-            hostedSleepModel = SleepModel.build(SleepModelInputs(
+            nHostedSleepModel = SleepModel.build(SleepModelInputs(
                 days: repo.days,
                 sleeps: repo.sleeps,
                 allSessions: hostedSessions,
@@ -2045,7 +2064,7 @@ struct LiquidTodayView: View {
                 habitualMidsleepSec: hostedHabitual,
                 motionByStart: hostedMotion))
         } else {
-            hostedSleepModel = nil
+            nHostedSleepModel = nil
         }
 
         // #2040: and today's stress, on the same "only when hosted" rule.
@@ -2054,13 +2073,50 @@ struct LiquidTodayView: View {
                 repo: repo,
                 personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled
             )?.result
-            hostedStressHours = result?.timeline ?? []
-            hostedStressActivityMaskedHours = result?.activityMaskedHours ?? 0
+            nHostedStressHours = result?.timeline ?? []
+            nHostedStressMasked = result?.activityMaskedHours ?? 0
         } else {
-            hostedStressHours = []
-            hostedStressActivityMaskedHours = 0
+            nHostedStressHours = []
+            nHostedStressMasked = 0
         }
 
+        // A superseded run (day swiped, seq bumped) must not publish its stale day over the newer one.
+        if Task.isCancelled { return }
+        hydrationTotalML = nHydrationTotalML
+        hydrationGoalML = nHydrationGoalML
+        cachedDisplayDay = day
+        whoop5StrictRR = nRR.strict
+        firstRecordedRRDay = nRR.firstRecorded
+        firstScorableRRDay = nRR.firstScorable
+        cachedReadiness = nReadiness
+        cachedVitalsDay = nVitalsDay
+        cachedRespDay = nRespDay
+        cachedHrvDay = nHrvDay
+        cachedRestingHrDay = nRestingHrDay
+        cachedSkinTempReadingDay = nSkinTempReadingDay
+        cachedChargeDisplay = nChargeDisplay
+        shownWindow = nShownWindow
+        liveTodayStrain = liveStrainLocal
+        restScore = nRestScore
+        spo2CandidateByDay = nSpo2CandidateByDay
+        kSparks = nKSparks
+        stress = nStress
+        fitnessAge = nFitnessAge
+        vo2max = nVo2max
+        vitality = nVitality
+        stepsEst = nStepsEst
+        importedStepsDay = nImportedStepsDay
+        importedActiveKcalDay = nImportedActiveKcalDay
+        weightKg = nWeightKg
+        hrValues = nHrValues
+        hrSegments = nHrSegments
+        workouts = nWorkouts
+        weekHeader = nWeekHeader
+        heroProviderByMetric = nProviders
+        hostedSleepModel = nHostedSleepModel
+        hostedStressHours = nHostedStressHours
+        hostedStressActivityMaskedHours = nHostedStressMasked
+        loadStamp.mark(key)
         // First load done — bring the hero gauges + sky to life now the launch churn has settled.
         if !dataLoaded { withAnimation(.easeIn(duration: 0.4)) { dataLoaded = true } }
     }
@@ -2069,38 +2125,45 @@ struct LiquidTodayView: View {
     /// keeps all pure computation off the main actor (`autoDetectCandidates`, the Energy summaries' windows).
     private func loadDeferred() async {
         guard launchSettled else { return }
+        let key = deferredLoadKey
+        if deferredStamp.isFresh(key) { return }
         let prof = profile.userProfile
-        netEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
-                                             lookback: selectedDayOffset + 2, profile: prof).first
+        let nNetEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
+                                                  lookback: selectedDayOffset + 2, profile: prof).first
+        var nNetPeriod: (week: EnergySummary, month: EnergySummary)?
         if keyMetricsRaw.contains("netEnergy7d") || keyMetricsRaw.contains("netEnergy30d") {
             let p = await repo.energyPeriodSummaries(profile: prof)
-            netPeriod = (p.week, p.month)
+            nNetPeriod = (p.week, p.month)
         }
-        if autoDetectEnabled { detected = await repo.autoDetectCandidates() } else { detected = [] }
+        let nDetected: [DetectedWorkout] = autoDetectEnabled ? await repo.autoDetectCandidates() : []
+        // Bumps workoutSeq only when it scored a row; each startTs is tried once per launch, so it cannot loop.
         await repo.enrichLiftingRows()   // Hevy rows get Effort from the strap HR, like the detail screen does
         // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
         let key = selectedDayKey
         let blocks = repo.sleeps.filter {
             Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
         }
-        sleepRowSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
+        let nSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
+        if Task.isCancelled { return }
+        netEnergyDay = nNetEnergyDay
+        if let p = nNetPeriod { netPeriod = p }
+        detected = nDetected
+        sleepRowSpan = nSpan
+        // A workoutSeq bump from enrichLiftingRows re-keys the task id, so that reload is never skipped.
+        deferredStamp.mark(key)
     }
 
     /// Re-read the indexed first-beat bounds on each load, so a new labelled sync clears the note.
-    private func reloadRRUnitPolicy() async {
-        guard let store = await repo.storeHandle() else {
-            whoop5StrictRR = false
-            firstRecordedRRDay = nil
-            firstScorableRRDay = nil
-            return
-        }
+    private func rrUnitPolicy() async -> (strict: Bool, firstRecorded: String?, firstScorable: String?) {
+        guard let store = await repo.storeHandle() else { return (false, nil, nil) }
         let owner = repo.deviceId
         func dayKey(_ ts: Int?) -> String? {
             ts.map { Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0))) }
         }
-        whoop5StrictRR = (try? await store.isWhoop5RRSource(deviceId: owner)) ?? false
-        firstRecordedRRDay = dayKey((try? await store.firstRecordedRRTimestamp(deviceId: owner)) ?? nil)
-        firstScorableRRDay = dayKey((try? await store.firstScorableWhoop5RRTimestamp(deviceId: owner)) ?? nil)
+        let strict = (try? await store.isWhoop5RRSource(deviceId: owner)) ?? false
+        let first = dayKey((try? await store.firstRecordedRRTimestamp(deviceId: owner)) ?? nil)
+        let scorable = dayKey((try? await store.firstScorableWhoop5RRTimestamp(deviceId: owner)) ?? nil)
+        return (strict, first, scorable)
     }
 
     // MARK: - Derived (sync, off repo.today / repo.days)
@@ -3391,4 +3454,12 @@ private extension View {
         }
         #endif
     }
+}
+
+/// Last completed load of one `.task(id:)` loader: same key within 5 minutes means the re-read can be skipped.
+private final class LoadStamp {
+    private var key: String?
+    private var at = Date.distantPast
+    func isFresh(_ k: String) -> Bool { k == key && Date().timeIntervalSince(at) < 300 }
+    func mark(_ k: String) { key = k; at = Date() }
 }
