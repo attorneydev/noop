@@ -42,7 +42,9 @@ struct LiftHeartRate: View {
     let style: Style
     @EnvironmentObject private var model: AppModel
 
-    var body: some View {
+    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
+
+    @ViewBuilder private var bpmBody: some View {
         let tint = model.bpm == nil ? StrandPalette.textTertiary : StrandPalette.metricRose
         let value = Text(model.bpm.map(String.init) ?? "—").monospacedDigit()
         switch style {

@@ -234,7 +234,12 @@ final class AppModel: ObservableObject {
 
     /// Smoothed, display-ready live heart rate , median over a short window, spike-filtered.
     /// Every screen should show THIS, not the raw per-beat value (which swings with HRV).
-    @Published var bpm: Int?
+    /// Not @Published on AppModel: a ~1 Hz tick would re-render every AppModel observer. Views that show it use `LiveBPMScope(bpm: model.liveBPM)`.
+    let liveBPM = LiveBPM()
+    var bpm: Int? {
+        get { liveBPM.value }
+        set { liveBPM.value = newValue }
+    }
     private var hrWindow: [(t: Date, v: Double)] = []
     private var hrCancellables = Set<AnyCancellable>()
     /// Drives the READ spine off the registry's active device (#814 HIGH-1). A Devices-screen
@@ -355,7 +360,7 @@ final class AppModel: ObservableObject {
                 enabled: self.behavior.batteryAlerts && self.behavior.batteryPredictiveAlerts)
         }
         // HR-zone haptic coaching watches the smoothed bpm.
-        $bpm.sink { [weak self] hr in self?.coachZone(hr) }.store(in: &hrCancellables)
+        liveBPM.$value.sink { [weak self] hr in self?.coachZone(hr) }.store(in: &hrCancellables)
         // Illness/strain early-warning recomputes when the daily history changes.
         repo.$days.sink { [weak self] days in
             self?.evaluateIllness(days)

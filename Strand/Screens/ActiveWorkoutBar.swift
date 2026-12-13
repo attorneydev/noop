@@ -22,10 +22,12 @@ struct ActiveWorkoutBar: View {
                         .foregroundStyle(StrandPalette.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    if let bpm = model.bpm {
-                        Text("\(bpm) bpm")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textSecondary)
+                    LiveBPMScope(bpm: model.liveBPM) {
+                        if let bpm = model.bpm {
+                            Text("\(bpm) bpm")
+                                .font(StrandFont.footnote)
+                                .foregroundStyle(StrandPalette.textSecondary)
+                        }
                     }
                     // The 1 Hz clock lives in this TimelineView only.
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
