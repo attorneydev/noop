@@ -36,15 +36,15 @@ final class EnergyBalanceTests: XCTestCase {
         XCTAssertEqual(d.map(\.day), ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"])
     }
 
-    func testSummarySkipsTodayAndIncomplete() {
+    func testSummarySkipsTodayAndCountsUnloggedAsZero() {
         let days = [
             EnergyDay(day: "2026-12-01", burned: 2500, intake: 2000),   // -500
             EnergyDay(day: "2026-12-02", burned: 2000, intake: 2300),   // +300
-            EnergyDay(day: "2026-12-03", burned: 2000, intake: nil),    // incomplete
+            EnergyDay(day: "2026-12-03", burned: 2000, intake: nil),    // nothing logged, -2000
             EnergyDay(day: "2026-12-04", burned: 1500, intake: 500),    // today, -1000
         ]
         XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
-                       EnergySummary(netKcal: -200, countedDays: 2))
+                       EnergySummary(netKcal: -2200, countedDays: 3))
         XCTAssertEqual(EnergyBalance.summary([days[2]], bmrPerDay: 2400, excluding: "2026-12-04").countedDays, 0)
     }
 
