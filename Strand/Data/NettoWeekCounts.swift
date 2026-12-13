@@ -1,7 +1,7 @@
 import Foundation
 import WhoopStore
 
-/// Netto: this week's activity counts by type for the Today activities header ("Strength x3 · Stairmaster x2").
+/// Netto: this week's activity counts by type (used by the Workouts breakdown).
 enum NettoWeekCounts {
     /// Counts per sport (`WorkoutSource.sportKey`), most frequent first. A row overlapping an already counted row
     /// by more than half of the shorter one is the same session and is dropped; typed sports are counted before
@@ -35,11 +35,5 @@ enum NettoWeekCounts {
             acc[key]?.count += 1
         }
         return order.compactMap { acc[$0] }.sorted { $0.count > $1.count }
-    }
-
-    /// "This week · Strength ×3 · Stairmaster ×2" (display names), nil when there are no rows.
-    static func header(_ rows: [WorkoutRow]) -> String? {
-        let parts = counts(rows).map { "\(WorkoutSource.displaySport($0.sport)) ×\($0.count)" }
-        return parts.isEmpty ? nil : String(localized: "This week") + " · " + parts.joined(separator: " · ")
     }
 }
