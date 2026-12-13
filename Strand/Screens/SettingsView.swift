@@ -2951,7 +2951,7 @@ private struct DiagnosticsSheet: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(StrandPalette.surfaceInset,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
                 .padding(20)
             }
             #if os(iOS)

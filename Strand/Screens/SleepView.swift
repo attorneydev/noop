@@ -2106,7 +2106,7 @@ struct SleepView: View {
             .font(StrandFont.footnote)
             .foregroundStyle(StrandPalette.textTertiary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+            .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
     }
 
     // MARK: - Formatting helpers

@@ -363,7 +363,7 @@ struct WorkoutDetailView: View {
                     .foregroundStyle(StrandPalette.effortColor)
                     .frame(width: 44, height: 44)
                     .background(StrandPalette.effortColor.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(WorkoutSource.displaySport(row.sport))

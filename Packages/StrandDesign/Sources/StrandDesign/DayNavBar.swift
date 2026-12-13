@@ -135,7 +135,7 @@ public struct DayNavBar: View {
             .frame(minWidth: 320, minHeight: 360)
     }
 
-    private var blockShape: RoundedRectangle { RoundedRectangle(cornerRadius: 14, style: .continuous) }
+    private var blockShape: RoundedRectangle { RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous) }
 
     /// Fill for the centre day block. On macOS the bar spans the bright Today day-scene, so it uses the
     /// raised WHOOP-grey card fill to read as a card rather than a black bar; iOS (which uses the compact

@@ -488,7 +488,7 @@ private struct NoopMotionDemo: View {
                             }
                             .foregroundStyle(StrandPalette.textPrimary)
                             .padding(.horizontal, 16).padding(.vertical, 12)
-                            .background(NoopPanelSurface(cornerRadius: 14))
+                            .background(NoopPanelSurface(cornerRadius: NoopMetrics.cardRadius))
                             .staggeredAppear(index: i)
                         }
                     }
@@ -509,7 +509,7 @@ private struct NoopMotionDemo: View {
                                 .foregroundStyle(StrandPalette.textPrimary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(16)
-                                .background(NoopPanelSurface(cornerRadius: 14))
+                                .background(NoopPanelSurface(cornerRadius: NoopMetrics.cardRadius))
                                 .softCardTransition()
                         }
                     }

@@ -2226,7 +2226,7 @@ struct TodayView: View {
                                 .foregroundStyle(StrandPalette.textTertiary)
                         }
                         .padding(14)
-                        .background(NoopPanelSurface(cornerRadius: 14))
+                        .background(NoopPanelSurface(cornerRadius: NoopMetrics.cardRadius))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2534,7 +2534,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         case .nightDetail:
@@ -2549,7 +2549,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         case .sleepDebt:
@@ -2564,7 +2564,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         case .stages:
@@ -2580,7 +2580,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         case .hoursVsNeeded:
@@ -2596,7 +2596,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         case .consistency:
@@ -2612,7 +2612,7 @@ struct TodayView: View {
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
-                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: 12))
+                        .background(NoopPanelSurface(tint: StrandPalette.restColor, cornerRadius: NoopMetrics.cardRadius))
                 }
             }
         }

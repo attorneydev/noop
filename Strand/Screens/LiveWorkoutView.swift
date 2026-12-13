@@ -146,7 +146,7 @@ struct LiveWorkoutView: View {
             }
             .padding(.horizontal, NoopMetrics.space2)
             .padding(.vertical, NoopMetrics.space1)
-            .background(NoopPanelSurface(tint: StrandPalette.metricRose, cornerRadius: 14))
+            .background(NoopPanelSurface(tint: StrandPalette.metricRose, cornerRadius: NoopMetrics.cardRadius))
             .clipShape(Capsule())
             Spacer(minLength: 0)
         }
