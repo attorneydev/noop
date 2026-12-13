@@ -69,22 +69,44 @@ struct NettoHeatCard: View {
     }
 }
 
-/// Today-screen wrapper: loads today's and yesterday's open heat spans and re-reads after any answer or sync.
+/// Today-screen wrapper for the viewed day: its open heat questions, so a missed sauna can be answered by
+/// navigating back to that day, and one line naming strap-history gaps. Both come from `nettoDays` (the same
+/// read the Energy screen uses), re-read after any answer or sync. `dayKeys` is one key, or yesterday + today.
 struct NettoHeatTodayCard: View {
     let profile: UserProfile
+    let dayKeys: [String]
     @EnvironmentObject var repo: Repository
     @State private var spans: [NettoSpan] = []
+    @State private var gaps: [NettoSpan] = []
     @State private var launched = false
 
     var body: some View {
-        NettoHeatCard(spans: spans)
-            .task(id: "\(repo.refreshSeq)-\(repo.nettoHeatSeq)") {
-                // Launch frame budget: the first read waits ~1.2 s; later ones (an answer, a sync) run at once.
-                if !launched { try? await Task.sleep(nanoseconds: 1_200_000_000); launched = true }
-                let now = Date()
-                let from = Repository.dayString(now.addingTimeInterval(-86_400))
-                let days = await repo.nettoDays(from: from, to: Repository.dayString(now), profile: profile)
-                spans = days.keys.sorted().flatMap { days[$0]?.heatCandidates ?? [] }
+        VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+            NettoHeatCard(spans: spans)
+            if !gaps.isEmpty {
+                Text("No strap data \(Self.gapText(gaps)) — was the strap off?")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .task(id: "\(repo.refreshSeq)-\(repo.nettoHeatSeq)-\(dayKeys.joined(separator: ","))") {
+            // Launch frame budget: the first read waits ~1.2 s; later ones (an answer, a sync) run at once.
+            if !launched { try? await Task.sleep(nanoseconds: 1_200_000_000); launched = true }
+            guard let from = dayKeys.min(), let to = dayKeys.max() else { return }
+            let days = await repo.nettoDays(from: from, to: to, profile: profile)
+            spans = days.keys.sorted().flatMap { days[$0]?.heatCandidates ?? [] }
+            // Gaps only for the viewed (last) day; yesterday's belong to yesterday's own view.
+            gaps = days[to]?.gaps ?? []
+        }
+    }
+
+    /// "11:06–12:10, 14:00–14:20 +1": at most two ranges, then the count of the rest.
+    private static func gapText(_ gaps: [NettoSpan]) -> String {
+        let f = Date.FormatStyle().hour().minute()
+        let shown = gaps.prefix(2).map {
+            "\(Date(timeIntervalSince1970: Double($0.start)).formatted(f))–\(Date(timeIntervalSince1970: Double($0.end)).formatted(f))"
+        }.joined(separator: ", ")
+        return gaps.count > 2 ? "\(shown) +\(gaps.count - 2)" : shown
     }
 }

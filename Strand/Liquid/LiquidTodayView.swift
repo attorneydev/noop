@@ -226,6 +226,12 @@ struct LiquidTodayView: View {
         if selectedDayOffset == 0, let todayKey = repo.today?.day { return todayKey }
         return Repository.localDayKey(selectedLogicalDay)
     }
+    /// Day keys whose open heat questions and strap gaps Today shows (the viewed day last).
+    private var heatDayKeys: [String] {
+        selectedDayOffset == 0
+            ? [Repository.dayString(Date().addingTimeInterval(-86_400)), Repository.dayString(Date())]
+            : [Repository.localDayKey(selectedLogicalDay)]
+    }
     /// The DailyMetric shown for the selected day — read from the cache resolved in load() (was an
     /// O(days) `.last(where:)` scan referenced ~23× per body pass; now O(1)).
     private var displayDay: DailyMetric? { cachedDisplayDay }
@@ -422,7 +428,8 @@ struct LiquidTodayView: View {
                             heroCard
                             if chargeLegacyRRGap { ChargeLegacyRRGapNote() }
                             // Netto: the sauna/heat question sits right under the scores, where it is found.
-                            if selectedDayOffset == 0 { NettoHeatTodayCard(profile: profile.userProfile) }
+                            // Any viewed day: today also asks about yesterday's open visit, a past day only its own.
+                            NettoHeatTodayCard(profile: profile.userProfile, dayKeys: heatDayKeys)
                         case .liveSession: workoutStartRow
                         case .synthesis: synthesisSection
                         case .keyMetrics: keyMetricsSection
