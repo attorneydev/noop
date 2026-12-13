@@ -55,7 +55,7 @@ public enum NettoBurn {
     /// Heat candidate: skin at least this warm (°C) while at least this still.
     public static let heatSkinC = 36.0
     public static let heatStillShare = 0.50
-    public static let gapMinSeconds = 600
+    public static let gapMinSeconds = 300
 
     /// Active kcal for one window from its mean HR; 0 without HR.
     public static func activeKcal(meanHR: Double?) -> Double {

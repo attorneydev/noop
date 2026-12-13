@@ -16,16 +16,25 @@ public enum NettoWorkoutCandidates {
         return max(base, restingBpm + (reserveShareTenths * (m - restingBpm) + 9) / 10)
     }
 
+    /// Heart rate this long after a heat visit ends is cool-down and recovery, not training.
+    public static let postHeatSeconds = 25 * 60
+
     /// Candidate workout windows, best first.
     /// - Parameters:
     ///   - windows: 5-minute windows; those `NettoBurn.isHeatCandidate` flags are masked, the same resolver
     ///     the Energy screen uses, so the two can never disagree about a sauna.
     ///   - extraMasked: further spans (the user's confirmed heat) masked the same way.
+    ///   - savedSpans: saved workouts. Their heart rate is masked here instead of handing them to the detector,
+    ///     which drops a WHOLE merged span that overlaps any saved one and so hides an adjacent real session.
     public static func detect(hr: [(ts: Int, bpm: Int)], restingBpm: Int, hrMax: Int?, windows: [NettoWindow],
                               extraMasked: [NettoSpan] = [], savedSpans: [SavedWorkoutSpan] = []) -> [DetectedWorkout] {
         let floor = floorBpm(restingBpm: restingBpm, hrMax: hrMax)
-        let masked = windows.filter(NettoBurn.isHeatCandidate).map { (lo: $0.start, hi: $0.start + NettoBurn.windowSeconds) }
-            + extraMasked.map { (lo: $0.start, hi: $0.end) }
+        // Confirmed and unconfirmed heat alike, merged into visits (the cool-down between rounds is inside the
+        // visit), plus the recovery after the last round: none of it may become a workout suggestion.
+        let heatSpans = windows.filter(NettoBurn.isHeatCandidate).map { NettoSpan(start: $0.start, end: $0.start + NettoBurn.windowSeconds) }
+            + extraMasked
+        let masked = NettoHeatVisits.group(heatSpans).map { (lo: $0.start, hi: $0.end + postHeatSeconds) }
+            + savedSpans.map { (lo: $0.startSec, hi: $0.endSec) }
         var segments: [[(ts: Int, bpm: Int)]] = []
         var cur: [(ts: Int, bpm: Int)] = []
         for s in hr.sorted(by: { $0.ts < $1.ts }) {
@@ -37,7 +46,7 @@ public enum NettoWorkoutCandidates {
         // The detector adds its own +30, so hand it floor - 30.
         let found = segments.flatMap {
             AutoWorkoutDetector.detect(hr: $0, restingBpm: floor - AutoWorkoutDetector.elevatedMarginBPM,
-                                       savedSpans: savedSpans)
+                                       savedSpans: [])
         }
         return rank(found, floorBpm: floor)
     }

@@ -53,6 +53,30 @@ final class NettoWorkoutCandidatesTests: XCTestCase {
         XCTAssertTrue(detect(series([(15, 120)]), windows: heat(fromMin: 0, minutes: 15)).isEmpty)
     }
 
+    func testSavedSpanOverlappingStartKeepsTheRemainder() {
+        // 60 min at 130; the first 30 are a saved workout. The detector alone would drop the whole span.
+        let hr = series([(60, 130)])
+        let saved = [SavedWorkoutSpan(startSec: t0 - 600, endSec: t0 + 30 * 60)]
+        let out = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [], savedSpans: saved)
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out.first?.startSec, t0 + 30 * 60)
+        XCTAssertGreaterThanOrEqual(out.first?.durationMin ?? 0, 29)
+    }
+
+    func testHeatVisitAndRecoveryAfterItYieldNoCandidate() {
+        // Two rounds (min 0-15, 30-45) with a 15 min cool-down between, then 20 min of HR 130 after the visit.
+        let hr = series([(65, 130)])
+        let ws = heat(fromMin: 0, minutes: 15) + heat(fromMin: 30, minutes: 15)
+        XCTAssertTrue(detect(hr, windows: ws).isEmpty, "cool-down between rounds and 25 min after are masked")
+        // The same series 30 min after the visit ends is a real session again.
+        let late = detect(series([(45, 130), (60, 130)]), windows: ws)
+        XCTAssertEqual(late.count, 1)
+        XCTAssertGreaterThan(late.first?.startSec ?? 0, t0 + 69 * 60)
+        // A confirmed (extraMasked) visit is treated the same.
+        XCTAssertTrue(NettoWorkoutCandidates.detect(hr: series([(65, 130)]), restingBpm: 44, hrMax: 188, windows: [],
+                      extraMasked: [NettoSpan(start: t0, end: t0 + 45 * 60)]).isEmpty)
+    }
+
     func testShortDipDoesNotSplit() {
         var s = series([(10, 130)])
         s += (0..<80).map { (ts: t0 + 600 + $0, bpm: 80) }
