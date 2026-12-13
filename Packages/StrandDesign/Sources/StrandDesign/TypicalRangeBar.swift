@@ -148,6 +148,8 @@ public struct TypicalRangeRow: View {
     public var typical: ClosedRange<Double>?
     /// The stage / domain colour (swatch, value tint, value fill).
     public var color: Color
+    /// Width of the label + value column (long labels such as "SWS (DEEP)" need more than the default).
+    public var labelWidth: CGFloat
 
     public init(
         label: String,
@@ -155,8 +157,10 @@ public struct TypicalRangeRow: View {
         trailingText: String? = nil,
         value: Double,
         typical: ClosedRange<Double>? = nil,
-        color: Color
+        color: Color,
+        labelWidth: CGFloat = 96
     ) {
+        self.labelWidth = labelWidth
         self.label = label
         self.valueText = valueText
         self.trailingText = trailingText
@@ -185,7 +189,7 @@ public struct TypicalRangeRow: View {
                         .foregroundStyle(color)
                 }
             }
-            .frame(width: 96, alignment: .leading)
+            .frame(width: labelWidth, alignment: .leading)
 
             // The hatched range bar.
             TypicalRangeBar(value: value, typical: typical, color: color)

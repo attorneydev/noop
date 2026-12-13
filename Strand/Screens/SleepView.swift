@@ -665,6 +665,7 @@ struct SleepView: View {
                 sleepWindowRow(model.night)
                 stageCard(model.night, intervals: model.intervals)
                 napSection(model.night)
+                NettoConsistencyChart(sleeps: repo.sleeps, scorePct: model.consistency.latest)
             } else if let night = navNight {
                 nightNavHeader(trailing: night.spanLabel)
                 sleepWindowRow(night)
@@ -869,6 +870,7 @@ struct SleepView: View {
                     footer: { stageBreakdownRows(s) }
                 )
             }
+            NettoSleepStagesCard(stages: s, typical: stageTypical, restorativeTypical: restorativeTypical())
             // #407 — subordinate movement/restlessness trace UNDER the hypnogram, on the SAME timeline, for
             // the SAME main-night GROUP blocks the hero resolved (mergeDay's group). Shown only for a real
             // (≥2-segment) hypnogram so the strip aligns with a genuine timeline; the proportional stage-bar
@@ -1467,7 +1469,7 @@ struct SleepView: View {
         VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             // WHOOP's hero pair: HOURS OF SLEEP + RESTORATIVE SLEEP (deep + REM), each against
             // its 30-day typical.
-            sleepHeadline(s)
+            sleepHeadline(s, night: night)
             // WHOOP's sleeping heart-rate chart above the rows: thin HR trace across the night.
             // Selecting a stage tints the trace + washes the chart columns during that stage.
             SleepHRChart(nightHR: nightHR, intervals: smoothed, origin: origin, span: span, night: night,
@@ -1504,7 +1506,7 @@ struct SleepView: View {
     /// with its trailing-30-day typical underneath — the "how does tonight compare" read without
     /// leaving the card.
     @ViewBuilder
-    private func sleepHeadline(_ s: Stages) -> some View {
+    private func sleepHeadline(_ s: Stages, night: Night) -> some View {
         let restorative = s.deep + s.rem
         HStack(alignment: .top, spacing: NoopMetrics.space6) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1520,6 +1522,7 @@ struct SleepView: View {
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                 }
+                nettoNeedLines(asleep: s.asleep, night: night)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(durationText(restorative))
@@ -1538,6 +1541,32 @@ struct SleepView: View {
             Spacer()
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Netto: "7:24 of 8:00 needed" under Hours of Sleep (the SAME need the debt and Rest use), plus, on the latest
+    /// night, the display-only estimate of tonight's need with all four terms visible.
+    @ViewBuilder
+    private func nettoNeedLines(asleep: Double, night: Night) -> some View {
+        let need = SleepModel.debtNeedMin(days: repo.days)
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(Self.hm(asleep)) of \(Self.hm(need)) needed")
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+            if nightOffset == 0 {
+                let debt = Swift.max(0, -(model?.sleepDebtLedger.balanceMin ?? 0))
+                let nap = SleepView.napSleepMinutes(night.sourceBlocks, habitualMidsleepSec: night.habitualMidsleepSec)
+                let strain21 = (repo.today?.strain ?? 0) / 100 * 21
+                let b = NettoSleepNeedEstimate.tonight(baselineMin: need, strain21: strain21, debtMin: debt, napMin: nap)
+                Text("Tonight's need (estimate) \(Self.hm(b.totalMin))")
+                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+                Text("baseline \(Self.hm(b.baselineMin)) + effort \(Self.hm(b.strainAddMin)) + debt \(Self.hm(b.debtAddMin)) - naps \(Self.hm(b.napMin))")
+                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+    }
+
+    private static func hm(_ minutes: Double) -> String {
+        let m = Swift.max(0, Int(minutes.rounded()))
+        return String(format: "%d:%02d", m / 60, m % 60)
     }
 
     /// The tonight-vs-typical line under the stage rows. Selected: "REM 2h 45m · typically

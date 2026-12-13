@@ -83,6 +83,9 @@ struct WorkoutDetailView: View {
     private struct Typical { let durationS: Double?; let avgHr: Double?; let strain: Double? }
     @State private var typical: Typical?
     @State private var showEditTime = false
+    @State private var showSportPicker = false
+    /// Typical share per zone (index 0 = Zone 1) from this sport's recent sessions; empty until loaded or below 3 sessions.
+    @State private var zoneBands: [ClosedRange<Double>?] = []
 
     private var isSauna: Bool { row.sport == "Sauna" }
     /// Only rows the app wrote itself can be re-timed; imported history stays read-only.
@@ -127,9 +130,17 @@ struct WorkoutDetailView: View {
             }
             if canEditTime {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Edit time") { showEditTime = true }.disabled(tooOldToRetime)
+                    Menu("Edit") {
+                        Button("Activity type") { showSportPicker = true }
+                        Button("Time") { showEditTime = true }.disabled(tooOldToRetime)
+                    }
                 }
             }
+        }
+        .workoutSelectionCover(isPresented: $showSportPicker) {
+            StartWorkoutSheet(title: String(localized: "Activity type"),
+                              subtitle: String(localized: "Pick the activity this session was."),
+                              actionVerb: String(localized: "Save")) { name in setSport(name) }
         }
         .sheet(isPresented: $showEditTime) {
             WorkoutEditTimeSheet(start: Date(timeIntervalSince1970: TimeInterval(row.startTs)),
@@ -144,6 +155,50 @@ struct WorkoutDetailView: View {
             }
         }
         .task(id: "\(current.startTs)-\(current.endTs)") { await load() }
+        // After first paint: this sport's typical zone split (reads up to 10 other sessions' HR).
+        .task(id: "\(loaded)-\(current.sport)-\(current.startTs)") { if loaded { await loadZoneBands() } }
+    }
+
+    /// Netto: re-label a saved / detected session. Goes through `recomputeWorkout` with a full copy of the row, so notes,
+    /// distance and the window are kept and Effort / kcal are rebuilt for the new sport.
+    private func setSport(_ sport: String) {
+        let edited = WorkoutRow(startTs: row.startTs, endTs: row.endTs, sport: sport, source: row.source,
+                                durationS: row.durationS, energyKcal: row.energyKcal, avgHr: row.avgHr, maxHr: row.maxHr,
+                                strain: row.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON,
+                                notes: row.notes, steps: row.steps)
+        Task {
+            if let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs, edited: edited) {
+                current = new
+                await repo.refresh()
+            }
+        }
+    }
+
+    /// p25-p75 of each zone's share over the newest 10 same-sport, strap-derived sessions of the last 90 days (needs 3).
+    private func loadZoneBands() async {
+        let key = WorkoutSource.sportKey(row.sport)
+        let strapDerived: [WorkoutSource] = [.manual, .detected, .lifting]
+        let others = await repo.workoutRows(days: 90).filter {
+            $0.startTs != row.startTs && WorkoutSource.sportKey($0.sport) == key
+                && strapDerived.contains(WorkoutSource.classify($0.source))
+        }.prefix(10)
+        var shares: [[Double]] = []
+        for o in others {
+            guard let z = await repo.workoutZoneMinutes(from: o.startTs, to: o.endTs, zoneSet: profile.hrZoneSet,
+                                                        source: o.source), z.count == 5 else { continue }
+            let t = z.reduce(0, +)
+            if t > 0 { shares.append(z.map { $0 / t }) }
+        }
+        guard shares.count >= 3 else { zoneBands = []; return }
+        zoneBands = (0..<5).map { i in
+            let v = shares.map { $0[i] }.sorted()
+            func pct(_ p: Double) -> Double {
+                let idx = p * Double(v.count - 1)
+                let l = Int(idx.rounded(.down)), u = Int(idx.rounded(.up))
+                return v[l] * (1 - (idx - Double(l))) + v[u] * (idx - Double(l))
+            }
+            return pct(0.25)...pct(0.75)
+        }
     }
 
     // MARK: - Load
@@ -320,6 +375,14 @@ struct WorkoutDetailView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let strain = row.strain {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill").accessibilityHidden(true)
+                        Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
+                    }
+                    .font(StrandFont.number(15))
+                    .foregroundStyle(StrandPalette.effortColor)
+                }
                 sourceBadge(row.source)
             }
         }
@@ -328,29 +391,34 @@ struct WorkoutDetailView: View {
     // MARK: - Stat strip
 
     @ViewBuilder private var statStrip: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: NoopMetrics.gap)],
-                  alignment: .leading, spacing: NoopMetrics.gap) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: NoopMetrics.gap) {
             StatTile(label: "Duration",
                      value: durationLabel(row.durationS),
                      caption: String(localized: "active"),
                      accent: StrandPalette.effortColor)
+                .frame(width: 132)
             StatTile(label: "Avg HR",
                      value: row.avgHr.map { "\($0)" } ?? "–",
                      caption: row.avgHr != nil ? "bpm" : nil,
                      accent: row.avgHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
+                .frame(width: 132)
             StatTile(label: "Max HR",
                      value: row.maxHr.map { "\($0)" } ?? "–",
                      caption: row.maxHr != nil ? "bpm" : nil,
                      accent: row.maxHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
+                .frame(width: 132)
             StatTile(label: "Min HR",
                      value: minHr.map { "\($0)" } ?? "–",
                      caption: minHr != nil ? "bpm" : nil,
                      accent: minHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
+                .frame(width: 132)
             if row.distanceM != nil {
                 StatTile(label: "Distance",
                          value: distanceLabel(row.distanceM),
                          caption: String(localized: "covered"),
                          accent: StrandPalette.metricCyan)
+                .frame(width: 132)
             }
             // Steps for an on-foot sport (#398). Shown for the on-foot set even before the value lands, so
             // the tile doesn't pop in; "–" until a source has data. Caption is honest about the source.
@@ -360,7 +428,9 @@ struct WorkoutDetailView: View {
                          caption: steps.map { $0.fromStrap ? String(localized: "strap")
                                                           : String(localized: "phone") },
                          accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
+                .frame(width: 132)
             }
+        }
         }
     }
 
@@ -658,37 +728,22 @@ struct WorkoutDetailView: View {
     @ViewBuilder private var zonesCard: some View {
         if let z = zoneMinutes, z.reduce(0, +) > 0 {
             let total = z.reduce(0, +)
-            let busiest = z.indices.max(by: { z[$0] < z[$1] }) ?? 0
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 SectionHeader("HR Zones",
                               overline: zonesFromImport ? "Whoop import" : "From strap HR",
                               trailing: String(localized: "\(Int(total.rounded()))m in zone"))
                 NoopCard(tint: StrandPalette.effortColor) {
                     VStack(alignment: .leading, spacing: 12) {
-                        GeometryReader { geo in
-                            HStack(spacing: 2) {
-                                ForEach(0..<5, id: \.self) { i in
-                                    Rectangle()
-                                        .fill(StrandPalette.hrZoneColor(i + 1))
-                                        .frame(width: max(0, CGFloat(z[i] / total) * geo.size.width))
-                                        .overlay {
-                                            if i == busiest {
-                                                Rectangle()
-                                                    .strokeBorder(StrandPalette.textPrimary.opacity(0.85), lineWidth: 1.5)
-                                            }
-                                        }
-                                }
-                            }
-                        }
-                        .frame(height: 34)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(String(localized: "Heart-rate zone split: \((1...5).map { String(localized: "zone \($0) \(Int((z[$0 - 1] / total * 100).rounded())) percent") }.joined(separator: ", "))"))
-                        Divider().overlay(StrandPalette.hairline)
-                        HStack(spacing: 0) {
-                            ForEach(0..<5, id: \.self) { i in
-                                zoneStat(i + 1, minutes: z[i], total: total)
-                            }
+                        // Netto: one WHOOP-style row per zone (Zone 5 on top); the hatch is your typical share
+                        // for this sport once at least 3 comparable sessions exist.
+                        ForEach([5, 4, 3, 2, 1], id: \.self) { n in
+                            let share = z[n - 1] / max(total, 0.001)
+                            TypicalRangeRow(label: String(localized: "ZONE \(n)"),
+                                            valueText: "\(Int((share * 100).rounded()))%",
+                                            trailingText: durationLabel(z[n - 1] * 60),
+                                            value: share,
+                                            typical: zoneBands.count == 5 ? zoneBands[n - 1] : nil,
+                                            color: StrandPalette.hrZoneColor(n), labelWidth: 120)
                         }
                         Text(zonesFromImport
                              ? "WHOOP's imported per-zone split for this session."
@@ -699,24 +754,6 @@ struct WorkoutDetailView: View {
                 }
             }
         }
-    }
-
-    private func zoneStat(_ zone: Int, minutes: Double, total: Double) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(StrandPalette.hrZoneColor(zone))
-                    .frame(width: 9, height: 9)
-                Text("Z\(zone)" as String).strandOverline()
-            }
-            Text("\(Int((minutes / max(total, 0.001) * 100).rounded()))%")
-                .font(StrandFont.number(15))
-                .foregroundStyle(StrandPalette.textPrimary)
-            Text(durationLabel(minutes * 60))
-                .font(StrandFont.footnote)
-                .foregroundStyle(StrandPalette.textTertiary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Effort contribution

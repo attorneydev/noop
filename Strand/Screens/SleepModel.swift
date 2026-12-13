@@ -434,6 +434,29 @@ extension SleepModel {
         }
     }
 
+    /// Netto: one (bed, wake) pair per night on a continuous evening scale in minutes (an evening onset keeps its
+    /// clock value, a small-hours onset gets +24 h, and wake = bed + the night's length), so the consistency score
+    /// and the consistency chart read the SAME numbers.
+    static func consistencyNights(sleeps: [CachedSleepSession]) -> [(start: Int, bed: Double, wake: Double)] {
+        let cal = Calendar.current
+        return sleeps.map { s in
+            let comps = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(s.effectiveStartTs)))
+            var bed = Double((comps.hour ?? 0) * 60 + (comps.minute ?? 0))
+            if bed < 12 * 60 { bed += 24 * 60 }   // wrap evening onsets into one continuous scale
+            return (s.effectiveStartTs, bed, bed + Double(s.endTs - s.effectiveStartTs) / 60.0)
+        }
+    }
+
+    /// Netto: 100 x (1 - mean(SD bedtime, SD wake time) / 120 min), clamped 0...100. The ONE consistency formula
+    /// (Rest's own consistency term in VitalityEngine is separate and untouched).
+    static func consistencyScore(bed: [Double], wake: [Double]) -> Double {
+        func sd(_ v: [Double]) -> Double {
+            let m = v.reduce(0, +) / Double(v.count)
+            return (v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count)).squareRoot()
+        }
+        return Swift.max(0, Swift.min(100, 100 * (1 - (sd(bed) + sd(wake)) / 2 / 120)))
+    }
+
     /// Consistency: prefer the imported sleep_consistency series when it covers the latest night;
     /// else the APPROXIMATE rolling bedtime-spread score.
     static func consistencySeries(days: [DailyMetric], sleeps: [CachedSleepSession],
@@ -443,25 +466,13 @@ extension SleepModel {
             let series = days.compactMap { imported[$0.day]?.consistencyPct }
             return (series.last, nil, mean(series), series)
         }
-        let cal = Calendar.current
-        func bedMinutes(_ s: CachedSleepSession) -> Double {
-            let d = Date(timeIntervalSince1970: TimeInterval(s.effectiveStartTs))
-            let comps = cal.dateComponents([.hour, .minute], from: d)
-            var m = Double((comps.hour ?? 0) * 60 + (comps.minute ?? 0))
-            if m < 12 * 60 { m += 24 * 60 }   // wrap evening onsets into one continuous scale
-            return m
-        }
-        let mins = sleeps.map(bedMinutes)
-        guard mins.count >= 3 else { return (nil, nil, nil, []) }
+        let nights = consistencyNights(sleeps: sleeps)
+        guard nights.count >= 3 else { return (nil, nil, nil, []) }
         var scores: [Double] = []
-        for i in mins.indices {
-            let lo = Swift.max(0, i - 13)
-            let window = Array(mins[lo...i])
+        for i in nights.indices {
+            let window = Array(nights[Swift.max(0, i - 13)...i])
             guard window.count >= 3 else { continue }
-            let m = window.reduce(0, +) / Double(window.count)
-            let variance = window.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(window.count)
-            let sd = variance.squareRoot()
-            scores.append(Swift.max(0, Swift.min(100, 100 * (1 - sd / 120))))
+            scores.append(consistencyScore(bed: window.map(\.bed), wake: window.map(\.wake)))
         }
         return (scores.last, nil, mean(scores), scores)
     }
@@ -470,7 +481,7 @@ extension SleepModel {
     /// APPROXIMATE personal-mean need.
     static func hoursVsNeededSeries(days: [DailyMetric], importedSleep: [String: ImportedSleepFigures]) -> Metric {
         let imported = importedSleep
-        let fallbackNeed = sleepNeedMin(days: days)
+        let fallbackNeed = debtNeedMin(days: days)   // Netto: the SAME need the debt and Rest use, not max(7.5 h, mean)
         return metric(days: days) { d in
             guard let asleep = d.totalSleepMin, asleep > 0 else { return nil }
             let need = imported[d.day]?.needMin ?? fallbackNeed

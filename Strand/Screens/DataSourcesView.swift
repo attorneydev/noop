@@ -478,6 +478,7 @@ struct DataSourcesView: View {
                 }
                 try await store.upsertWorkouts(rows, deviceId: LiftingImporter.sourceId)
                 await repo.refresh()
+                await repo.enrichLiftingRows(retry: true)   // Netto: a re-import resets Effort; re-score from the strap HR
                 let totalVolume = result.sessions.reduce(0.0) { $0 + $1.volumeLoadKg }
                 // Whole-phrase variants per count so translators never see a stitched plural.
                 var msg = result.sessionCount == 1

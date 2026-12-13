@@ -211,6 +211,8 @@ final class Repository: ObservableObject {
     @Published private(set) var hydrationSeq = 0
     /// Netto: bumps when a heat span is confirmed or dismissed, so Energy and Today re-read `energyDays`.
     @Published private(set) var nettoHeatSeq = 0
+    /// Netto: `startTs` of lifting rows `enrichLiftingRows` already tried, so a row the strap barely covered is not re-read on every load.
+    private var liftingEnrichAttempted: Set<Int> = []
     func noteHydrationChanged() { hydrationSeq += 1 }
 
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
@@ -3484,6 +3486,22 @@ final class Repository: ObservableObject {
         return new
     }
 
+    /// Netto: score imported Hevy / Liftosaur rows (Effort, avg/max HR, kcal) from the strap's own HR through
+    /// `recomputeWorkout`. Only rows with no Effort yet and HR in their window; each `startTs` is tried once per launch.
+    func enrichLiftingRows(days: Int = 14, retry: Bool = false) async {
+        if retry { liftingEnrichAttempted.removeAll() }   // a re-import just reset these rows
+        let rows = await workoutRows(days: days).filter {
+            WorkoutSource.classify($0.source) == .lifting && $0.strain == nil && !liftingEnrichAttempted.contains($0.startTs)
+        }
+        var changed = false
+        for r in rows {
+            liftingEnrichAttempted.insert(r.startTs)
+            guard await workoutMinHr(from: r.startTs, to: r.endTs, source: r.source) != nil else { continue }
+            if await recomputeWorkout(r, start: r.startTs, end: r.endTs)?.strain != nil { changed = true }
+        }
+        if changed { await refresh() }
+    }
+
     /// Save a hand-entered workout through `recomputeWorkout`, so it gets avg/min/max HR, Effort, zones and the
     /// Netto kcal from the strap's own data like a re-timed row (typed values stay where the strap has none).
     func addManualWorkout(_ row: WorkoutRow) async {
@@ -3512,13 +3530,13 @@ final class Repository: ObservableObject {
     /// it persists exactly like a hand-entered session under the strap source. After saving, the screen
     /// re-queries (the new saved span now excludes this window from re-suggestion).
     @discardableResult
-    func saveDetectedWorkout(_ w: DetectedWorkout) async -> Bool {
+    func saveDetectedWorkout(_ w: DetectedWorkout, sport: String = "Workout") async -> Bool {
         let durationMin = max(1, w.durationMin)
         let start = Date(timeIntervalSince1970: TimeInterval(w.startSec))
         // Netto: the row carries the same active kcal the day total already counts for this window (not Keytel).
         let kcal = await nettoActiveKcal(start: w.startSec, end: w.endSec)
         guard let row = WorkoutSource.buildManualRow(start: start, durationMin: durationMin,
-                                                     sport: "Workout", avgHr: w.avgBpm,
+                                                     sport: sport, avgHr: w.avgBpm,
                                                      energyKcal: kcal) else { return false }
         await saveManualWorkout(row)
         return true

@@ -109,6 +109,9 @@ public enum StrandPalette {
     public static let onDarkPrimary   = Color(hex: "#F4F6F8")
     public static let onDarkSecondary = Color(hex: "#C8CFD8")
     public static let onDarkTertiary  = Color(hex: "#8A94A4")
+    /// Text/icons drawn ON a saturated tile fill (the Today activity tiles in `restColor` / `effortColor`).
+    /// Fixed light in both themes because those fills stay mid-tone in both.
+    public static let onTint = Color(hex: "#FFFFFF")
 
     // MARK: Liquid hero card surface (#1160/#1161)
     // Was pinned near-black in BOTH themes, which read as a broken dark block in Light mode (#1160) and
