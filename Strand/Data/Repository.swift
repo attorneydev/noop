@@ -285,12 +285,22 @@ final class Repository: ObservableObject {
     /// data", and historical timelines must not orphan their retained samples. The active id remains first
     /// even for a non-WHOOP provider, preserving the pre-multi-strap cross-provider path.
     private func rawPhysiologyReadIds(store: WhoopStore) -> [String] {
+        // Memoised per (active strap, refresh epoch): the registry read is synchronous on main and 27 callers hit it.
+        let key = "\(deviceId)|\(readCacheEpoch)"
+        if let cached = rawReadIdsCache, cached.key == key { return cached.ids }
         let paired = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
         let registeredWhoops = paired.filter {
             $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame
         }.map(\.id)
-        return Self.rawWhoopSourceIds(activeDeviceId: deviceId, registeredWhoopIds: registeredWhoops)
+        let ids = Self.rawWhoopSourceIds(activeDeviceId: deviceId, registeredWhoopIds: registeredWhoops)
+        rawReadIdsCache = (key, ids)
+        return ids
     }
+
+    /// Bumped at the start of every `refresh()` (registry and sleep writers are all followed by one); drops the read memos below.
+    private var readCacheEpoch = 0
+    private var rawReadIdsCache: (key: String, ids: [String])?
+    private var sleepUnionCache: (key: String, sessions: [CachedSleepSession], habitual: Int?)?
 
     /// Every namespace the Workouts list reads a row out of, in read order, duplicates collapsed.
     ///
@@ -951,6 +961,7 @@ final class Repository: ObservableObject {
     #endif
 
     func refresh(days nDays: Int = 4000) async {
+        readCacheEpoch += 1
         guard let store = await ensureStore() else { return }
         refreshGen &+= 1
         let myGen = refreshGen
@@ -1250,6 +1261,17 @@ final class Repository: ObservableObject {
         return parts.joined(separator: "|")
     }
 
+    /// `hrFingerprintUnion` for several ranges, one store read per id (not per range); same strings, same order.
+    private func hrFingerprintsUnion(store: WhoopStore, ids: [String], ranges: [(from: Int, to: Int)]) async -> [String] {
+        var parts = Array(repeating: [String](), count: ranges.count)
+        for id in ids {
+            let fps = (try? await store.hrFingerprints(deviceId: id, ranges: ranges))
+                ?? Array(repeating: (count: 0, maxTs: 0), count: ranges.count)
+            for i in ranges.indices { parts[i].append("\(id):\(fps[i].count):\(fps[i].maxTs)") }
+        }
+        return parts.map { $0.joined(separator: "|") }
+    }
+
     /// Netto burn per day in `from...to` (inclusive "yyyy-MM-dd", local days). Reads 5-minute aggregates
     /// from SQLite per day, unioned over every raw HR namespace, and caches them per (day, HR fingerprint)
     /// so only today and days whose heart rate changed are re-read. Days with no heart rate are absent.
@@ -1269,11 +1291,22 @@ final class Repository: ObservableObject {
         var out: [String: NettoDay] = [:]
         var cursor = cal.startOfDay(for: first)
         let last = cal.startOfDay(for: lastDay)
+        // One fingerprint read per id for the whole span instead of one per day.
+        var spans: [(key: String, lo: Int, hi: Int)] = []
+        var probe = cursor
+        while probe <= last, let nextDay = cal.date(byAdding: .day, value: 1, to: probe) {
+            spans.append((Self.dayString(probe), Int(probe.timeIntervalSince1970), Int(nextDay.timeIntervalSince1970)))
+            probe = nextDay
+        }
+        let fingerprints = await hrFingerprintsUnion(store: store, ids: ids, ranges: spans.map { ($0.lo, $0.hi - 1) })
+        var spanIndex = 0
         while cursor <= last {
             let key = Self.dayString(cursor)
             guard let next = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
             let lo = Int(cursor.timeIntervalSince1970), hi = Int(next.timeIntervalSince1970)
-            let windows = await nettoWindows(store: store, ids: ids, families: families, key: key, lo: lo, hi: hi)
+            let windows = await nettoWindows(store: store, ids: ids, families: families, key: key, lo: lo, hi: hi,
+                                             fingerprint: fingerprints[spanIndex])
+            spanIndex += 1
             // Today spans only the hours elapsed (floored at 1 h so a readout never rests on ~0 at midnight).
             let span = key == today ? max(3600, min(hi - lo, Int(now.timeIntervalSince1970) - lo)) : hi - lo
             if let d = NettoBurn.day(dayStart: lo, spanSeconds: span, windows: windows, bmrPerDay: bmr,
@@ -1287,8 +1320,9 @@ final class Repository: ObservableObject {
 
     /// One local day's 5-minute windows, unioned over every raw HR namespace and cached per (day, HR fingerprint).
     private func nettoWindows(store: WhoopStore, ids: [String], families: [String: DeviceFamily],
-                              key: String, lo: Int, hi: Int) async -> [NettoWindow] {
-        let fingerprint = await hrFingerprintUnion(from: lo, to: hi - 1)
+                              key: String, lo: Int, hi: Int, fingerprint knownFingerprint: String? = nil) async -> [NettoWindow] {
+        let fingerprint: String
+        if let knownFingerprint { fingerprint = knownFingerprint } else { fingerprint = await hrFingerprintUnion(from: lo, to: hi - 1) }
         if let cached = await NettoWindowCache.shared.windows(day: key, fingerprint: fingerprint) { return cached }
         var merged: [Int: NettoWindow] = [:]
         for id in ids {   // active strap first: it wins a shared slot
@@ -1507,15 +1541,32 @@ final class Repository: ObservableObject {
     /// Oldest→newest by onset.
     func allSleepSessions(days: Int = 4000) async -> [CachedSleepSession] {
         guard let store = await ensureStore() else { return [] }
+        if days == 4000, let c = sleepUnionCache, c.key == "\(deviceId)|\(readCacheEpoch)" { return c.sessions }
+        let epoch = readCacheEpoch, idKey = deviceId
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
         let rawIds = rawPhysiologyReadIds(store: store)
         let rawComputedIds = rawComputedReadIds(store: store)
+        let importedRaw = await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi)
+        let computedRaw = await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi)
+        // Dedup/sort are O(n^2)/O(n log n) over thousands of blocks: keep them off the main actor.
+        let (sessions, habitual) = await Task.detached(priority: .userInitiated) {
+            Self.sleepUnionDerived(importedRaw: importedRaw, computedRaw: computedRaw)
+        }.value
+        if days == 4000, epoch == readCacheEpoch, idKey == deviceId {
+            sleepUnionCache = ("\(idKey)|\(epoch)", sessions, habitual)
+        }
+        return sessions
+    }
+
+    /// Pure: the deduped imported-wins session union (oldest to newest) and the habitual midsleep over the same blocks.
+    nonisolated private static func sleepUnionDerived(importedRaw: [CachedSleepSession],
+                                                      computedRaw: [CachedSleepSession]) -> ([CachedSleepSession], Int?) {
         // UNION the active strap + canonical (imported) and their computed siblings, keeping ALL blocks (not
         // one per day, this view expands split sleeps), but collapsing a night recorded under BOTH union
         // ids even when the recorded bounds differ slightly.
-        let imported = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi))
-        let computed = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi))
+        let imported = dedupBlocks(importedRaw)
+        let computed = dedupBlocks(computedRaw)
         let cal = Calendar.current
         func endDay(_ s: CachedSleepSession) -> Date {
             cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(s.endTs)))
@@ -1523,7 +1574,16 @@ final class Repository: ObservableObject {
         var importedDays = Set<Date>()
         for s in imported { importedDays.insert(endDay(s)) }
         let computedKept = computed.filter { !importedDays.contains(endDay($0)) }
-        return (imported + computedKept).sorted { $0.effectiveStartTs < $1.effectiveStartTs }
+        let sessions = (imported + computedKept).sorted { $0.effectiveStartTs < $1.effectiveStartTs }
+        let offsetSec = TimeZone.current.secondsFromGMT()
+        let blocks = (imported + computed).compactMap { s -> SleepStageTotals.HistoryBlock? in
+            let start = s.effectiveStartTs, end = s.endTs
+            guard end > start else { return nil }
+            let mid = start + (end - start) / 2
+            let dayKey = AnalyticsEngine.dayString(mid, offsetSec: offsetSec)
+            return SleepStageTotals.HistoryBlock(start: start, end: end, dayKey: dayKey)
+        }
+        return (sessions, SleepStageTotals.habitualMidsleepSec(blocks, offsetSec: offsetSec))
     }
 
     /// The persisted per-epoch MOTION series for each of `starts` (detected session start keys), keyed by
@@ -1626,23 +1686,23 @@ final class Repository: ObservableObject {
     /// merge differences wash out. (#547)
     func habitualMidsleepSec(days: Int = 4000) async -> Int? {
         guard let store = await ensureStore() else { return nil }
+        if days == 4000, let c = sleepUnionCache, c.key == "\(deviceId)|\(readCacheEpoch)" { return c.habitual }
+        let epoch = readCacheEpoch, idKey = deviceId
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
         // Use the SAME all-registered-WHOOP source set as allSleepSessions. Otherwise a removed/replaced
         // strap's visible retained nights would not teach the selector that chooses their main block.
         let rawIds = rawPhysiologyReadIds(store: store)
         let rawComputedIds = rawComputedReadIds(store: store)
-        let imported = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi))
-        let computed = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi))
-        let offsetSec = TimeZone.current.secondsFromGMT()
-        let blocks = (imported + computed).compactMap { s -> SleepStageTotals.HistoryBlock? in
-            let start = s.effectiveStartTs, end = s.endTs
-            guard end > start else { return nil }
-            let mid = start + (end - start) / 2
-            let dayKey = AnalyticsEngine.dayString(mid, offsetSec: offsetSec)
-            return SleepStageTotals.HistoryBlock(start: start, end: end, dayKey: dayKey)
+        let importedRaw = await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi)
+        let computedRaw = await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi)
+        let (_, habitual) = await Task.detached(priority: .userInitiated) {
+            Self.sleepUnionDerived(importedRaw: importedRaw, computedRaw: computedRaw)
+        }.value
+        if days == 4000, epoch == readCacheEpoch, idKey == deviceId {
+            sleepUnionCache = ("\(idKey)|\(epoch)", sessions, habitual)
         }
-        return SleepStageTotals.habitualMidsleepSec(blocks, offsetSec: offsetSec)
+        return habitual
     }
 
     /// Hand-correct a night's bed (onset) and/or wake (end) time. `detectedStartTs` is the immutable

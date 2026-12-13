@@ -134,6 +134,21 @@ extension WhoopStore {
         }
     }
 
+    /// `hrFingerprint(deviceId:from:to:)` for many `[from, to]` ranges in ONE read transaction (same SQL per range).
+    public func hrFingerprints(deviceId: String, ranges: [(from: Int, to: Int)]) async throws -> [(count: Int, maxTs: Int)] {
+        try syncRead { db in
+            try ranges.map { r in
+                guard let row = try Row.fetchOne(db, sql: """
+                    SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM hrSample
+                    WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                    """, arguments: [deviceId, r.from, r.to]) else { return (count: 0, maxTs: 0) }
+                let c: Int = row["c"]
+                let m: Int = row["m"]
+                return (count: c, maxTs: m)
+            }
+        }
+    }
+
     /// Netto: per-5-minute aggregates of one device over `[from, to)`, computed in SQLite so the Energy
     /// screen never materialises per-second rows. `slot` is `ts / 300`. HR, gravity stillness and skin
     /// temperature come from three grouped scans merged here; a slot missing a stream has nil for it.
