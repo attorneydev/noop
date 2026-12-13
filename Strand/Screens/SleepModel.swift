@@ -319,6 +319,8 @@ extension SleepModel {
         for (prev, next) in zip(orderedFrags, orderedFrags.dropFirst()) {
             let gapStart = prev.endTs, gapEnd = next.effectiveStartTs
             guard gapEnd > gapStart else { continue }
+            // Counted as awake so total == wake - onset, matching AnalyticsEngine's efficiency denominator.
+            stages.awake += Double(gapEnd - gapStart) / 60
             segs.append(SleepInterval(stage: .awake,
                                       start: TimeInterval(gapStart - onset),
                                       end: TimeInterval(gapEnd - onset)))

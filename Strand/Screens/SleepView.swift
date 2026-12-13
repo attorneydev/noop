@@ -1531,15 +1531,19 @@ struct SleepView: View {
     @ViewBuilder
     private func nettoNeedLines(asleep: Double, night: Night) -> some View {
         let wakeDay = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(night.session.endTs)))
-        let need = repo.importedSleep[wakeDay]?.needMin ?? model?.sleepDebtLedger.needMin ?? 480
+        let ledgerNeed = model?.sleepDebtLedger.needMin ?? 480
+        let need = repo.importedSleep[wakeDay]?.needMin ?? ledgerNeed
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(Self.hm(asleep)) of \(Self.hm(need)) needed")
+            Text("\(Self.hm(asleep)) of \(Self.hm(need)) base need")
                 .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
-            if nightOffset == 0 {
+            Text("Efficiency is an estimate and excludes time to fall asleep.")
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+            // Only once the latest night ended today: after that, "tonight" is a different night.
+            if nightOffset == 0 && wakeDay == Repository.localDayKey(Date()) {
                 let debt = Swift.max(0, -(model?.sleepDebtLedger.balanceMin ?? 0))
                 let nap = SleepView.napSleepMinutes(night.sourceBlocks, habitualMidsleepSec: night.habitualMidsleepSec)
                 let strain21 = (repo.today?.strain ?? 0) / 100 * 21
-                let b = NettoSleepNeedEstimate.tonight(baselineMin: need, strain21: strain21, debtMin: debt, napMin: nap)
+                let b = NettoSleepNeedEstimate.tonight(baselineMin: ledgerNeed, strain21: strain21, debtMin: debt, napMin: nap)
                 Text("Tonight's need (estimate) \(Self.hm(b.totalMin))")
                     .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
                 Text("baseline \(Self.hm(b.baselineMin)) + effort \(Self.hm(b.strainAddMin)) + debt \(Self.hm(b.debtAddMin)) - naps \(Self.hm(b.napMin))")

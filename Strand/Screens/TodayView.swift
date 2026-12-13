@@ -2556,7 +2556,7 @@ struct TodayView: View {
                 SleepDebtLedgerCard(model: m)
             } else {
                 VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                    SectionHeader("Sleep-debt ledger", overline: "Last 14 nights")
+                    SectionHeader("Sleep-debt ledger", overline: "Recent nights")
                     Text("Not enough nights yet.")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textTertiary)
