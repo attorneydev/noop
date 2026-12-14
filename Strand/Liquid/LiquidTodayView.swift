@@ -3415,15 +3415,10 @@ private struct LiquidStrapBatteryRow: View {
 // don't exist on macOS, and `presentationCompactAdaptation` is an iOS phone-width concern. These keep the
 // exact iOS behaviour while giving macOS the platform-correct equivalent.
 private extension View {
-    /// A sheet's trailing "Done" button (inline title on iOS; the confirmation-action toolbar slot on macOS).
+    /// A sheet's dismiss control: the shared top-right X on iOS (`done` unused there, the X dismisses via the environment); the confirmation-action "Done" on macOS.
     @ViewBuilder func liquidSheetDoneChrome(done: @escaping () -> Void) -> some View {
         #if os(iOS)
-        self.navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done", action: done).foregroundStyle(StrandPalette.accent)
-                }
-            }
+        self.noopSheetClose()
         #else
         self.toolbar {
             ToolbarItem(placement: .confirmationAction) {

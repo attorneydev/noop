@@ -125,9 +125,13 @@ struct WorkoutDetailView: View {
             routeCard
         }
         .toolbar {
-            // A Done affordance for the sheet on both platforms (iOS gets the grabber too).
+            // Dismiss: the shared small X on iOS (the bar stays for the Edit menu), Done on macOS.
             ToolbarItem(placement: .cancellationAction) {
+                #if os(iOS)
+                NoopSheetCloseButton { dismiss() }
+                #else
                 Button("Done") { dismiss() }
+                #endif
             }
             if canEditTime {
                 ToolbarItem(placement: .primaryAction) {

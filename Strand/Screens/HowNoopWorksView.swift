@@ -108,8 +108,11 @@ struct HowNoopWorksView: View {
             // #697/#horizontal-swipe parity, see ScreenScaffold.
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #endif
+            // The header X dismisses on iOS; the "Got it" footer is macOS-only.
+            #if os(macOS)
             Divider().overlay(StrandPalette.hairline)
             footerBar
+            #endif
         }
         // Same sizing split as ScoringGuideView / WhatsNewView: a fixed window on macOS,
         // fill the presented sheet on iOS so nothing runs off a narrow phone screen (#185).

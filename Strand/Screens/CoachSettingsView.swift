@@ -41,11 +41,15 @@ struct CoachSettingsView: View {
                        subtitle: "What the coach may read, how it is told to answer, and when it writes to you.",
                        topBackground: liquidScaffoldSky(),
                        trailing: {
+                           #if os(iOS)
+                           EmptyView() // the shared top-right X (below) dismisses on iOS
+                           #else
                            Button("Done") { dismiss() }
                                .buttonStyle(.plain)
                                .font(StrandFont.subhead)
                                .foregroundStyle(StrandPalette.accent)
                                .accessibilityLabel("Close coach settings")
+                           #endif
                        }) {
             modelBar
             consentBar
@@ -59,6 +63,9 @@ struct CoachSettingsView: View {
         // Opening this screen is the moment a stale catalogue is worth refreshing: a key exists here by
         // definition, and the picker above is about to be read. Rate-limited and silent on failure.
         .task { await coach.refreshModelsIfStale() }
+        #if os(iOS)
+        .noopSheetClose()
+        #endif
     }
 
     /// Which model answers, and the control that refreshes the list of them.
