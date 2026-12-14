@@ -152,6 +152,7 @@ struct SleepHRChart: View {
     /// Stage-change haptic and engaged flag for the touch scrub (`chartTouchScrub` supplies hold + drag).
     private func scrubMoved(_ point: CGPoint?, width: CGFloat) {
         hoverX = point?.x
+        #if os(iOS)
         scrubEngaged = point != nil
         let stage = point.flatMap { p in
             width > 0 ? stageInterval(atRel: origin + Double(p.x / width) * span)?.stage : nil
@@ -160,6 +161,7 @@ struct SleepHRChart: View {
             scrubStage = stage
             if point != nil { StrandHaptic.selection.play() }
         }
+        #endif
     }
 
     /// Crosshair, dot and time + bpm bubble on the bucket nearest the pointer. Uses the Canvas's own
