@@ -334,7 +334,46 @@ public enum RecoveryScorer {
         // Charge score carrying no HRV term at all.
         guard let hrvB = hrvBaseline else { return nil }
 
-        var terms: [(z: Double, w: Double)] = []
+        let terms = chargeTerms(hrv: hrv, rhr: rhr, resp: resp, hrvBaseline: hrvB,
+                                      rhrBaseline: rhrBaseline, respBaseline: respBaseline,
+                                      sleepPerf: sleepPerf, skinTempDev: skinTempDev,
+                                      recoveryIndexSlope: recoveryIndexSlope,
+                                      effortBaseline: effortBaseline,
+                                      priorDayEffort: priorDayEffort)
+
+        guard !terms.isEmpty else { return nil }
+        let totalWeight = terms.reduce(0) { $0 + $1.w }
+        guard totalWeight > 0 else { return nil }
+
+        let z = terms.reduce(0) { $0 + $1.z * $1.w } / totalWeight
+        return logisticScore(compositeZ: z)
+    }
+
+    /// One weighted term of the Charge composite. `kind` is nil for the two terms production never
+    /// feeds (recovery-index slope, activity balance), which `explain` therefore never shows.
+    struct ChargeTerm {
+        let kind: ChargeFactorKind?
+        let z: Double
+        let w: Double
+        init(_ kind: ChargeFactorKind?, _ z: Double, _ w: Double) {
+            self.kind = kind; self.z = z; self.w = w
+        }
+    }
+
+    /// The term-building block of `recovery(...)`, lifted out so `recovery` and `explain` read the
+    /// SAME terms in the SAME order and cannot drift. The usable-HRV gate stays with the caller.
+    static func chargeTerms(hrv: Double,
+                            rhr: Double,
+                            resp: Double?,
+                            hrvBaseline hrvB: DriverBaseline,
+                            rhrBaseline: DriverBaseline?,
+                            respBaseline: DriverBaseline?,
+                            sleepPerf: Double?,
+                            skinTempDev: Double?,
+                            recoveryIndexSlope: Double?,
+                            effortBaseline: DriverBaseline?,
+                            priorDayEffort: Double?) -> [ChargeTerm] {
+        var terms: [ChargeTerm] = []
 
         // HRV term: higher is better.
         //
@@ -343,43 +382,37 @@ public enum RecoveryScorer {
         // signature is still detected and reported out-of-band (Charge trace + ChargeDrivers verdict)
         // so real firings can be counted first. See the MARK header for why, and swap in
         // `parasympatheticSaturation(hrvZ:rhrZ:).easedHrvZ` here to enable it.
-        terms.append((zScore(hrv, mean: hrvB.mean, spread: hrvB.spread), wHRV))
+        terms.append(ChargeTerm(.hrv, zScore(hrv, mean: hrvB.mean, spread: hrvB.spread), wHRV))
         // RHR term: lower is better → (μ − x) / σ.
         if let b = rhrBaseline {
-            terms.append((zScore(b.mean, mean: rhr, spread: b.spread), wRHR))
+            terms.append(ChargeTerm(.restingHR, zScore(b.mean, mean: rhr, spread: b.spread), wRHR))
         }
         // Resp term: lower is better, optional.
         if let r = resp, let b = respBaseline {
-            terms.append((zScore(b.mean, mean: r, spread: b.spread), wResp))
+            terms.append(ChargeTerm(.respiration, zScore(b.mean, mean: r, spread: b.spread), wResp))
         }
         // Sleep-performance / Rest-quality term: no baseline needed; centered at SLEEP_PERF_CENTER.
         if let sp = sleepPerf {
-            terms.append(((sp - sleepPerfCenter) / sleepPerfScale, wSleep))
+            terms.append(ChargeTerm(.sleepQuality, (sp - sleepPerfCenter) / sleepPerfScale, wSleep))
         }
         // Skin-temp term: SYMMETRIC penalty on |deviation| (illness/overreach). Any
         // drift from the personal baseline lowers Charge; added only when supplied.
         if let dev = skinTempDev {
-            terms.append((-abs(dev) / skinTempScaleC, wSkinTemp))
+            terms.append(ChargeTerm(.skinTemp, -abs(dev) / skinTempScaleC, wSkinTemp))
         }
         // Recovery-Index term: overnight HR-DECLINE slope (bpm/hour). No baseline needed (a
         // fixed, documented scale, same style as sleepPerf/skin-temp). Negative (declining)
         // supports recovery; positive (rising) limits it. Added only when supplied.
         if let slope = recoveryIndexSlope {
-            terms.append((-slope / recoveryIndexScaleBpmPerHr, wRecoveryIndex))
+            terms.append(ChargeTerm(nil, -slope / recoveryIndexScaleBpmPerHr, wRecoveryIndex))
         }
         // Activity-Balance / previous-day-Effort term: lower vs personal baseline is better,
         // same "lower is better" direction as RHR/resp → (μ − x) / σ. Needs BOTH the value
         // and a baseline, matching resp's pattern; added only when both are supplied.
         if let e = priorDayEffort, let b = effortBaseline {
-            terms.append((zScore(b.mean, mean: e, spread: b.spread), wActivityBalance))
+            terms.append(ChargeTerm(nil, zScore(b.mean, mean: e, spread: b.spread), wActivityBalance))
         }
-
-        guard !terms.isEmpty else { return nil }
-        let totalWeight = terms.reduce(0) { $0 + $1.w }
-        guard totalWeight > 0 else { return nil }
-
-        let z = terms.reduce(0) { $0 + $1.z * $1.w } / totalWeight
-        return logisticScore(compositeZ: z)
+        return terms
     }
 
     /// The Charge logistic: weighted-composite z -> 0-100, clamped. Factored out of `recovery(...)` so

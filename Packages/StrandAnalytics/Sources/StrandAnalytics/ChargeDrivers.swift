@@ -108,10 +108,9 @@ extension RecoveryScorer {
     /// One row per term that actually fed the score (HRV, resting HR, rest quality,
     /// respiration, skin-temp deviation). A term whose input is missing / uncalibrated is
     /// OMITTED (no row), exactly as `recovery(...)` drops it. Each row's `deltaPoints` is the
-    /// term's marginal contribution to the 0-100 score: `recovery(all terms)` minus
-    /// `recovery(this term omitted)`, rounded - real points from the real weighting, never
-    /// invented. Rows are ordered by |deltaPoints| descending (biggest mover first); ties keep
-    /// a stable term order (hrv, rhr, sleepPerf, resp, skinTempDev).
+    /// term's share of (score - score-at-baseline) from `explain` (secant split, largest-remainder
+    /// rounded), so the rows sum to round(score) - round(neutral). Rows are ordered by |deltaPoints|
+    /// descending; ties keep a stable term order (hrv, rhr, sleepPerf, resp, skinTempDev).
     ///
     /// Returns an EMPTY list when there is no score at all (cold-start: HRV baseline not
     /// usable), since there are no real contributions to attribute. Parameters mirror
@@ -137,27 +136,17 @@ extension RecoveryScorer {
         let rhrB = rhrBaseline.flatMap { $0.usable ? $0 : nil }
         // Only eligible personal baselines may appear in respiration rows or diagnostic terms.
         let respB = respBaseline.flatMap { $0.usable ? $0 : nil }
-        guard let full = recovery(hrv: hrv, rhr: rhr, resp: resp,
-                                  hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                  respBaseline: respB, sleepPerf: sleepPerf,
-                                  skinTempDev: skinTempDev) else {
+        // One points definition for every screen: `explain` (secant split, largest-remainder rounded so
+        // the integers sum to round(score) - round(neutral)). No explanation => no score => no rows.
+        guard let ex = explain(hrv: hrv, rhr: rhr, resp: resp,
+                               hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
+                               respBaseline: respB, sleepPerf: sleepPerf,
+                               skinTempDev: skinTempDev) else {
             return []
         }
-
-        // Marginal-vs-neutral attribution: a term's deltaPoints is the full score minus the score
-        // recomputed with THAT term held at its personal baseline (its z forced to 0) while every
-        // term, including this one, keeps its weight. So a term sitting exactly at baseline is
-        // worth 0 points; a term above/below baseline is worth the points it added/subtracted vs
-        // being neutral. This routes through recovery(...) itself (same terms, same weighting, same
-        // logistic), so the points can never drift from the headline. A term reaches z = 0 at:
-        // HRV / resting HR / respiration = the baseline mean (recovery uses BaselineState.baseline
-        // as the mean), Rest quality = sleepPerfCenter, skin-temp deviation = 0. Renormalised
-        // leave-one-out would be WRONG here: when the surviving terms average to the same z as the
-        // full set, dropping one and renormalising returns the same score, collapsing the delta to
-        // 0 even for a clearly good or bad term.
-        func points(_ neutralised: Double?) -> Int {
-            // Shared Swift/Kotlin rule: nearest integer, with exact half-ties away from zero.
-            Int((full - (neutralised ?? full)).rounded(.toNearestOrAwayFromZero))
+        let shown = ex.displayPoints
+        func points(_ kind: ChargeFactorKind) -> Int {
+            ex.factors.firstIndex { $0.kind == kind }.map { shown[$0] } ?? 0
         }
 
         var drivers: [ChargeDriver] = []
@@ -172,10 +161,7 @@ extension RecoveryScorer {
 
         // ── HRV (dominant driver; always present once the score exists) ──────────
         // Higher HRV vs baseline supports recovery. Neutral = HRV at the baseline mean.
-        let hrvPoints = points(recovery(hrv: hrvBaseline.baseline, rhr: rhr, resp: resp,
-                                        hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                        respBaseline: respB, sleepPerf: sleepPerf,
-                                        skinTempDev: skinTempDev))
+        let hrvPoints = points(.hrv)
         drivers.append(ChargeDriver(
             label: "Heart rate variability",
             deltaPoints: hrvPoints,
@@ -188,10 +174,7 @@ extension RecoveryScorer {
         // ── Resting HR (lower vs baseline supports recovery) ─────────────────────
         // Neutral = resting HR at the baseline mean.
         if let b = rhrB {
-            let rhrPoints = points(recovery(hrv: hrv, rhr: b.baseline, resp: resp,
-                                            hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                            respBaseline: respB, sleepPerf: sleepPerf,
-                                            skinTempDev: skinTempDev))
+            let rhrPoints = points(.restingHR)
             drivers.append(ChargeDriver(
                 label: "Resting heart rate",
                 deltaPoints: rhrPoints,
@@ -204,11 +187,8 @@ extension RecoveryScorer {
         if let sp = sleepPerf {
             drivers.append(ChargeDriver(
                 label: "Sleep quality",
-                deltaPoints: points(recovery(hrv: hrv, rhr: rhr, resp: resp,
-                                             hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                             respBaseline: respB, sleepPerf: sleepPerfCenter,
-                                             skinTempDev: skinTempDev)),
-                valueText: "\(Int((sp * 100).rounded()))%",
+                deltaPoints: points(.sleepQuality),
+                valueText: "\(Int((sp * 100).rounded()))",
                 baselineText: "",   // centred on a fixed "good night", not a learned baseline
                 verdict: sleepVerdict(sleepPerf: sp)))
         }
@@ -216,10 +196,7 @@ extension RecoveryScorer {
         // ── Respiration (lower vs baseline supports recovery) ────────────────────
         // Neutral = respiration at the baseline mean.
         if let r = resp, let b = respB {
-            let respPoints = points(recovery(hrv: hrv, rhr: rhr, resp: b.baseline,
-                                             hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                             respBaseline: respB, sleepPerf: sleepPerf,
-                                             skinTempDev: skinTempDev))
+            let respPoints = points(.respiration)
             drivers.append(ChargeDriver(
                 label: "Respiratory rate",
                 deltaPoints: respPoints,
@@ -233,10 +210,7 @@ extension RecoveryScorer {
         // ── Skin-temp deviation (symmetric penalty: any drift lowers Charge) ─────
         // Neutral = zero drift, so the delta is always <= 0 (a penalty removed).
         if let dev = skinTempDev {
-            let skinTempPoints = points(recovery(hrv: hrv, rhr: rhr, resp: resp,
-                                                 hrvBaseline: hrvBaseline, rhrBaseline: rhrB,
-                                                 respBaseline: respB, sleepPerf: sleepPerf,
-                                                 skinTempDev: 0))
+            let skinTempPoints = points(.skinTemp)
             drivers.append(ChargeDriver(
                 label: "Skin temperature",
                 deltaPoints: skinTempPoints,

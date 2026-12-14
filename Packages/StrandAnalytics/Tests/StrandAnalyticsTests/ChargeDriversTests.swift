@@ -13,65 +13,7 @@ final class ChargeDriversTests: XCTestCase {
                       nightsSinceUpdate: 0, status: nValid >= 14 ? .trusted : .provisional)
     }
 
-    // MARK: - Integer marginal rounding parity (#51)
-
-    func testDriverPointRoundingUsesNearestWithHalfTiesAwayFromZero() {
-        func hrvMarginal(hrv: Double, rhr: Double, hrvBaseline: BaselineState,
-                         rhrBaseline: BaselineState? = nil) -> (raw: Double, points: Int) {
-            let full = RecoveryScorer.recovery(
-                hrv: hrv, rhr: rhr, resp: nil,
-                hrvBaseline: hrvBaseline, rhrBaseline: rhrBaseline,
-                respBaseline: nil, sleepPerf: nil)!
-            let neutral = RecoveryScorer.recovery(
-                hrv: hrvBaseline.baseline, rhr: rhr, resp: nil,
-                hrvBaseline: hrvBaseline, rhrBaseline: rhrBaseline,
-                respBaseline: nil, sleepPerf: nil)!
-            let row = RecoveryScorer.chargeDrivers(
-                hrv: hrv, rhr: rhr, resp: nil,
-                hrvBaseline: hrvBaseline, rhrBaseline: rhrBaseline,
-                respBaseline: nil, sleepPerf: nil)
-                .first { $0.label == "Heart rate variability" }!
-            return (full - neutral, row.deltaPoints)
-        }
-
-        let negativeBaseline = BaselineState(
-            baseline: 30.0, spread: 0.55, nValid: 14,
-            nightsSinceUpdate: 0, status: .trusted)
-        let negativeBelowTie = hrvMarginal(
-            hrv: 29.991177275907276, rhr: 60.0, hrvBaseline: negativeBaseline)
-        let negativeTie = hrvMarginal(
-            hrv: 29.99117725828923, rhr: 60.0, hrvBaseline: negativeBaseline)
-        let negativeBeyondTie = hrvMarginal(
-            hrv: 29.991177240671185, rhr: 60.0, hrvBaseline: negativeBaseline)
-        XCTAssertGreaterThan(negativeBelowTie.raw, -0.5)
-        XCTAssertEqual(negativeBelowTie.points, 0)
-        XCTAssertEqual(negativeTie.raw, -0.5)
-        XCTAssertEqual(negativeTie.points, -1)
-        XCTAssertLessThan(negativeBeyondTie.raw, -0.5)
-        XCTAssertEqual(negativeBeyondTie.points, -1)
-
-        let positiveHRVBaseline = BaselineState(
-            baseline: 30.0, spread: 0.55, nValid: 14,
-            nightsSinceUpdate: 0, status: .trusted)
-        let positiveRHRBaseline = BaselineState(
-            baseline: 60.0, spread: 0.1, nValid: 14,
-            nightsSinceUpdate: 0, status: .trusted)
-        let positiveBelowTie = hrvMarginal(
-            hrv: 33.09890762408082, rhr: 58.541,
-            hrvBaseline: positiveHRVBaseline, rhrBaseline: positiveRHRBaseline)
-        let positiveTie = hrvMarginal(
-            hrv: 33.099135135290354, rhr: 58.541,
-            hrvBaseline: positiveHRVBaseline, rhrBaseline: positiveRHRBaseline)
-        let positiveBeyondTie = hrvMarginal(
-            hrv: 33.09936273466694, rhr: 58.541,
-            hrvBaseline: positiveHRVBaseline, rhrBaseline: positiveRHRBaseline)
-        XCTAssertLessThan(positiveBelowTie.raw, 0.5)
-        XCTAssertEqual(positiveBelowTie.points, 0)
-        XCTAssertEqual(positiveTie.raw, 0.5)
-        XCTAssertEqual(positiveTie.points, 1)
-        XCTAssertGreaterThan(positiveBeyondTie.raw, 0.5)
-        XCTAssertEqual(positiveBeyondTie.points, 1)
-    }
+    // MARK: - Integer points (display rounding of the explain split)
 
     func testIssue51NegativeHalfTieUsesDefaultArg8WithoutChangingScoreOrDriverFields() {
         let hrvBaseline = BaselineState(
