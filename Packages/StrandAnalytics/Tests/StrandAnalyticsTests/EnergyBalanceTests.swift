@@ -127,4 +127,17 @@ final class EnergyBalanceTests: XCTestCase {
         XCTAssertEqual(s.countedDays, 2)
         XCTAssertEqual(s.netKcal, -3000)
     }
+
+    /// A week that starts the day before the first logged intake still shows the logged days; only the
+    /// unlogged leading day is left out.
+    func testWeekStartingBeforeLoggingKeepsLoggedDays() {
+        let days = [
+            EnergyDay(day: "2026-11-09", burned: 2500, intake: nil, coverageHours: 24),
+            EnergyDay(day: "2026-11-10", burned: 2500, intake: 2000, coverageHours: 24),
+            EnergyDay(day: "2026-11-11", burned: 2500, intake: 2100, coverageHours: 24),
+        ]
+        let s = EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-14")
+        XCTAssertEqual(s.countedDays, 2)
+        XCTAssertEqual(s.eatenKcal, 4100)
+    }
 }
