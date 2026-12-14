@@ -364,12 +364,13 @@ struct NOOPWidgetView: View {
 /// A static, widget-safe score ring: full-circle track + solid arc + centre number + caption.
 /// Deliberately avoids `GlowRing`'s draw-in `@State` animation — WidgetKit timelines don't reliably
 /// fire `onAppear`, so an animated ring can freeze empty (0 fill) until the next timeline rebuild.
-private struct WidgetScoreRing: View {
+struct WidgetScoreRing: View {
     /// Centre read-out already formatted (whole number, or one-decimal WHOOP Effort).
     let text: String?
     /// Arc fill 0…1; nil draws the empty track only (unscored).
     let fraction: Double?
-    let label: String
+    /// Caption under the ring; nil draws the ring alone (the Live HR banner, which carries no labels).
+    let label: String?
     let color: Color
     let diameter: CGFloat
     let lineWidth: CGFloat
@@ -403,15 +404,17 @@ private struct WidgetScoreRing: View {
                     .padding(.horizontal, lineWidth + 2)
             }
             .frame(width: diameter, height: diameter)
-            Text(label)
-                .font(labelFont)
-                .foregroundStyle(StrandPalette.textTertiary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            if let label {
+                Text(label)
+                    .font(labelFont)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(label))
+        .accessibilityLabel(Text(label ?? ""))
         .accessibilityValue(Text(text.map { "\($0) out of \(accessibilityOutOf)" } ?? "unavailable"))
     }
 }

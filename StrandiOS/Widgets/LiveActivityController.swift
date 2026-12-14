@@ -3,13 +3,14 @@ import Foundation
 import ActivityKit
 import Combine
 import UIKit
+import StrandAnalytics
 
 /// Starts, updates, and ends the live-HR Live Activity on the Lock Screen and in the Dynamic Island: the heart rate
 /// while the strap measures it, the dash while it does not. It follows the strap from process start (`follow`).
 @MainActor
 final class LiveActivityController {
     private var activity: Activity<NOOPActivityAttributes>?
-    /// What the banner reads — the live heart rate, the link, the day's recovery and effort — set once by `follow`.
+    /// What the banner reads — the live heart rate, the link, the day's values — set once by `follow`.
     private weak var model: AppModel?
     /// Whether the Lift Log banner is on screen, which the heart rate banner makes room for.
     private var standsAside: () -> Bool = { false }
@@ -38,17 +39,26 @@ final class LiveActivityController {
     /// Banners NOOP has asked iOS to remove (`removeLeftovers`), so a tick that arrives before iOS has dropped one from
     /// its list neither asks again nor logs it twice.
     private var removing: Set<String> = []
-    /// Today's net energy (eaten − burned so far) as the Today tile reads it, from the same `repo.energyDays` row.
-    /// Loaded off the heart-rate path at most every `netEnergyEvery`, and dropped once its day is not today.
-    private var netEnergy: (day: String, kcal: Int)?
-    private var netEnergyLoadedAt: Date = .distantPast
-    private static let netEnergyEvery: TimeInterval = 300
-    /// How long after the last push iOS treats the banner as fresh; after that the banner draws the dash
-    /// (`NOOPLiveActivity.shownBpm`). A WHOOP 5.0 taken off the wrist goes quiet, and with nothing arriving iOS
-    /// suspends NOOP, so no timer of NOOP's can clear the number: iOS's own stale date is what does it, in at most
-    /// this long (a tester's log, 23 Sep 2026). A steady number is re-pushed once half of this has passed
-    /// (`LiveHRBannerPushPolicy`), so a banner fed by a worn strap never goes stale.
-    static let staleAfter: TimeInterval = 30
+    /// The slow values the slots read (steps, calories, net energy, vitals, the three gauges), resolved by the SAME
+    /// `TodayValues` Today uses so the banner cannot disagree with it. Loaded off the heart-rate path (`loadSlowIfDue`)
+    /// and dropped once their day is not today's.
+    private var slow: (day: String, values: TodayValues.Snapshot)?
+    private var slowLoadedAt: Date = .distantPast
+    private var slowLoadedSeq = -1
+    private var dayCheckedAt: Date = .distantPast
+    private static let slowEvery: TimeInterval = 300
+    /// A rescore (a sync landing) reloads sooner than `slowEvery`, but never more often than this.
+    private static let slowFloor: TimeInterval = 30
+    /// The 7 / 30-day nets, read hourly and only while a slot shows one: each is a month of energy rows.
+    private var periods: (week: EnergySummary, month: EnergySummary)?
+    private var periodsLoadedAt: Date = .distantPast
+    private static let periodsEvery: TimeInterval = 3600
+    /// A push is owed that no tick would otherwise make: NOOP just left the screen (its banner is now visible, and
+    /// was not pushed to while on screen), or the layout was edited. Cleared by the push.
+    private var needsPush = false
+    /// Pushes since `pushWindowStart`, logged once an hour so the real rate can be read off the strap log.
+    private var pushCount = 0
+    private var pushWindowStart = Date()
 
     /// Follow the strap from process start, not from a screen. iOS starts NOOP in the background — the strap
     /// reconnecting, a sync, the Sync Strap shortcut — and a process started that way need not build any screen (the
@@ -73,13 +83,29 @@ final class LiveActivityController {
             .prepend(Self.prefsKey())
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] _ in self?.refreshBanner() }
+            .sink { [weak self] _ in
+                // A new layout or unit pushes at once (the next time NOOP is off screen), and reloads what it needs.
+                self?.needsPush = true
+                self?.slowLoadedAt = .distantPast
+                self?.refreshBanner()
+            }
+            .store(in: &cancellables)
+        // The banner is not pushed to while NOOP is on screen, so it is stale on the Lock Screen at the moment it
+        // can be seen again: one push as NOOP leaves. `applicationState` still reads active inside this
+        // notification, hence the explicit flag.
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in
+                self?.needsPush = true
+                self?.refreshBanner(appActive: false)
+            }
             .store(in: &cancellables)
     }
 
-    /// The switch and the Effort scale, which both change what the banner shows (a string, so `removeDuplicates` works).
+    /// What changes the banner besides the live values: the switch, the Effort scale, the weight unit, the layout.
     private static func prefsKey() -> String {
-        "\(UnitPrefs.liveActivityEnabled())|\(UserDefaults.standard.string(forKey: UnitPrefs.effortScaleKey) ?? "")"
+        let d = UserDefaults.standard
+        return "\(UnitPrefs.liveActivityEnabled())|\(d.string(forKey: UnitPrefs.effortScaleKey) ?? "")|"
+            + "\(d.string(forKey: UnitPrefs.systemKey) ?? "")|\(LiveBannerPrefs.signature(d))"
     }
 
     /// NOOP came on screen, the only time iOS lets it start the banner: offered now rather than at the next heart-rate
@@ -89,39 +115,68 @@ final class LiveActivityController {
         refreshBanner(appActive: true)
     }
 
-    /// #911: recovery and effort come from the SAME shared `Repository.widgetAnchor` the widget and the watch use, so
-    /// the banner cannot name a different day at the rollover; memoized, because this runs on every heart-rate tick
-    /// (re-deriving it once scanned the whole history, #1051).
+    /// What the banner reads: the live heart rate and link per tick, everything else from `slow` (`TodayValues`, the
+    /// same resolver Today uses). Cheap per tick: two defaults reads and a slot build.
     private func refreshBanner(appActive: Bool? = nil) {
         guard let model else { return }
+        logPushCountIfDue(at: Date())
         let connected = model.live.connected
-        let day = model.repo.cachedWidgetAnchor()
-        loadNetEnergyIfDue(model)
-        // Effort reads as the app's hero does: one decimal on the WHOOP 0–21 scale, a whole number on 0–100.
-        let scale = UnitPrefs.resolveEffortScale(UserDefaults.standard.string(forKey: UnitPrefs.effortScaleKey) ?? "")
-        let effortText: String? = day?.strain.map {
-            scale == .whoop ? UnitFormatter.effortDisplay($0, scale: scale) : "\(Int($0.rounded()))"
+        let layout = LiveBannerPrefs.slots()
+        loadSlowIfDue(model, needsPeriods: layout.metrics.contains { $0 == .netEnergy7d || $0 == .netEnergy30d })
+        let d = UserDefaults.standard
+        let imperial = UnitSystem(rawValue: d.string(forKey: UnitPrefs.systemKey) ?? "") == .imperial
+        dropSlowOnANewDay()
+        let v = slow?.values
+        let values = LiveBannerValues(
+            bpm: connected ? (model.bpm ?? model.live.heartRate) : nil,
+            effort: v?.effort, charge: v?.charge, rest: v?.rest, steps: v?.steps, calories: v?.calories,
+            netKcal: v?.netKcal, hrv: v?.hrv, restingHr: v?.restingHr, respiratory: v?.respiratory,
+            net7dText: TodayValues.periodText(periods?.week, imperial: imperial),
+            net30dText: TodayValues.periodText(periods?.month, imperial: imperial),
+            effortScale: UnitPrefs.resolveEffortScale(d.string(forKey: UnitPrefs.effortScaleKey) ?? ""),
+            netPeriodUnit: UnitFormatter.massUnit(imperial ? .imperial : .metric))
+        let slots = LiveBannerSlots.build(values: values, metrics: layout.metrics).map {
+            NOOPActivityAttributes.ContentState.Slot(id: $0.id, symbol: $0.symbol, value: $0.value, tint: $0.tint.rawValue,
+                                                     ring: $0.ring, label: $0.label)
         }
-        let net = netEnergy.flatMap { $0.day == Repository.localDayKey(Date()) ? $0.kcal : nil }
-        update(bpm: connected ? (model.bpm ?? model.live.heartRate) : nil,
-               recovery: day?.recovery.map { Int($0.rounded()) }, connected: connected, standsAside: standsAside(),
+        update(bpm: values.bpm, connected: connected, standsAside: standsAside(),
                appActive: appActive ?? (UIApplication.shared.applicationState == .active),
-               effort: day?.strain.map { Int($0.rounded()) }, effortText: effortText, netKcal: net)
+               slots: slots, rows: layout.rows)
     }
 
-    /// The net energy the Today tile shows, refreshed in the background; a change reaches the banner through
-    /// `refreshBanner`, so the existing push spacing applies.
-    private func loadNetEnergyIfDue(_ model: AppModel) {
-        guard Date().timeIntervalSince(netEnergyLoadedAt) >= Self.netEnergyEvery else { return }
-        netEnergyLoadedAt = Date()
-        let key = Repository.localDayKey(Date())
+    /// The slow values belong to one day: once it is not today's (the rollover), drop them and read again. Checked
+    /// twice a minute, not per tick: the day keys format dates.
+    private func dropSlowOnANewDay() {
+        let now = Date()
+        guard let slow, now.timeIntervalSince(dayCheckedAt) >= 30 else { return }
+        dayCheckedAt = now
+        if slow.day != Repository.logicalDayKey(now), slow.day != Repository.localDayKey(now) {
+            self.slow = nil
+            slowLoadedAt = .distantPast
+        }
+    }
+
+    /// Reads the slow values in the background every `slowEvery` (sooner after a rescore, `slowFloor`) and the 7 / 30-day
+    /// nets hourly; a change reaches the banner through `refreshBanner`, so the push policy applies.
+    private func loadSlowIfDue(_ model: AppModel, needsPeriods: Bool) {
+        let now = Date(), age = now.timeIntervalSince(slowLoadedAt)
+        let rescored = model.repo.refreshSeq != slowLoadedSeq && age >= Self.slowFloor
+        let wantsPeriods = needsPeriods && now.timeIntervalSince(periodsLoadedAt) >= Self.periodsEvery
+        guard age >= Self.slowEvery || rescored || wantsPeriods else { return }
+        slowLoadedAt = now
+        slowLoadedSeq = model.repo.refreshSeq
+        if wantsPeriods { periodsLoadedAt = now }
         Task { [weak self, weak model] in
             guard let model else { return }
-            let row = await model.repo.energyDays(from: key, to: key, lookback: 2, profile: model.profile.userProfile).first
+            let profile = model.profile.userProfile
+            let day = TodayValues.dayKey(model.repo)
+            let values = await TodayValues.snapshot(repo: model.repo, profile: profile)
+            let p = wantsPeriods ? await model.repo.energyPeriodSummaries(profile: profile) : nil
             guard let self else { return }
-            let kcal = row?.net.map { Int($0.rounded()) }
-            let changed = self.netEnergy?.kcal != kcal || self.netEnergy?.day != (kcal == nil ? nil : key)
-            self.netEnergy = kcal.map { (key, $0) }
+            let changed = self.slow?.values != values || self.slow?.day != day
+                || (p != nil && (self.periods?.week != p?.week || self.periods?.month != p?.month))
+            self.slow = (day, values)
+            if let p { self.periods = (p.week, p.month) }
             if changed { self.refreshBanner() }
         }
     }
@@ -132,8 +187,8 @@ final class LiveActivityController {
     /// that is not measuring, and ends only when its switch is off or the Lift Log banner takes the screen
     /// (`standsAside`). Pushed when what it shows changes, and often enough to stay fresh (`LiveHRBannerPushPolicy`,
     /// `staleAfter`).
-    private func update(bpm: Int?, recovery: Int?, connected: Bool, standsAside: Bool, appActive: Bool,
-                        effort: Int?, effortText: String?, netKcal: Int?) {
+    private func update(bpm: Int?, connected: Bool, standsAside: Bool, appActive: Bool,
+                        slots: [NOOPActivityAttributes.ContentState.Slot], rows: Int) {
         guard authInfo.areActivitiesEnabled else { return }
 
         // A banner iOS ended (after about eight hours) or the user swiped away is gone: forget it, so the next time
@@ -184,10 +239,10 @@ final class LiveActivityController {
         // Link down: the dash, never the last number (`bonded` stays true across a disconnect, and keying off it once
         // left a fabricated "live" HR standing). No timed end: a timer in a suspended app fires at its next wake,
         // which is typically the strap coming back — exactly when the banner should stay.
-        let state = NOOPActivityAttributes.ContentState(bpm: connected ? bpm : nil, recovery: recovery,
-                                                        bonded: connected, effort: effort, effortText: effortText,
-                                                        netEnergy: netKcal.map { "\($0 > 0 ? "+" : "")\($0) kcal" },
-                                                        netEnergySurplus: netKcal.map { $0 > 0 })
+        let state = NOOPActivityAttributes.ContentState(bpm: connected ? bpm : nil, recovery: nil, bonded: connected,
+                                                        slots: slots, rows: rows)
+        let tier = LiveHRBannerPushPolicy.tier(appActive: appActive, workoutRunning: model?.activeWorkout != nil)
+        let staleAfter = LiveHRBannerPushPolicy.rules(tier).staleAfter
 
         if step == .renew, activity != nil {
             // The fresh banner first, then the old one goes, so the Lock Screen is never without one; if iOS refuses
@@ -200,13 +255,17 @@ final class LiveActivityController {
         } else if let activity {
             // The number giving way to the dash (the strap off the wrist, the link dropping) is pushed at once: no
             // tick follows it, so a push skipped for spacing would leave the last number standing.
-            guard LiveHRBannerPushPolicy.due(shown: shownState, next: state, reading: \.bpm,
+            guard LiveHRBannerPushPolicy.due(tier: tier, hasShown: shownState != nil, shownBpm: shownState?.bpm,
+                                             nextBpm: state.bpm,
+                                             othersChanged: shownState.map { Self.differsBeyondBpm($0, state) } ?? true,
                                              sinceLastPush: now.timeIntervalSince(lastPush),
-                                             staleAfter: Self.staleAfter) else { return }
+                                             forced: needsPush) else { return }
             if let shown = shownState, (shown.bpm == nil) != (state.bpm == nil) { logReading(state) }
             lastPush = now
             shownState = state
-            let staleDate = now.addingTimeInterval(Self.staleAfter)
+            needsPush = false
+            pushCount += 1
+            let staleDate = now.addingTimeInterval(staleAfter)
             Task { await activity.update(ActivityContent(state: state, staleDate: staleDate)) }
         } else if start(state, at: now) {
             log(state.bpm == nil ? "started, showing – until a heart rate arrives" : "started")
@@ -241,7 +300,7 @@ final class LiveActivityController {
         do {
             let started = try Activity.request(
                 attributes: NOOPActivityAttributes(title: String(localized: "Live HR")),
-                content: ActivityContent(state: state, staleDate: now.addingTimeInterval(Self.staleAfter)),
+                content: ActivityContent(state: state, staleDate: now.addingTimeInterval(LiveHRBannerPushPolicy.ambientRules.staleAfter)),
                 pushType: nil
             )
             activity = started
@@ -249,6 +308,7 @@ final class LiveActivityController {
             UserDefaults.standard.set([started.id: now.timeIntervalSince1970], forKey: Self.startedKey)
             lastPush = now
             shownState = state
+            needsPush = false
             refusalLogged = false
             return true
         } catch {
@@ -258,6 +318,28 @@ final class LiveActivityController {
             }
             return false
         }
+    }
+
+    /// Whether anything but the heart-rate number differs: the other slots, the layout, the link. (The heart-rate slot's
+    /// text is blanked first, since it moves with every number; a number to the dash is the policy's own edge.)
+    private static func differsBeyondBpm(_ a: NOOPActivityAttributes.ContentState,
+                                         _ b: NOOPActivityAttributes.ContentState) -> Bool {
+        func stripped(_ s: NOOPActivityAttributes.ContentState) -> NOOPActivityAttributes.ContentState {
+            var s = s
+            s.bpm = nil
+            s.slots = s.slots?.map { slot in var slot = slot; if slot.id == "bpm" { slot.value = "" }; return slot }
+            return s
+        }
+        return stripped(a) != stripped(b)
+    }
+
+    /// Once an hour, the pushes made in it go to the strap log (always on: it is what replaces the estimate of the
+    /// banner's cost with a measurement). Checked on every tick, so an hour with no pushes still reports its zero.
+    private func logPushCountIfDue(at now: Date) {
+        guard now.timeIntervalSince(pushWindowStart) >= 3600 else { return }
+        model?.live.append(log: AppModel.stamped("Live Activity: \(pushCount) pushes this hour"))
+        pushCount = 0
+        pushWindowStart = now
     }
 
     /// The banner turning to the dash, or back to a number: pushed at once (`LiveHRBannerPushPolicy`), and logged.

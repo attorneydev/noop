@@ -4,126 +4,158 @@ import ActivityKit
 import StrandDesign
 
 /// Live Activity for an active live-HR session — shown on the Lock Screen and in the Dynamic Island.
+///
+/// The banner is a grid of equal-width slots (`LiveBannerGrid`) the app chose and formatted (`ContentState.slots`).
+/// No labels and no units: an icon or a ring says what a number is, so every column lines up.
 struct NOOPLiveActivity: Widget {
-    /// The heart rate to draw: none once iOS has marked the banner stale. Each push is fresh for 30 s
-    /// (`LiveActivityController.staleAfter`) and NOOP re-pushes a steady number well inside that, so a stale banner
-    /// means the readings stopped — the strap off the wrist, or out of reach — even while NOOP itself is asleep and
-    /// cannot say so: iOS redraws the banner at the stale date on its own.
+    typealias Slot = NOOPActivityAttributes.ContentState.Slot
+
+    /// The heart rate to draw: none once iOS has marked the banner stale. Each push is fresh for `staleAfter`
+    /// (`LiveHRBannerPushPolicy`, 30 s in a workout, 120 s otherwise) and NOOP re-pushes a steady number well inside
+    /// that, so a stale banner means the readings stopped — the strap off the wrist, or out of reach — even while NOOP
+    /// itself is asleep and cannot say so: iOS redraws the banner at the stale date on its own.
     static func shownBpm(_ context: ActivityViewContext<NOOPActivityAttributes>) -> Int? {
         context.isStale ? nil : context.state.bpm
     }
 
-    /// Effort as the app formats it (`effortText`, on the user's scale); an older build sends only the 0–100 int.
-    static func effortShown(_ state: NOOPActivityAttributes.ContentState) -> String? {
-        state.effortText ?? state.effort.map(String.init)
+    /// The slots to draw: the app's, or — for a banner an older build started — the legacy fields in one row.
+    /// A stale banner blanks the heart-rate slot.
+    static func slots(_ context: ActivityViewContext<NOOPActivityAttributes>) -> [Slot] {
+        let state = context.state
+        var slots = state.slots ?? legacySlots(state)
+        if context.isStale, let i = slots.firstIndex(where: { $0.id == "bpm" }) { slots[i].value = "–" }
+        return slots
     }
 
-    /// Deficit green, surplus red, like the Today Net Energy tile.
-    static func netTint(_ state: NOOPActivityAttributes.ContentState) -> Color {
-        state.netEnergySurplus == true ? StrandPalette.statusCritical : StrandPalette.statusPositive
+    static func legacySlots(_ s: NOOPActivityAttributes.ContentState) -> [Slot] {
+        var out = [Slot(id: "bpm", symbol: "heart.fill", value: s.bpm.map(String.init) ?? "–", tint: "critical",
+                        ring: nil, label: "Heart rate")]
+        if let r = s.recovery {
+            out.append(Slot(id: "charge", symbol: nil, value: "\(r)", tint: "charge", ring: Double(r) / 100, label: "Charge"))
+        }
+        if let e = s.effortText ?? s.effort.map(String.init) {
+            out.append(Slot(id: "effort", symbol: nil, value: e, tint: "effort", ring: s.effort.map { Double($0) / 100 },
+                            label: "Effort"))
+        }
+        if let n = s.netEnergy {
+            out.append(Slot(id: "netEnergy", symbol: "plusminus.circle.fill", value: n,
+                            tint: s.netEnergySurplus == true ? "critical" : "positive", ring: nil, label: "Net energy"))
+        }
+        return out
     }
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NOOPActivityAttributes.self) { context in
-            // Lock Screen / banner presentation.
-            HStack(spacing: 14) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.title2)
-                    .foregroundStyle(StrandPalette.statusCritical)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(context.attributes.title)
-                        .font(.caption).foregroundStyle(StrandPalette.textSecondary)
-                    Text("\(Self.shownBpm(context).map(String.init) ?? "–") bpm")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(StrandPalette.textPrimary)
-                }
-                Spacer()
-                // Charge + Effort (#446) on the banner, mirroring the Dynamic Island expanded stats.
-                HStack(spacing: 12) {
-                    if let r = context.state.recovery {
-                        bannerStat(label: "Charge", value: "\(r)%")
-                    }
-                    if let e = Self.effortShown(context.state) {
-                        bannerStat(label: "Effort", value: e)
-                    }
-                    if let n = context.state.netEnergy {
-                        // Icon, not a word: the extension has no catalog (the Net Energy tile's own symbol).
-                        VStack(spacing: 2) {
-                            Image(systemName: "plusminus.circle.fill").font(.caption2)
-                                .foregroundStyle(StrandPalette.textSecondary)
-                            Text(n).font(.headline).foregroundStyle(Self.netTint(context.state))
-                        }
-                        .fixedSize()
-                    }
-                }
-            }
-            .padding()
-            .activityBackgroundTint(StrandPalette.surfaceBase)
-            .activitySystemActionForegroundColor(StrandPalette.textPrimary)
+            LiveBannerGrid(slots: Self.slots(context), rows: context.state.rows ?? 1)
+                .activityBackgroundTint(StrandPalette.surfaceBase)
+                .activitySystemActionForegroundColor(StrandPalette.textPrimary)
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Label("\(Self.shownBpm(context).map(String.init) ?? "–")", systemImage: "heart.fill")
-                        .foregroundStyle(StrandPalette.statusCritical)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    // Charge + Effort (#446) — one more stat alongside the leading live HR.
-                    HStack(spacing: 10) {
-                        if let r = context.state.recovery {
-                            statColumn(label: "Charge", value: "\(r)%")
-                        }
-                        if let e = Self.effortShown(context.state) {
-                            statColumn(label: "Effort", value: e)
-                        }
-                    }
-                }
+            let bpm = Self.shownBpm(context)
+            return DynamicIsland {
+                // The same grid as the Lock Screen; leading / trailing / centre stay empty, since anything beside the
+                // camera would repeat a number already on the grid and cannot share its columns.
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        Text(context.attributes.title).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if let n = context.state.netEnergy {
-                            Label(n, systemImage: "plusminus.circle.fill").font(.caption)
-                                .foregroundStyle(Self.netTint(context.state))
-                        }
-                    }
+                    LiveBannerGrid(slots: Self.slots(context), rows: context.state.rows ?? 1)
                 }
             } compactLeading: {
-                Image(systemName: "heart.fill").foregroundStyle(StrandPalette.statusCritical)
+                Image(systemName: "heart.fill").font(.system(size: 14))
+                    .foregroundStyle(StrandPalette.statusCritical)
             } compactTrailing: {
-                Text("\(Self.shownBpm(context).map(String.init) ?? "–")")
+                // The hidden "000" fixes the width for three digits, so the island does not resize between 99 and 100.
+                Text("000").hidden().overlay(alignment: .trailing) { Text(bpm.map(String.init) ?? "–") }
+                    .font(StrandFont.number(15))
             } minimal: {
-                Image(systemName: "heart.fill").foregroundStyle(StrandPalette.statusCritical)
+                if let bpm {
+                    Text("\(bpm)").font(StrandFont.number(13)).foregroundStyle(StrandPalette.statusCritical)
+                } else {
+                    Image(systemName: "heart.fill").foregroundStyle(StrandPalette.statusCritical)
+                }
             }
         }
     }
 }
 
-/// Lock-Screen banner stat column (label over value). File-scope because the `ActivityConfiguration`
-/// content closure isn't a method of `NOOPLiveActivity`.
-///
-/// #759 - the label and value are CENTRE-aligned so each value sits directly under its own label. The
-/// old `.trailing` alignment right-pinned both to the column's edge: when the value was narrower than
-/// the label (e.g. "12" under "Effort") it drifted to the label's right edge instead of under it, which
-/// read as "the number doesn't line up with its label". `fixedSize` stops either line truncating so the
-/// pairing is never clipped at narrow widths.
-@ViewBuilder
-private func bannerStat(label: String, value: String) -> some View {
-    VStack(alignment: .center, spacing: 2) {
-        Text(label).font(.caption2).foregroundStyle(StrandPalette.textSecondary)
-        Text(value).font(.headline).foregroundStyle(StrandPalette.textPrimary)
+/// Token name (`NOOPActivityAttributes.ContentState.Slot.tint`) to colour. An unknown name draws as primary text.
+private func slotColor(_ name: String) -> Color {
+    switch name {
+    case "critical": return StrandPalette.statusCritical
+    case "positive": return StrandPalette.statusPositive
+    case "charge": return StrandPalette.chargeColor
+    case "effort": return StrandPalette.effortColor
+    case "rest": return StrandPalette.restColor
+    case "cyan": return StrandPalette.metricCyan
+    case "amber": return StrandPalette.metricAmber
+    case "rose": return StrandPalette.metricRose
+    case "accent": return StrandPalette.accent
+    default: return StrandPalette.textPrimary
     }
-    .multilineTextAlignment(.center)
-    .fixedSize()
 }
 
-/// Dynamic Island expanded-region stat column (label over value). File-scope for the same reason as
-/// `bannerStat`. #759 - centre-aligned + `fixedSize` for the same value-under-its-label fix as the banner.
-@ViewBuilder
-private func statColumn(label: String, value: String) -> some View {
-    VStack(alignment: .center, spacing: 1) {
-        Text(label).font(.caption2).foregroundStyle(.secondary)
-        Text(value).font(.headline)
+/// One row (up to 5 slots) or two rows on a fixed 4-column grid, so the second row's columns sit under the first's.
+private struct LiveBannerGrid: View {
+    let slots: [NOOPLiveActivity.Slot]
+    let rows: Int
+
+    var body: some View {
+        Group {
+            if rows == 2 {
+                VStack(spacing: 12) {
+                    ForEach(Array(stride(from: 0, to: max(slots.count, 1), by: 4)), id: \.self) { start in
+                        HStack(spacing: 0) {
+                            ForEach(0..<4, id: \.self) { col in
+                                if start + col < slots.count {
+                                    LiveBannerSlotView(slot: slots[start + col])
+                                } else {
+                                    Color.clear.frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(slots, id: \.id) { LiveBannerSlotView(slot: $0) }
+                }
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
-    .multilineTextAlignment(.center)
-    .fixedSize()
+}
+
+/// One cell: a 20 pt icon over a 20 pt value line, or a 40 pt ring with the value inside. Fixed frames give every
+/// icon cell the same glyph centre and value baseline; the column is a share of the width, never the text's own.
+private struct LiveBannerSlotView: View {
+    let slot: NOOPLiveActivity.Slot
+
+    private var tint: Color { slotColor(slot.tint) }
+    /// Net energy carries its tint on the number too (deficit green, surplus red), with the sign printed.
+    private var valueColor: Color { slot.id.hasPrefix("netEnergy") ? tint : StrandPalette.textPrimary }
+    private var unknown: Bool { slot.value == "–" }
+
+    var body: some View {
+        Group {
+            if let ring = slot.ring {
+                WidgetScoreRing(text: unknown ? nil : slot.value, fraction: unknown ? nil : ring, label: nil,
+                                color: tint, diameter: 40, lineWidth: 3.5, labelFont: .caption2, accessibilityOutOf: 100)
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: slot.symbol ?? "questionmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 20, height: 20)
+                    Text(slot.value)
+                        .font(StrandFont.number(17))
+                        .foregroundStyle(unknown ? StrandPalette.textSecondary : valueColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(height: 20)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(slot.label))
+    }
 }

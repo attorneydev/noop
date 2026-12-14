@@ -22,8 +22,35 @@ public struct NOOPActivityAttributes: ActivityAttributes {
         /// True when `netEnergy` is a surplus (drawn red), false for a deficit (green); nil with `netEnergy`.
         public var netEnergySurplus: Bool?
 
+        /// One cell of the banner grid, formatted app-side (the widget has neither the prefs nor the string catalog).
+        public struct Slot: Codable, Hashable {
+            /// Catalog id; "bpm" is the one the widget blanks when the banner is stale.
+            public var id: String
+            /// SF Symbol; nil for a ring.
+            public var symbol: String?
+            /// Formatted value, "–" when unknown.
+            public var value: String
+            /// Token name: critical, positive, charge, effort, rest, cyan, amber, rose, accent, primary.
+            public var tint: String
+            /// 0...1 draws a ring instead of an icon.
+            public var ring: Double?
+            /// Localized accessibility label.
+            public var label: String
+
+            public init(id: String, symbol: String?, value: String, tint: String, ring: Double?, label: String) {
+                self.id = id; self.symbol = symbol; self.value = value; self.tint = tint; self.ring = ring
+                self.label = label
+            }
+        }
+        /// The chosen slots in display order, and 1 or 2 rows. Both OPTIONAL: a banner started by an older build has
+        /// neither and is drawn from the legacy fields above. A new build sends those nil.
+        public var slots: [Slot]?
+        public var rows: Int?
+
         public init(bpm: Int?, recovery: Int?, bonded: Bool, effort: Int? = nil, effortText: String? = nil,
-                    netEnergy: String? = nil, netEnergySurplus: Bool? = nil) {
+                    netEnergy: String? = nil, netEnergySurplus: Bool? = nil, slots: [Slot]? = nil, rows: Int? = nil) {
+            self.slots = slots
+            self.rows = rows
             self.bpm = bpm
             self.recovery = recovery
             self.bonded = bonded
