@@ -56,6 +56,7 @@ object FitnessAgeEngine {
 
     /** Apple samples older than this many days are ignored. */
     const val appleVO2maxMaxAgeDays = 90
+    /** Nominal placeholder SEE (ml/kg/min) for Uth and Apple; not from a study, never displayed. */
     const val seeUthApple = 4.7
 
     /** SEE for a method id: Nes depends on sex, "apple" and "uth" do not. */

@@ -389,13 +389,13 @@ func vo2MaxEstimatorDisplayName(_ estimator: Vo2MaxEstimator?) -> String {
     switch estimator {
     case .nes: return "Nes 2011"
     case .uth: return "Uth 2004"
-    case .apple: return String(localized: "Apple Watch")
+    case .apple: return String(localized: "Apple Health")
     case nil:  return String(localized: "Unknown")
     }
 }
 
 /// The one subtitle every VO₂ Max surface shows (Health hero, Key Metrics tile, "Your Cards" tile):
-/// "±SEE · method" for the on-device estimators, "Apple Watch" for an Apple sample (no SEE band shown).
+/// "±SEE · method" for the on-device estimators, "Apple Health" for an Apple sample (no SEE band shown).
 func vo2MaxSubtitle(_ estimator: Vo2MaxEstimator?, sex: String) -> String {
     guard let e = estimator else { return String(localized: "Estimate") }
     if e == .apple { return vo2MaxEstimatorDisplayName(e) }
