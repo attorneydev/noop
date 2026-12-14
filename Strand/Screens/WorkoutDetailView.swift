@@ -78,10 +78,8 @@ struct WorkoutDetailView: View {
     private struct StepReadout { let count: Int; let fromStrap: Bool }
     @State private var steps: StepReadout?
 
-    /// Netto energy split for the window (the Repository resolver), the day's active burn for the share caption,
-    /// the minimum HR, the Sauna skin-temperature trace and the same-sport "typical" medians. nil/empty until loaded.
+    /// Netto energy split for the window (the Repository resolver), the minimum HR, the Sauna skin-temperature trace and the same-sport "typical" medians. nil/empty until loaded.
     @State private var split: NettoWorkoutCandidates.EnergySplit?
-    @State private var dayActive: Double?
     @State private var minHr: Int?
     @State private var skinTemp: [(ts: Int, celsius: Double)] = []
     private struct Typical { let durationS: Double?; let avgHr: Double?; let strain: Double? }
@@ -114,8 +112,8 @@ struct WorkoutDetailView: View {
                        // needs no extra macOS NavigationStack of its own.
                        topBackground: liquidScaffoldSky()) {
             headerCard
-            energyCard
             statStrip
+            energyCard
             hrCurveCard
             zonesCard
             skinTempCard
@@ -273,15 +271,12 @@ struct WorkoutDetailView: View {
 
         // Netto energy, minimum HR, Sauna skin temperature and the same-sport medians.
         let energy = await repo.nettoWorkoutEnergy(start: row.startTs, end: row.endTs)
-        let dayKey = Repository.dayString(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
-        let activeOfDay = await repo.nettoDays(from: dayKey, to: dayKey, profile: profile.userProfile)[dayKey]?.active
         let lowest = await repo.workoutMinHr(from: row.startTs, to: row.endTs, source: row.source)
         let skin = isSauna ? await repo.workoutSkinTemp(from: row.startTs - 600, to: row.endTs + 600) : []
         let typ = await typicalForSport()
 
         await MainActor.run {
             self.split = energy
-            self.dayActive = activeOfDay
             self.minHr = lowest
             self.skinTemp = skin
             self.typical = typ
@@ -416,6 +411,11 @@ struct WorkoutDetailView: View {
                      caption: String(localized: "active"),
                      accent: StrandPalette.effortColor)
                 .frame(width: 132)
+            StatTile(label: "Total burn",
+                     value: split.map { grouped($0.total) } ?? "–",
+                     caption: split != nil ? "kcal" : nil,
+                     accent: split != nil ? StrandPalette.metricAmber : StrandPalette.textTertiary)
+                .frame(width: 132)
             StatTile(label: "Avg HR",
                      value: row.avgHr.map { "\($0)" } ?? "–",
                      caption: row.avgHr != nil ? "bpm" : nil,
@@ -454,71 +454,23 @@ struct WorkoutDetailView: View {
 
     // MARK: - Energy (Netto)
 
-    /// Resting + Active = Total for the workout window, from the one Repository resolver. A Sauna row shows only
-    /// Resting plus the heart-rate estimate it deliberately does not count as activity.
+    /// Short data-quality notes under the stat strip; the burn itself is the "Total burn" tile. A Sauna row
+    /// names the heart-rate estimate it deliberately does not count as activity.
     @ViewBuilder private var energyCard: some View {
         if let e = split {
-            VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                SectionHeader("Energy", overline: "This session")
-                NoopCard(tint: StrandPalette.metricAmber) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 0) {
-                            energyStat("Resting burn", e.resting)
-                            if !isSauna {
-                                energyStat("Active burn", e.active)
-                                energyStat("Total burn", e.total)
-                            }
-                        }
-                        if isSauna {
-                            Text("Heart-rate estimate \(grouped(e.heat)) kcal, counted as heat, not activity")
-                                .font(StrandFont.footnote)
-                                .foregroundStyle(StrandPalette.textTertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Divider().overlay(StrandPalette.hairline)
-                            energyCaptions(e)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                if isSauna {
+                    Text("Heart-rate estimate \(grouped(e.heat)) kcal, counted as heat, not activity")
                 }
                 // Add-after-the-fact windows (and strap gaps) can lack heart rate: say so rather than show zeros.
                 if e.noHrSec >= 120 {
                     Text("No strap data for \(Int((Double(e.noHrSec) / 60).rounded())) min of this window")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
                 }
             }
+            .font(StrandFont.footnote)
+            .foregroundStyle(StrandPalette.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func energyStat(_ label: LocalizedStringKey, _ kcal: Double) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).strandOverline()
-            Text(grouped(kcal))
-                .font(StrandFont.number(24))
-                .foregroundStyle(StrandPalette.textPrimary)
-            Text(verbatim: "kcal")
-                .font(StrandFont.footnote)
-                .foregroundStyle(StrandPalette.textTertiary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func energyCaptions(_ e: NettoWorkoutCandidates.EnergySplit) -> some View {
-        let minutes = max(1.0, Double(row.endTs - row.startTs) / 60)
-        let perMin = String(format: "%.1f", e.active / minutes)
-        let creditedMin = Int((Double(e.creditedSec) / 60).rounded())
-        let totalMin = Int(minutes.rounded())
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(perMin) kcal/min active")
-            if let day = dayActive, day > 0 {
-                Text("\(Int((e.active / day * 100).rounded()))% of the day's active burn")
-            }
-            Text("Active credit in \(creditedMin) of \(totalMin) min · \(Int((Double(e.stillSec) / 60).rounded())) min still · \(Int((Double(e.lowHrSec) / 60).rounded())) min below \(Int(NettoBurn.zeroBpm.rounded())) bpm")
-        }
-        .font(StrandFont.footnote)
-        .foregroundStyle(StrandPalette.textTertiary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Skin temperature (Sauna)
