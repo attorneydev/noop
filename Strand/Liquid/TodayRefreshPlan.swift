@@ -18,7 +18,7 @@ enum TodayRefreshPlan {
         switch step {
         case .strapRequest: return String(localized: "Asking strap to sync…")
         case .appleHealth: return String(localized: "Reading Apple Health…")
-        case .recalculate: return String(localized: "Recalculating sleep and recovery…")
+        case .recalculate: return String(localized: "Recalculating all metrics…")
         case .energy: return String(localized: "Updating energy balance…")
         }
     }
