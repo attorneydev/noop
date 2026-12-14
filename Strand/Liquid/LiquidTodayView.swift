@@ -53,7 +53,8 @@ struct LiquidTodayView: View {
     /// Netto: the selected day's burned/eaten for the Net Energy tile, resolved in `load()`.
     @State private var netEnergyDay: EnergyDay?
     /// Netto: last-7 / last-30-day net energy (the Energy screen's own summary), loaded after first frames.
-    @State private var netPeriod: (week: EnergySummary, month: EnergySummary)?
+    @State private var netPeriod: EnergyPeriodSummaries?
+    @State private var netEnergyPrev: EnergyDay?   // the day before the selected one, for the "Yesterday" reference lines
 
     // async-loaded via the confirmed Repository accessors
     @State private var restScore: Double?          // sleep_performance, day-keyed
@@ -63,6 +64,7 @@ struct LiquidTodayView: View {
     @State private var fitnessAge: Double?         // exploreSeries("fitness_age").last
     @State private var vo2max: Double?             // Repository.latestVO2max (#1391)
     @State private var vo2maxEstimator: Vo2MaxEstimator?
+    @State private var vo2maxPrior: Double?        // same-estimator point 28-42 days before the latest, for the trend line
     @State private var vitality: Double?           // exploreSeries("vitality").last
     // Queue 11a: day-keyed "spo2_candidate" metricSeries (WHOOP `spo2_candidate_82` or Oura
     // ceiling@100 `0x6F`, device-conditional — see `IntelligenceEngine`). Empty when the
@@ -1507,20 +1509,23 @@ struct LiquidTodayView: View {
             // hero are the same number, so a carry that reached only one of them would put two answers for
             // Charge on one screen. (#543: one prior row feeds every recovery-derived read-out.) Strain below
             // stays raw, matching the Effort hero, which correctly does not carry.
-            ktile(String(localized: "Recovery"), icon: keyMetricIcon(metric), intText(chargeDisplay.pct), "%", StrandPalette.chargeColor, frac(chargeDisplay.pct), key: HeroRingMetric.charge)
+            ktile(String(localized: "Recovery"), icon: keyMetricIcon(metric), "", "", StrandPalette.chargeColor, nil, key: HeroRingMetric.charge,
+                  meter: TileMeter(value: chargeDisplay.pct, format: { String(Int($0.rounded())) }))
         case .effort:
             // #492: Effort is a load index (0–100 NOOP / 0–21 WHOOP), NOT a percentage, and the unit was
             // wrong on either axis. Fixed on Android and in `TodayView` at the time; THIS view kept the old
             // form, so the tile also ignored the scale toggle — the hero ring above it read ~8 on the WHOOP
             // axis while this read 38. `effortText` is the same shared formatter the ring and the workout
             // rows use, so all three now agree by construction.
-            ktile(String(localized: "Strain"), icon: keyMetricIcon(metric), effortText(effortStrain(displayDay)), "", StrandPalette.effortColor, frac(effortStrain(displayDay)), key: HeroRingMetric.effort)
+            ktile(String(localized: "Strain"), icon: keyMetricIcon(metric), "", "", StrandPalette.effortColor, nil, key: HeroRingMetric.effort,
+                  meter: TileMeter(value: effortStrain(displayDay), format: { effortText($0) }))
         case .rest:
-            ktile(String(localized: "Rest"), icon: keyMetricIcon(metric), intText(restScore), "%", StrandPalette.restColor, frac(restScore), key: HeroRingMetric.rest)
+            ktile(String(localized: "Rest"), icon: keyMetricIcon(metric), "", "", StrandPalette.restColor, nil, key: HeroRingMetric.rest,
+                  meter: TileMeter(value: restScore, format: { String(Int($0.rounded())) }))
         case .hrv:
-            ktile("HRV", icon: keyMetricIcon(metric), intText(hrv), "ms", StrandPalette.metricCyan, fracOver(hrv, 120), key: "hrv")
+            ktile("HRV", icon: keyMetricIcon(metric), intText(hrv), "ms", StrandPalette.metricCyan, nil, 120), key: "hrv")
         case .restingHr:
-            ktile(String(localized: "Rest HR"), icon: keyMetricIcon(metric), intText(rhr), "bpm", StrandPalette.metricRose, fracOver(rhr, 100), key: "rhr")
+            ktile(String(localized: "Rest HR"), icon: keyMetricIcon(metric), intText(rhr), "bpm", StrandPalette.metricRose, nil, 100), key: "rhr")
         case .bloodOxygen:
             // Queue 11a: the Liquid tile used to read `spo2Pct` only, with no candidate fallback at all
             // (unlike the classic `TodayView`/`VitalSignsSummary`), so an Oura-only or BLE-only WHOOP
@@ -1534,53 +1539,81 @@ struct LiquidTodayView: View {
                 ? spo2CandidateByDay[cachedDisplayDay?.day ?? selectedDayKey]
                 : nil
             let spo2 = spo2Real ?? spo2CandidateValue
-            ktile(String(localized: "Blood Oxygen"), icon: keyMetricIcon(metric), intText(spo2), "%", StrandPalette.metricCyan, fracOver(spo2, 100), key: spo2CandidateValue != nil ? "spo2_candidate" : "spo2",
+            ktile(String(localized: "Blood Oxygen"), icon: keyMetricIcon(metric), intText(spo2), "%", StrandPalette.metricCyan, nil, 100), key: spo2CandidateValue != nil ? "spo2_candidate" : "spo2",
                   caption: spo2CandidateValue != nil ? String(localized: "strap estimate (unverified)") : nil)
         case .respiratory:
             let resp = TodayValues.respiratory(day: displayDay, vitals: vitalsDay, carry: respDay)
-            ktile(String(localized: "Respiratory"), icon: keyMetricIcon(metric), resp.map { String(format: "%.1f", locale: AppLanguage.activeLocale, $0) } ?? "—", "rpm", StrandPalette.accent, fracOver(resp, 24), key: "resp_rate")
+            ktile(String(localized: "Respiratory"), icon: keyMetricIcon(metric), resp.map { String(format: "%.1f", locale: AppLanguage.activeLocale, $0) } ?? "—", "rpm", StrandPalette.accent, nil, 24), key: "resp_rate")
         case .steps:
             ktile(String(localized: "Steps"), icon: keyMetricIcon(metric), stepsText, "", StrandPalette.chargeColor,
-                  fracOver(stepCount, 10000), key: stepsDetailKey, detailMetric: stepsDetailMetric)
+                  nil, key: stepsDetailKey, detailMetric: stepsDetailMetric)
         case .weight:
             let (val, cap) = weightTile(weightKg)
             ktile(String(localized: "Weight"), icon: keyMetricIcon(metric), val, "", StrandPalette.metricAmber, nil, key: "weight", caption: cap, strapDependent: false)
         case .calories:
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
-            ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(caloriesCount), "kcal", StrandPalette.metricAmber,
-                  fracOver(caloriesCount, 2500), key: "energy_kcal", detailMetric: caloriesDetailMetric,
-                  opensEnergy: true, deferred: true)   // Netto: tap opens the Energy (burned vs eaten) screen
+            // Netto: its own series (`energy_kcal`) is a different quantity from the Netto total, so no sparkline.
+            let kcal = caloriesCount
+            var lines: [TileLine] = []
+            if kcal == nil { lines.append(TileLine(text: emptyTileLine)) }
+            else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
+            if let y = netEnergyPrev?.burned { lines.append(TileLine(text: previousDayLine("\(Int(y.rounded())) kcal"))) }
+            ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(kcal), "kcal", StrandPalette.metricAmber,
+                  nil, key: "energy_kcal", detailMetric: caloriesDetailMetric, lines: lines,
+                  opensEnergy: true, deferred: true, showsSpark: false)   // Netto: tap opens the Energy (burned vs eaten) screen
         case .netEnergy:
             // Netto: eaten − burned so far for the selected day; deficit green, surplus red. Same
-            // `repo.energyDays` row the Energy screen reads. A dash says why: no intake logged, or burn missing.
-            let net = netEnergyDay?.net   // no food logged counts as 0 eaten (EnergyDay.net)
-            let cap: String? = netEnergyDay.map { d in
-                d.intake == nil ? String(localized: "No food logged") : (selectedDayOffset == 0 ? String(localized: "so far") : "")
-            }.flatMap { $0.isEmpty ? nil : $0 }
-            ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
-                  net.map(TodayValues.netEnergyText) ?? "—", "kcal",
-                  net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  nil, caption: cap, opensEnergy: true, deferred: true)   // no bar: a net has no natural 0–100 scale
-        case .netEnergyWeek, .netEnergyMonth:
-            // Netto: body-mass change over this calendar week (Monday on) / month from the Energy screen's own summary (today left
-            // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
-            let sum = (metric == .netEnergyWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
-            let kg = sum?.kg
-            let kcal = sum.map { s -> String in let n = Int(s.netKcal.rounded()); return n > 0 ? "+\(n)" : "\(n)" }
+            // `repo.energyDays` row the Energy screen reads. Today shows only once a Netto burn (or an export
+            // total) exists: before that the stored estimate can be 0, and "0 kcal" would read as a real answer.
+            let net = netTodayDay?.net   // no food logged counts as 0 eaten (EnergyDay.net)
+            var lines: [TileLine] = []
+            if net == nil { lines.append(TileLine(text: emptyTileLine)) }
+            else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
+            if let y = netEnergyPrev?.net { lines.append(TileLine(text: previousDayLine(Self.signedKcal(y) + " kcal"))) }
             ktile(metric.title, icon: keyMetricIcon(metric),
-                  TodayValues.periodText(sum, imperial: unitSystem == .imperial) ?? "—",
-                  UnitFormatter.massUnit(unitSystem),
-                  kg.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
+                  net.map(Self.signedKcal) ?? "—", "kcal", StrandPalette.metricAmber,
+                  nil, lines: lines, valueColor: net.flatMap(Self.netColor),
+                  opensEnergy: true, deferred: true, showsSpark: false)   // no bar: a net has no natural 0–100 scale
+        case .netEnergyWeek, .netEnergyMonth:
+            // Netto: body-mass change over this calendar week (Monday on) / month from the Energy screen's own summary
+            // (today counted once it has enough heart rate), in the user's weight unit, with the previous period's full total.
+            let isWeek = metric == .netEnergyWeek
+            let imperial = unitSystem == .imperial, massUnit = UnitFormatter.massUnit(unitSystem)
+            let sum = (isWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
+            let last = (isWeek ? netPeriod?.lastWeek : netPeriod?.lastMonth).flatMap { $0.countedDays > 0 ? $0 : nil }
+            var lines: [TileLine] = []
+            if let sum {
+                lines.append(TileLine(text: sum.countedDays == 1 ? String(localized: "\(sum.countedDays) day · so far")
+                                                                 : String(localized: "\(sum.countedDays) days · so far")))
+            } else { lines.append(TileLine(text: emptyTileLine)) }
+            if let last, let t = TodayValues.periodText(last, imperial: imperial) {
+                let v = "\(t) \(massUnit)"
+                lines.append(TileLine(text: isWeek ? String(localized: "Last week \(v)") : String(localized: "Last month \(v)")))
+            }
+            ktile(metric.title, icon: keyMetricIcon(metric),
+                  TodayValues.periodText(sum, imperial: imperial) ?? "—", massUnit, StrandPalette.metricAmber,
                   nil,   // no bar: an arbitrary 1 kg / 4 kg full-scale meant nothing
-                  caption: sum.flatMap { s in kcal.map { k in let t = "\(k) kcal"; return String(localized: "\(s.countedDays) days · \(t)") } },
-                  opensEnergy: true, deferred: true)
+                  lines: lines, valueColor: sum.flatMap { Self.netColor($0.netKcal) },
+                  opensEnergy: true, deferred: true, showsSpark: false)
         case .vo2max:
             // Netto: the same banked `vo2max_est` + method the Health hero and "Your Cards" read
-            // (`Repository.latestVO2max`), with the one shared "±SEE · method" subtitle.
+            // (`Repository.latestVO2max`), with the one shared "±SEE · method" subtitle under a 4-week trend.
+            var lines: [TileLine] = []
+            if let v = vo2max {
+                if let prior = vo2maxPrior {
+                    let d = v - prior
+                    if abs(d) < 2 { lines.append(TileLine(text: String(localized: "Steady · 4 wk"))) }
+                    else {
+                        let n = Int(abs(d).rounded())
+                        lines.append(d > 0 ? TileLine(text: String(localized: "▲ \(n) in 4 wk"), color: StrandPalette.statusPositive)
+                                           : TileLine(text: String(localized: "▼ \(n) in 4 wk"), color: StrandPalette.statusCritical))
+                    }
+                }
+                lines.append(TileLine(text: vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex)))
+            }
             ktile(metric.title, icon: keyMetricIcon(metric), intText(vo2max),
-                  "", StrandPalette.chargeColor, nil, key: "vo2max_est",
-                  caption: vo2max == nil ? nil : vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex))
+                  "", StrandPalette.chargeColor, nil, key: "vo2max_est", lines: lines, showsSpark: false)
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
             // already a "Your Cards" tile (`DashboardCard.skinTemp`), never a Key Metrics one. Same
@@ -1595,6 +1628,44 @@ struct LiquidTodayView: View {
             // the classic TodayView Skin Temp card.
             ktile(String(localized: "Skin Temp"), icon: keyMetricIcon(metric), skinText, "", StrandPalette.metricAmber, nil, key: "skin_temp")
         }
+    }
+
+    /// One extra line under a tile's value; `textTertiary` unless the line carries a verdict (the VO₂ trend arrow).
+    private struct TileLine {
+        let text: String
+        var color: Color = StrandPalette.textTertiary
+    }
+
+    /// A score tile's value + bar, animated together by `LiquidTileMeter`.
+    private struct TileMeter {
+        let value: Double?
+        let format: (Double) -> String
+    }
+
+    /// Today's Energy row only once it carries a Netto burn (or an export total); until then the stored estimate
+    /// can be 0, which would render as a finished "0 kcal". Past days keep whatever they have.
+    private var netTodayDay: EnergyDay? {
+        guard let d = netEnergyDay else { return nil }
+        return selectedDayOffset == 0 && d.netto == nil && !d.isExportTotal ? nil : d
+    }
+
+    /// What a value-less Netto tile says: still working, or genuinely nothing recorded.
+    private var emptyTileLine: String {
+        refreshing || catchingUp || loadingDeferred ? String(localized: "Syncing today…") : String(localized: "No strap data yet")
+    }
+
+    private func previousDayLine(_ v: String) -> String {
+        selectedDayOffset == 0 ? String(localized: "Yesterday \(v)") : String(localized: "Day before \(v)")
+    }
+
+    private static func signedKcal(_ n: Double) -> String {
+        let r = Int(n.rounded())
+        return (r > 0 ? "+" : r < 0 ? "−" : "") + String(abs(r))
+    }
+
+    /// Deficit green, surplus red, an exact zero neither.
+    private static func netColor(_ kcal: Double) -> Color? {
+        kcal < 0 ? StrandPalette.statusPositive : kcal > 0 ? StrandPalette.statusCritical : nil
     }
 
     private func keyMetricIcon(_ metric: KeyMetric) -> String {
@@ -1617,7 +1688,9 @@ struct LiquidTodayView: View {
 
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
                        key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil,
-                       opensEnergy: Bool = false, deferred: Bool = false, strapDependent: Bool = true) -> some View {
+                       meter: TileMeter? = nil, lines: [TileLine] = [], valueColor: Color? = nil,
+                       opensEnergy: Bool = false, deferred: Bool = false, strapDependent: Bool = true,
+                       showsSpark: Bool = true) -> some View {
         let updating = refreshing || (strapDependent && catchingUp) || (deferred ? loadingDeferred : loadingMain)
         let displayValue = Self.tileDisplayValue(value, unit: unit)
         let tile = VStack(alignment: .leading, spacing: 10) {
@@ -1642,11 +1715,16 @@ struct LiquidTodayView: View {
                 }
                 .frame(width: 12, height: 12)
             }
-            Text(verbatim: displayValue)
-                .font(StrandFont.number(24))
-                .foregroundStyle(StrandPalette.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            if let meter {
+                // Charge / Effort / Rest: number and bar roll together; a nil value reads as a dash and an empty bar.
+                LiquidTileMeter(target: meter.value, tint: tint, format: meter.format, dash: Self.noValueDash)
+            } else {
+                Text(verbatim: displayValue)
+                    .font(StrandFont.number(24))
+                    .foregroundStyle(valueColor ?? StrandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
             // Optional sub-value caveat (queue 11a): only ever set for an unvalidated candidate fallback
             // (e.g. the SpO₂ strap estimate), so every other `ktile` call site — no `caption` argument —
             // renders byte-identical to before this parameter existed.
@@ -1657,13 +1735,23 @@ struct LiquidTodayView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            LiquidTube(frac: frac ?? 0, tint: tint, height: 9, animated: false,
-                       showsHighlight: false, usesCleanFill: true)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line.text)
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(line.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            // A bar only where there is a fraction to draw: no fraction means no tube, not an empty one.
+            if meter == nil, let frac {
+                LiquidTube(frac: frac, tint: tint, height: 9, animated: false,
+                           showsHighlight: false, usesCleanFill: true)
+            }
             // #430 parity: DETAILED tiles grow the trend graph under the bar, tinted to the metric and
             // windowed to the editor's 1-week / 2-week / 1-month choice (the Android twin). A metric with no
             // windowed series keeps a clear placeholder of the same height so every tile in a detailed row
             // stays equal-height with its bars aligned.
-            if keyMetricsDetailed {
+            if keyMetricsDetailed && showsSpark {
                 let spark = key.map { windowedSpark($0) } ?? []
                 if spark.count >= 2 {
                     Sparkline(values: spark,
@@ -2255,6 +2343,7 @@ struct LiquidTodayView: View {
         fitnessAge = nFitnessAge
         vo2max = nVo2max
         vo2maxEstimator = nVo2?.estimator
+        vo2maxPrior = nVo2?.prior
         vitality = nVitality
         stepsEst = nStepsEst
         importedStepsDay = nImportedStepsDay
@@ -2281,12 +2370,12 @@ struct LiquidTodayView: View {
         loadingDeferred = true
         defer { loadingDeferred = false }
         let prof = profile.userProfile
-        let nNetEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
-                                                  lookback: selectedDayOffset + 2, profile: prof).first
-        var nNetPeriod: (week: EnergySummary, month: EnergySummary)?
+        let prevKey = Repository.localDayKey(Calendar.current.date(byAdding: .day, value: -1, to: selectedLogicalDay) ?? selectedLogicalDay)
+        let twoDays = await repo.energyDays(from: prevKey, to: selectedDayKey, lookback: selectedDayOffset + 3, profile: prof)
+        let nNetEnergyDay = twoDays.last, nNetEnergyPrev = twoDays.count > 1 ? twoDays.first : nil
+        var nNetPeriod: EnergyPeriodSummaries?
         if keyMetricsRaw.contains("netEnergy7d") || keyMetricsRaw.contains("netEnergy30d") {
-            let p = await repo.energyPeriodSummaries(profile: prof)
-            nNetPeriod = (p.week, p.month)
+            nNetPeriod = await repo.energyPeriodSummaries(profile: prof)
         }
         let nDetected: [DetectedWorkout] = autoDetectEnabled ? await repo.autoDetectCandidates() : []
         // Bumps workoutSeq only when it scored a row; each startTs is tried once per launch, so it cannot loop.
@@ -2300,6 +2389,7 @@ struct LiquidTodayView: View {
         let nSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
         if Task.isCancelled { return }
         netEnergyDay = nNetEnergyDay
+        netEnergyPrev = nNetEnergyPrev
         if let p = nNetPeriod { netPeriod = p }
         detected = nDetected
         sleepRowSpan = nSpan
@@ -2407,7 +2497,7 @@ struct LiquidTodayView: View {
     // tile, card and the detail it taps to. Mirrors the steps precedence above.
     // Netto: the Netto burn first, so this tile and Net Energy (0 eaten − burned) always show the same burn.
     private var caloriesCount: Double? {
-        TodayValues.calories(netBurned: netEnergyDay?.burned, imported: importedActiveKcalDay, onDevice: displayDay?.activeKcalEst)
+        TodayValues.calories(netBurned: netTodayDay?.burned, imported: importedActiveKcalDay, onDevice: displayDay?.activeKcalEst)
     }
 
     private var caloriesDetailMetric: MetricDescriptor? {

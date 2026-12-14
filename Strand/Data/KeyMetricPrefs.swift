@@ -57,10 +57,18 @@ enum KeyMetric: String, CaseIterable, Identifiable {
         // Same short label the sibling "Your Cards" tile (`DashboardCard.skinTemp`) already uses —
         // reuses its translation key rather than adding a new "Skin Temperature" one for this tile.
         case .skinTemp:    return String(localized: "Skin Temp")
-        case .netEnergy:   return String(localized: "Net Energy")
-        case .netEnergyWeek:  return String(localized: "Net Energy this week")
-        case .netEnergyMonth: return String(localized: "Net Energy this month")
+        case .netEnergy:   return String(localized: "Net today")
+        case .netEnergyWeek:  return String(localized: "Net week")
+        case .netEnergyMonth: return String(localized: "Net month")
         case .vo2max:      return String(localized: "VO₂ Max")
+        }
+    }
+
+    /// Whether the tile draws a trend sparkline in detailed mode; the Netto totals and VO₂ Max have no series of their own quantity.
+    var drawsSpark: Bool {
+        switch self {
+        case .calories, .netEnergy, .netEnergyWeek, .netEnergyMonth, .vo2max: return false
+        default: return true
         }
     }
 

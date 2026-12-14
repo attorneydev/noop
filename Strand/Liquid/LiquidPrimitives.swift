@@ -581,6 +581,8 @@ struct LiquidScoreGauge: View {
     var tapPassesThrough: Bool = false
 
     @State private var shown: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var motion = NoopMotionState.shared
 
     private var frac: Double? { score.map { max(0, min(1, $0 / maxValue)) } }
     private var centerFont: Font { StrandFont.rounded(diameter * 22 / Self.homeHeroDiameter) }   // Netto: was 26
@@ -617,7 +619,12 @@ struct LiquidScoreGauge: View {
     }
 
     private func rollTo(_ v: Double?) {
-        guard let v else { shown = 0; return }
-        withAnimation(.easeOut(duration: 0.9)) { shown = v }
+        // Reduce Motion (or the app's own quiet mode) snaps to the value instead of rolling up to it.
+        guard let v, !motion.poseStill(reduceMotion) else {
+            var tx = Transaction(); tx.disablesAnimations = true
+            withTransaction(tx) { shown = v ?? 0 }
+            return
+        }
+        withAnimation(StrandMotion.drawIn) { shown = v }
     }
 }

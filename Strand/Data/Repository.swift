@@ -3704,10 +3704,24 @@ final class Repository: ObservableObject {
 
     /// The ONE VO₂max readout: newest banked `vo2max_est` with the method persisted at compute time. The
     /// Health hero, the Key Metrics tile and the "Your Cards" tile all read this, so they cannot disagree.
-    func latestVO2max() async -> (value: Double, estimator: Vo2MaxEstimator?)? {
-        guard let latest = await resolvedSeries(key: "vo2max_est", source: "my-whoop").points.last else { return nil }
-        let tag = await scoreProvenanceTag(resolvedSource: latest.source, day: latest.day, metricKey: "vo2max_est")
-        return (latest.value, tag.flatMap { Vo2MaxEstimator(rawValue: $0) })
+    /// `prior` is the newest point 28-42 days before the latest, kept only when it was computed by the same
+    /// estimator (a method switch is not a trend); both values stay unrounded.
+    func latestVO2max() async -> (value: Double, estimator: Vo2MaxEstimator?, prior: Double?)? {
+        let pts = await resolvedSeries(key: "vo2max_est", source: "my-whoop").points
+        guard let latest = pts.last else { return nil }
+        func estimator(_ p: ResolvedMetricPoint) async -> Vo2MaxEstimator? {
+            await scoreProvenanceTag(resolvedSource: p.source, day: p.day, metricKey: "vo2max_est")
+                .flatMap { Vo2MaxEstimator(rawValue: $0) }
+        }
+        let method = await estimator(latest)
+        var prior: Double?
+        if let end = Self.dayFormatter.date(from: latest.day) {
+            let lo = Self.dayString(end.addingTimeInterval(-42 * 86_400)), hi = Self.dayString(end.addingTimeInterval(-28 * 86_400))
+            if let p = pts.last(where: { $0.day >= lo && $0.day <= hi }), method != nil, await estimator(p) == method {
+                prior = p.value
+            }
+        }
+        return (latest.value, method, prior)
     }
 
     /// Resolved-zone cache: key -> (set, resolvedAt). Short TTL so a fresh night / workout shows up.
