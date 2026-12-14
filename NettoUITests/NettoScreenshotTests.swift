@@ -75,9 +75,9 @@ final class NettoScreenshotTests: XCTestCase {
     /// Pull-to-refresh on Today: drag down from the top, then capture the status line as it runs and after.
     func testPullRefresh() {
         let app = launch()
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
-        Thread.sleep(forTimeInterval: 0.6)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
         shot("pull-1")
         Thread.sleep(forTimeInterval: 3)
         shot("pull-2")
