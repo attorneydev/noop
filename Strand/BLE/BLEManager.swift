@@ -1533,7 +1533,12 @@ public final class BLEManager: NSObject, ObservableObject {
                                 connectionLog: { [weak self] s in self?.state.append(log: s, domain: .connection) },
                                 // UNIVERSAL clock-drift: bank the strap's historical layout so the export's
                                 // universal clock-drift line is firmware-aware on every export. Unconditional.
-                                firmwareLayout: { [weak self] v in self?.state.setStrapFirmwareLayout(v) })
+                                firmwareLayout: { [weak self] v in self?.state.setStrapFirmwareLayout(v) },
+                                onNewestRecord: { [weak self] ts in
+                                    guard let self, self.state.backfilling else { return }
+                                    let d = Date(timeIntervalSince1970: TimeInterval(ts))
+                                    if d > (self.state.backfillReachedAt ?? .distantPast) { self.state.backfillReachedAt = d }
+                                })
         // Strand: no server uploader/sync — all data stays on-device.
 
         // Retro-decode: when the decoder gains a historical layout (e.g. WHOOP 4.0 v25), re-run every
@@ -2594,6 +2599,8 @@ public final class BLEManager: NSObject, ObservableObject {
         backfilling = true
         state.backfilling = true
         state.syncChunksThisSession = 0
+        // Keep the reached time across auto-continue re-kicks of the same burst; a fresh offload starts blank.
+        if consecutiveAutoContinues == 0 { state.backfillReachedAt = nil }
         state.rejectedFramesThisSession = 0
         state.rejectedFramesUnarchived = 0
         state.decodedChunksThisSession = 0
@@ -6360,6 +6367,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         state.backfilling = false
         state.historyPendingSync = false   // #1164: a stale "pending" must not outlive the link
         state.syncChunksThisSession = 0
+        state.backfillReachedAt = nil
         // A mid-sync disconnect bypasses exitBackfilling, so clear the reject counters here too —
         // otherwise a stale non-zero count survives until the next beginBackfill. (#77/#91)
         state.rejectedFramesThisSession = 0

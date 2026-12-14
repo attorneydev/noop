@@ -278,6 +278,9 @@ final class Backfiller {
     /// on EVERY export, not only in Connection mode. Called UNCONDITIONALLY (it is observability, not gated)
     /// once per distinct layout this session. Default nil (inert) so tests / non-prod inits are untouched.
     private let firmwareLayout: ((Int) -> Void)?
+    /// Newest record timestamp (unix s) the offload itself just persisted in a chunk, so the UI can say how far the
+    /// backlog has been drained. Read-only observability; nil in tests / non-prod inits.
+    private let onNewestRecord: ((Int) -> Void)?
 
     init(store: BackfillStoreWriting,
          deviceId: String,
@@ -292,6 +295,7 @@ final class Backfiller {
          connectionActive: @escaping () -> Bool = { false },
          connectionLog: ((String) -> Void)? = nil,
          firmwareLayout: ((Int) -> Void)? = nil,
+         onNewestRecord: ((Int) -> Void)? = nil,
          // The default (prod) Extractor reads the opt-in HR-from-PPG sub-lag interpolation flag (Test Centre →
          // Experimental algorithms) at decode time and threads it into the pure decoder, so the pure package
          // never reaches for UserDefaults. Default OFF = byte-identical to today. Tests inject their own seam.
@@ -308,6 +312,7 @@ final class Backfiller {
         self.rejectedSink = rejectedSink
         self.onChunk = onChunk
         self.connectionActive = connectionActive
+        self.onNewestRecord = onNewestRecord
         self.connectionLog = connectionLog
         self.firmwareLayout = firmwareLayout
         self.extract = extract
@@ -876,6 +881,10 @@ final class Backfiller {
             do {
                 counts = try await store.insert(decoded, deviceId: deviceId)
                 onBankedOffload(counts)
+                // Clock-unlatched records (1970/71) must not read as "data up to 1970": only plausible dates count.
+                if let newest = (decoded.hr.map(\.ts) + decoded.gravity.map(\.ts)).max(), newest >= 946_684_800 {
+                    onNewestRecord?(newest)
+                }
             } catch {
                 // Diag (#601): the decoded rows couldn't be written — this is the "history stalls but live HR
                 // works" class. We return WITHOUT acking so the strap keeps this chunk and re-sends it next

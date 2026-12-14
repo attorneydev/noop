@@ -124,24 +124,15 @@ struct WorkoutDetailView: View {
             }
             routeCard
         }
+        #if os(iOS)
+        // Shared top-right X (safe-area inset, no toolbar so iOS 26 adds no glass capsule); Edit lives in the header.
+        .noopSheetClose()
+        #else
         .toolbar {
-            // Dismiss: the shared small X on iOS (the bar stays for the Edit menu), Done on macOS.
-            ToolbarItem(placement: .cancellationAction) {
-                #if os(iOS)
-                NoopSheetCloseButton { dismiss() }
-                #else
-                Button("Done") { dismiss() }
-                #endif
-            }
-            if canEditTime {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu("Edit") {
-                        Button("Activity type") { showSportPicker = true }
-                        Button("Time") { showEditTime = true }.disabled(tooOldToRetime)
-                    }
-                }
-            }
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            if canEditTime { ToolbarItem(placement: .primaryAction) { editMenu } }
         }
+        #endif
         .workoutSelectionCover(isPresented: $showSportPicker) {
             StartWorkoutSheet(title: String(localized: "Activity type"),
                               subtitle: String(localized: "Pick the activity this session was."),
@@ -366,6 +357,15 @@ struct WorkoutDetailView: View {
 
     // MARK: - Header
 
+    private var editMenu: some View {
+        Menu {
+            Button("Activity type") { showSportPicker = true }
+            Button("Time") { showEditTime = true }.disabled(tooOldToRetime)
+        } label: {
+            Label("Edit", systemImage: "ellipsis")
+        }
+    }
+
     private var headerCard: some View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
@@ -399,6 +399,14 @@ struct WorkoutDetailView: View {
                 .font(StrandFont.number(15))
                 .foregroundStyle(StrandPalette.effortColor)
             }
+            #if os(iOS)
+            if canEditTime {
+                editMenu
+                    .labelStyle(.iconOnly)
+                    .menuStyle(.borderlessButton)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+            #endif
         }
     }
 
@@ -727,7 +735,7 @@ struct WorkoutDetailView: View {
                         }
                         Text(zonesFromImport
                              ? "WHOOP's imported per-zone split for this session."
-                             : "Time in each %HRmax zone, derived from the strap's heart rate over this window (approximate).")
+                             : "Time in each of your heart-rate zones (from your resting and max heart rate), from the strap's heart rate over this window.")
                             .font(StrandFont.footnote)
                             .foregroundStyle(StrandPalette.textTertiary)
                     }

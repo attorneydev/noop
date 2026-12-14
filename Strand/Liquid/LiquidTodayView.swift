@@ -2621,22 +2621,19 @@ private struct HeroScoreCell: View {
 
 /// "Catching up on strap data" line, shown only while a history offload is really running, then
 /// "Up to date · HH:mm" for a few seconds. A LiveState-isolated leaf so Today's body never observes it.
-/// Claims only what LiveState provides: a chunk COUNT and the connect-time page backlog. The strap never
-/// reveals a total, so there is no percent or hours-behind figure. Rides the shared debounce so the gap
+/// Claims only what LiveState provides: a chunk COUNT, the connect-time page backlog and the newest record the
+/// offload itself has written (`backfillReachedAt`, never live HR). The strap never reveals a total, so no percent. Rides the shared debounce so the gap
 /// between two chunks does not flicker it. An offload that ended in `lastSyncError` shows no "up to date".
 private struct LiquidCatchUpLine: View {
     @EnvironmentObject var live: LiveState
-    @EnvironmentObject var repo: Repository
     let hidden: Bool
     let onChange: (Bool) async -> Void
     @State private var active = false
     @State private var doneText: String?
-    /// Newest stored strap HR sample, read when a run starts and per chunk; nil falls back to the chunk wording.
-    @State private var dataUpTo: Date?
 
     private var activeText: String {
         let n = live.syncChunksThisSession
-        if let up = SyncActivityCopy.catchUp(dataUpTo: dataUpTo, now: Date()) {
+        if let up = SyncActivityCopy.catchUp(dataUpTo: live.backfillReachedAt, now: Date()) {
             var t = up.status
             if let b = up.behind { t += " · " + b }
             if n > 0 { t += " · " + String(localized: "\(n) chunks") }
@@ -2675,10 +2672,6 @@ private struct LiquidCatchUpLine: View {
             }
         }
         .animation(.easeOut(duration: 0.22), value: active)
-        .task(id: active ? live.syncChunksThisSession : -1) {
-            guard active else { dataUpTo = nil; return }
-            dataUpTo = await repo.latestHrSampleDate()
-        }
     }
 }
 

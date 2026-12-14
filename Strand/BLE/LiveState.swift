@@ -579,6 +579,9 @@ public final class LiveState: ObservableObject {
     /// Chunks acked during the current offload session — an honest progress signal (total pending is
     /// unknowable from the protocol, so a count, never a percent).
     @Published public var syncChunksThisSession: Int = 0
+    /// Newest record timestamp the OFFLOAD has persisted in the current backfill (not live HR, which is also stored
+    /// and would read as "now"). nil until the first chunk lands; reset when a backfill starts or the link drops.
+    @Published public var backfillReachedAt: Date?
 
     /// Undecodable HISTORICAL_DATA record frames seen this offload session whose raw bytes WERE
     /// preserved to the on-device archive (#77 / #91). Drives the honest "saved on this Mac" sync
