@@ -665,15 +665,23 @@ struct LiquidTodayView: View {
             .disabled(selectedDayOffset >= earliestDayOffset)
             .accessibilityLabel("Previous day")
             Button { showDayPicker = true } label: {
-                Text(compactDayLine)
-                    .font(StrandFont.rounded(16).weight(.semibold))
-                    .foregroundStyle(StrandPalette.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .shadow(color: .black.opacity(0.4), radius: 8, y: 1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .contentShape(Rectangle())
+                // Netto: date on top, "Today"/"Yesterday" under it, so the full date fits on narrow phones.
+                VStack(spacing: 0) {
+                    Text(compactDate)
+                        .font(StrandFont.rounded(16).weight(.semibold))
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    if selectedDayOffset <= 1 {
+                        Text(dayTitle)
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textSecondary)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .shadow(color: .black.opacity(0.4), radius: 8, y: 1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(dayTitle). Tap to pick a day, swipe to change day.")
@@ -2424,12 +2432,10 @@ struct LiquidTodayView: View {
     }
 
 
-    /// One-line header text: "Today · Sat 13 Dec" / "Yesterday · Fri 12 Dec", or just "Thu 11 Dec" for older
-    /// days (the weekday is already in the date, so `dayTitle` is not repeated).
-    private var compactDayLine: String {
-        let date = selectedLogicalDay.formatted(
+    /// Header date, e.g. "Sat 13 Dec"; "Today"/"Yesterday" (`dayTitle`) sits on its own line under it.
+    private var compactDate: String {
+        selectedLogicalDay.formatted(
             .dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppLanguage.activeLocale))
-        return selectedDayOffset <= 1 ? "\(dayTitle) · \(date)" : date
     }
 
     private var dateLine: String {
