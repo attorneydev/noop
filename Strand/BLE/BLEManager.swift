@@ -1257,6 +1257,10 @@ public final class BLEManager: NSObject, ObservableObject {
     /// probing a #617-paused link costs one bounded cycle and self-heals the same way); nil whenever the
     /// pause clears. Never persisted.
     private var bondLoopPausedAt: Date?
+    /// True once a standing connect has been parked for the CURRENT pause. A pause that trips while the link
+    /// is still up (or earlier in the same disconnect callback) cannot park yet; until one is parked the
+    /// first eligible call is exempt from the re-park floor, so a trip never leaves nothing outstanding.
+    private var bondLoopStandingConnectParked = false
     /// NotificationCenter token for the app-foreground salvage probe (installForegroundSalvageProbe).
     private var foregroundSalvageObserver: NSObjectProtocol?
     /// Multi-WHOOP stale-pin recovery (#52). Consecutive "Encryption/Authentication is insufficient" bond
@@ -1952,13 +1956,14 @@ public final class BLEManager: NSObject, ObservableObject {
     /// `bondLoopPausedAt` so a strap that is reachable and still refusing gets one attempt per window
     /// rather than a connect/refuse spin.
     func standingConnectWhilePausedIfDue(now: Date = Date(), justTripped: Bool = false) {
-        let since = justTripped ? nil : bondLoopPausedAt.map { now.timeIntervalSince($0) }
+        let since = (justTripped || !bondLoopStandingConnectParked) ? nil : bondLoopPausedAt.map { now.timeIntervalSince($0) }
         guard BLEManager.shouldStandingConnectWhilePaused(
             pausedForBondLoop: autoReconnectPausedForBondLoop,
             connected: state.connected,
             intentionalDisconnect: intentionalDisconnect,
             secondsSincePauseTripped: since) else { return }
         bondLoopPausedAt = now
+        bondLoopStandingConnectParked = true
         log("Bond-loop pause: parking a standing connect so the strap is claimed the moment it is reachable (#1539) - the give-up stays latched")
         issueStandingConnect(whilePausedForBondLoop: true)
     }
@@ -6099,6 +6104,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
             log(BondRefusalGiveUp.helloSuppressedEpitaph(refusals: bondGiveUp.refusals, opaqueId: opaque))
         } else {
             autoReconnectPausedForBondLoop = true
+            bondLoopStandingConnectParked = false
             bondLoopPausedAt = Date()   // starts the #78 hole-4 salvage-probe floor
             // #1539: park the connect in the same breath as the pause, so this can end while backgrounded.
             standingConnectWhilePausedIfDue(justTripped: true)
@@ -6239,6 +6245,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
             // Connect (connect()) or a genuine bond re-arms it. We do NOT touch the bond/parse path — the bond
             // is real; the stale OS pairing is the problem, which the guide tells the user how to clear.
             autoReconnectPausedForBondLoop = true
+            bondLoopStandingConnectParked = false
             bondLoopPausedAt = Date()   // the #78 hole-4 salvage probe covers this pause too (one bounded cycle)
             // #1539: arm the parked connect in the same breath as the pause. The salvage probe only fires on
             // app-foreground, so without this a pause tripped with the phone in a pocket strands the strap
