@@ -240,6 +240,13 @@ final class AppModel: ObservableObject {
         get { liveBPM.value }
         set { liveBPM.value = newValue }
     }
+    /// Today's resolved personal zones (see `Repository.zoneSet`); nil until first resolved.
+    @Published private(set) var resolvedZoneSet: HRZoneSet?
+    /// Zones for live displays: the resolved set, or the profile's conventional set until it arrives.
+    var zoneSet: HRZoneSet { resolvedZoneSet ?? profile.hrZoneSet }
+    func refreshZoneSet() async {
+        resolvedZoneSet = await repo.zoneSet(asOfDay: Repository.localDayKey(Date()), profile: profile)
+    }
     private var hrWindow: [(t: Date, v: Double)] = []
     private var hrCancellables = Set<AnyCancellable>()
     /// Drives the READ spine off the registry's active device (#814 HIGH-1). A Devices-screen
@@ -830,6 +837,7 @@ final class AppModel: ObservableObject {
     /// building; End scores + saves it under this sport. Confirms with a single buzz. (#519)
     func startWorkout(sport: String = WorkoutCatalog.defaultSportName) {
         guard activeWorkout == nil else { return }
+        Task { await refreshZoneSet() }
         lastWorkout = nil
         let name = sport.trimmingCharacters(in: .whitespaces)
         let resolved = name.isEmpty ? WorkoutCatalog.defaultSportName : name
@@ -1406,6 +1414,7 @@ final class AppModel: ObservableObject {
     /// keep-alive re-arm goes through `ble.startRealtime()` directly, NOT here, so steady-state is
     /// untouched. Each surface must balance this with exactly one `stopRealtimeHR()` on disappear.
     func startRealtimeHR() {
+        Task { await refreshZoneSet() }
         if realtimeWanters == 0 {
             resetSmoothing()
             ble.startRealtime()
@@ -1894,7 +1903,7 @@ final class AppModel: ObservableObject {
         guard profile.hrMax > 0 else { return }
         // #531: route the haptic coach through the profile's effective zone set (personalized when set,
         // conventional %HRmax otherwise) instead of hardcoded percentage bands.
-        let zone = profile.hrZoneSet.zoneNumber(forBPM: Double(hr))
+        let zone = zoneSet.zoneNumber(forBPM: Double(hr))
         defer { lastCoachZone = zone }
         guard lastCoachZone != -1, zone != lastCoachZone else { return }
         if zone == 5, lastCoachZone < 5 { buzz(loops: 3) }          // entered max , ease off

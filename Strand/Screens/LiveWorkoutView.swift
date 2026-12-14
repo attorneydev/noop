@@ -39,7 +39,7 @@ struct LiveWorkoutView: View {
     @State private var showEndConfirm = false
     @State private var showDeleteConfirm = false
 
-    private var zoneSet: HRZoneSet { model.profile.hrZoneSet }
+    private var zoneSet: HRZoneSet { model.zoneSet }
     private var zone: Int { model.bpm.map { zoneSet.zoneNumber(forBPM: Double($0)) } ?? 0 }
 
     var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }

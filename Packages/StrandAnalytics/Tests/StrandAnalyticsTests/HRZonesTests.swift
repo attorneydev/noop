@@ -125,4 +125,48 @@ final class HRZonesTests: XCTestCase {
                           "a huge inter-sample gap must be capped at the median, not credited in full")
         XCTAssertEqual(tiz.seconds(inZone: 1), tiz.total, accuracy: 1e-9)  // all of it is zone 1
     }
+
+    // MARK: - Heart-rate-reserve zones
+
+    private func nights(_ values: [Double], endingOn day: String = "2026-12-13") -> [(day: String, value: Double)] {
+        values.enumerated().map { (HRZones.shiftDay(day, by: -$0.offset)!, $0.element) }
+    }
+
+    func testReserveZonesMatchWhoopScreenshot() {
+        let z = HRZones.reserveZones(maxHR: 188, restingHR: 52.7)
+        XCTAssertEqual(z.zones.map(\.lower), [106, 133, 147, 160, 174])
+        XCTAssertEqual(z.source, "reserve")
+        XCTAssertEqual(z.zoneNumber(forBPM: 105), 0)
+    }
+
+    func testReserveZonesFallBackWhenReserveNarrow() {
+        let z = HRZones.reserveZones(maxHR: 150, restingHR: 135)
+        XCTAssertEqual(z.zones.first?.lower, 75)
+    }
+
+    func testReserveZonesCustomWins() {
+        let z = HRZones.reserveZones(maxHR: 188, restingHR: 52, customLowerBounds: [90, 100, 110, 120, 130])
+        XCTAssertEqual(z.zones.map(\.lower), [90, 100, 110, 120, 130])
+    }
+
+    func testRestingHRMedianWindowAndMinimum() {
+        XCTAssertNil(HRZones.zoneRestingHR(nightly: nights([50, 52]), asOfDay: "2026-12-13"))
+        // an 80 outlier night and an invalid 20 do not move the median
+        let r = HRZones.zoneRestingHR(nightly: nights([52, 80, 51, 20, 53, 52, 50]), asOfDay: "2026-12-13")
+        XCTAssertEqual(r, 52)
+        // nights older than 30 days are ignored
+        XCTAssertNil(HRZones.zoneRestingHR(nightly: nights([50, 50, 50], endingOn: "2026-10-01"), asOfDay: "2026-12-13"))
+    }
+
+    func testMaxHRTanakaOverrideAndOutlier() {
+        let peaks: [(day: String, maxHR: Double)] = [("2026-12-01", 185), ("2026-11-20", 180), ("2026-10-01", 230)]
+        XCTAssertEqual(HRZones.zoneMaxHR(age: 28, override: nil, workoutPeaks: peaks, asOfDay: "2026-12-13").maxHR, 188)
+        XCTAssertEqual(HRZones.zoneMaxHR(age: 28, override: 195, workoutPeaks: peaks, asOfDay: "2026-12-13").source, "manual")
+        // second-highest day (192) exceeds Tanaka; the single 230 artifact and a lone peak are ignored
+        let high: [(day: String, maxHR: Double)] = [("2026-12-01", 195), ("2026-11-20", 192), ("2026-10-01", 230)]
+        let r = HRZones.zoneMaxHR(age: 28, override: nil, workoutPeaks: high, asOfDay: "2026-12-13")
+        XCTAssertEqual(r.maxHR, 192)
+        XCTAssertEqual(r.source, "observed")
+        XCTAssertEqual(HRZones.zoneMaxHR(age: 28, override: nil, workoutPeaks: [("2026-12-01", 195)], asOfDay: "2026-12-13").maxHR, 188)
+    }
 }

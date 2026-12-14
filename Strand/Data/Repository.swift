@@ -3666,6 +3666,49 @@ final class Repository: ObservableObject {
         return await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000).map(\.bpm).min()
     }
 
+    /// Resolved-zone cache: key -> (set, resolvedAt). Short TTL so a fresh night / workout shows up.
+    private var zoneSetCache: [String: (set: HRZoneSet, at: Date)] = [:]
+
+    /// The single display-zone resolver: personal heart-rate-reserve zones as of `asOfDay` (the workout's
+    /// local day, or today for live views). Custom BPM thresholds win; with too few nights the resting HR
+    /// defaults to 60. Fork-only (no Android twin). Strain math (StrainScorer) is deliberately untouched.
+    func zoneSet(asOfDay: String, profile: ProfileStore) async -> HRZoneSet {
+        let age = Double(profile.age), override = profile.hrMaxOverride
+        let custom = profile.customHRZoneLowerBounds
+        let cacheKey = "\(asOfDay)|\(age)|\(override)|\(custom ?? [])"
+        if let hit = zoneSetCache[cacheKey], Date().timeIntervalSince(hit.at) < 600 { return hit.set }
+        var nightly: [(day: String, value: Double)] = []
+        var peaks: [(day: String, maxHR: Double)] = []
+        if let store = await ensureStore(), let end = Self.dayFormatter.date(from: asOfDay) {
+            let from = Self.dayString(end.addingTimeInterval(-40 * 86_400))
+            var byDay: [String: Double] = [:]
+            // Strap sleep-mean (second, so it wins) over the imported WHOOP value; never the 5-min-floor dailyMetric.restingHr.
+            for (ids, seriesKey) in [(importedReadIds, "rhr"), (computedReadIds, "rhr_primary_session")] {
+                for id in ids {
+                    for pt in (try? await store.metricSeries(deviceId: id, key: seriesKey, from: from, to: asOfDay)) ?? [] {
+                        byDay[pt.day] = pt.value
+                    }
+                }
+            }
+            nightly = byDay.map { (day: $0.key, value: $0.value) }
+            let lo = Int(end.addingTimeInterval(-366 * 86_400).timeIntervalSince1970)
+            let hi = Int(end.addingTimeInterval(2 * 86_400).timeIntervalSince1970)
+            for id in Self.workoutNamespaces(rawIds: rawPhysiologyReadIds(store: store)) {
+                for w in (try? await store.workouts(deviceId: id, from: lo, to: hi, limit: 5000)) ?? [] {
+                    if let m = w.maxHr {
+                        peaks.append((Self.localDayKey(Date(timeIntervalSince1970: TimeInterval(w.startTs))), Double(m)))
+                    }
+                }
+            }
+        }
+        let m = HRZones.zoneMaxHR(age: age, override: override > 0 ? Double(override) : nil,
+                                  workoutPeaks: peaks, asOfDay: asOfDay)
+        let r = HRZones.zoneRestingHR(nightly: nightly, asOfDay: asOfDay) ?? StrainScorer.defaultRestingHR
+        let set = HRZones.reserveZones(maxHR: m.maxHR, restingHR: r, customLowerBounds: custom)
+        zoneSetCache[cacheKey] = (set, Date())
+        return set
+    }
+
     /// Raw HR samples binned into per-zone MINUTES for a workout window, using the age-derived
     /// (Tanaka) %HRmax zones , the same display zone model `WorkoutsView` already uses for imported
     /// zone percentages, but computed here from the strap's own samples so a session WITHOUT imported

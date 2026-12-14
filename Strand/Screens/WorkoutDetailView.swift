@@ -230,6 +230,8 @@ struct WorkoutDetailView: View {
         var minutes: [Double]?
         var below = 0.0
         var fromImport = false
+        let zoneSet = await repo.zoneSet(
+            asOfDay: Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs))), profile: profile)
         if let pct = WorkoutZones.percents(row.zonesJSON) {
             let durMin = (row.durationS ?? Double(row.endTs - row.startTs)) / 60.0
             if durMin > 0 {
@@ -241,13 +243,13 @@ struct WorkoutDetailView: View {
             }
         }
         if minutes == nil, let tiz = await repo.workoutTimeInZone(from: row.startTs, to: row.endTs,
-                                                                  zoneSet: profile.hrZoneSet, source: row.source) {
+                                                                  zoneSet: zoneSet, source: row.source) {
             minutes = tiz.seconds.map { $0 / 60.0 }
             below = tiz.belowZone1
         }
 
         let hrr = await repo.workoutHeartRateRecovery(
-            from: row.startTs, to: row.endTs, maxHR: Double(profile.hrMax), source: row.source)
+            from: row.startTs, to: row.endTs, maxHR: zoneSet.maxHR, source: row.source)
 
         // Steps for an on-foot session (#398), computed at display time over the exact window so it
         // "fills in after sync": prefer the strap's own counter (MG/5.0) once it has offloaded the window,

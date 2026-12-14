@@ -168,6 +168,63 @@ public enum HRZones {
         return values
     }
 
+    /// Heart-rate-reserve (Karvonen) zone lower edges as a fraction of (max - resting): zones 1...5.
+    public static let reserveEdges: [Double] = [0.40, 0.60, 0.70, 0.80, 0.90]
+
+    /// Resting HR for zones: median of the newest (up to) 14 valid nights (35...100 bpm) within the
+    /// 30 days ending on `asOfDay` ("yyyy-MM-dd", inclusive). nil with fewer than 3 nights.
+    public static func zoneRestingHR(nightly: [(day: String, value: Double)], asOfDay: String) -> Double? {
+        guard let from = shiftDay(asOfDay, by: -29) else { return nil }
+        let recent = nightly
+            .filter { $0.day >= from && $0.day <= asOfDay && $0.value >= 35 && $0.value <= 100 }
+            .sorted { $0.day > $1.day }
+            .prefix(14).map(\.value).sorted()
+        guard recent.count >= 3 else { return nil }
+        let mid = recent.count / 2
+        return recent.count % 2 == 1 ? recent[mid] : (recent[mid - 1] + recent[mid]) / 2
+    }
+
+    /// Max HR for zones: the manual override, else max(Tanaka, second-highest per-day workout peak in
+    /// the 365 days ending on `asOfDay`), ignoring peaks above Tanaka + 15 as artifacts.
+    public static func zoneMaxHR(age: Double, override: Double?,
+                                 workoutPeaks: [(day: String, maxHR: Double)],
+                                 asOfDay: String) -> (maxHR: Double, source: String) {
+        if let o = override, o > 0 { return (o, "manual") }
+        let tanaka = tanakaMaxHR(age: age).rounded()
+        guard let from = shiftDay(asOfDay, by: -364) else { return (tanaka, "tanaka") }
+        var perDay: [String: Double] = [:]
+        for p in workoutPeaks where p.day >= from && p.day <= asOfDay && p.maxHR <= tanaka + 15 {
+            perDay[p.day] = max(perDay[p.day] ?? 0, p.maxHR)
+        }
+        let ranked = perDay.values.sorted(by: >)
+        if ranked.count >= 2, ranked[1] > tanaka { return (ranked[1], "observed") }
+        return (tanaka, "tanaka")
+    }
+
+    /// Karvonen zones: lower_k = floor(r + p_k (m - r)). Falls back to the %HRmax zones when
+    /// m - r < 20. Custom lower bounds still win (handled by `zones(maxHR:source:customLowerBounds:)`).
+    public static func reserveZones(maxHR: Double, restingHR: Double,
+                                    customLowerBounds: [Double]? = nil) -> HRZoneSet {
+        guard maxHR - restingHR >= 20 else {
+            return zones(maxHR: maxHR, source: "tanaka", customLowerBounds: customLowerBounds)
+        }
+        let lowers = reserveEdges.map { (restingHR + $0 * (maxHR - restingHR)).rounded(.down) }
+        return zones(maxHR: maxHR, source: "reserve",
+                     customLowerBounds: customLowerBounds.flatMap(validCustomLowerBounds) ?? lowers)
+    }
+
+    /// "yyyy-MM-dd" shifted by whole days (UTC calendar, so no DST drift); nil if unparseable.
+    static func shiftDay(_ day: String, by days: Int) -> String? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        guard let d = cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+              let s = cal.date(byAdding: .day, value: days, to: d) else { return nil }
+        let c = cal.dateComponents([.year, .month, .day], from: s)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+
     /// Compute time-in-zone (seconds) from a time-ordered HR stream.
     ///
     /// Each sample is credited with the duration until the next sample (the

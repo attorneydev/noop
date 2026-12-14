@@ -480,7 +480,8 @@ private struct SettingsScreen: View {
                         hrMaxField
                         Text(profile.hrMaxOverride > 0
                              ? "Manual override"
-                             : "Auto · \(profile.hrMax) bpm (Tanaka)")
+                             : "Auto · \(Int(model.zoneSet.maxHR)) bpm (\(model.zoneSet.source == "reserve" ? "zones from resting HR" : "Tanaka"))")
+                            .task { await model.refreshZoneSet() }
                             .font(StrandFont.footnote)
                             .foregroundStyle(profile.hrMaxOverride > 0
                                              ? StrandPalette.accent
