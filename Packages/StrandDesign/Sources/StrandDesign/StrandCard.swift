@@ -127,8 +127,15 @@ public struct StrandCardHover: ViewModifier {
 
 public extension View {
     /// Apply the Strand card hover lift (shadow + -1px translate + border emphasis).
+    /// A no-op on iOS: touch never hovers, and the per-card hover responder showed up as ~20% of Settings scroll
+    /// time in hit-testing on device (same reasoning as `NoopCard`).
+    @ViewBuilder
     func strandCardHover(cornerRadius: CGFloat = NoopMetrics.cardRadius) -> some View {
+        #if os(iOS)
+        self
+        #else
         modifier(StrandCardHover(cornerRadius: cornerRadius))
+        #endif
     }
 }
 
