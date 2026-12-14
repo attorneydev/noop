@@ -3501,7 +3501,7 @@ private struct LiquidStrapBatteryRow: View {
 // its chrome modifiers are iOS-only, so they are wrapped here: `topBarTrailing` + `navigationBarTitleDisplayMode`
 // don't exist on macOS, and `presentationCompactAdaptation` is an iOS phone-width concern. These keep the
 // exact iOS behaviour while giving macOS the platform-correct equivalent.
-private extension View {
+extension View {
     /// A sheet's dismiss control: the shared top-right X on iOS (`done` unused there, the X dismisses via the environment); the confirmation-action "Done" on macOS.
     @ViewBuilder func liquidSheetDoneChrome(done: @escaping () -> Void) -> some View {
         #if os(iOS)
