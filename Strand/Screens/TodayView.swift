@@ -3782,7 +3782,7 @@ struct TodayView: View {
         let at = sleepToday.map { Date(timeIntervalSince1970: TimeInterval($0.endTs)) }
             ?? hrPoints.first?.date
         guard let date = at else { return nil }
-        return .init(date: date, label: String(localized: "\(Int(rec.rounded()))% Charge"),
+        return .init(date: date, label: String(localized: "\(Int(rec.rounded())) Charge"),
                      color: StrandPalette.recoveryColor(rec), alignment: .leading)
     }
 
@@ -3934,9 +3934,9 @@ struct TodayView: View {
             let carried = lastScoredCharge
             StatTile(
                 label: "Charge",
-                value: d?.recovery.map { "\(Int($0.rounded()))%" }
+                value: d?.recovery.map { "\(Int($0.rounded()))" }
                     ?? recoveryCalibration.map { "\($0)/\(Baselines.minNightsSeed)" }
-                    ?? carried.map { "\(Int($0.value.rounded()))%" } ?? "—",
+                    ?? carried.map { "\(Int($0.value.rounded()))" } ?? "—",
                 // Component 2: never a bare blank, when there's no number, no calibration count and
                 // nothing to carry, the caption states the honest "Needs the strap" rather than nothing.
                 caption: d?.recovery.map { StrandPalette.recoveryState($0).capitalized }
@@ -3975,7 +3975,7 @@ struct TodayView: View {
             // keeps its sleep-duration / efficiency caption.
             StatTile(
                 label: "Rest",
-                value: restScore.map { "\(Int($0.rounded()))%" } ?? "—",
+                value: restScore.map { "\(Int($0.rounded()))" } ?? "—",
                 // Component 2: a scored day shows its duration/efficiency caption; an unscored TODAY shows
                 // the "building" hint; a past day with no Rest falls to the honest "Needs the strap" rather
                 // than a bare blank, so the tile always carries a state.

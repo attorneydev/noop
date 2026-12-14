@@ -143,4 +143,33 @@ final class NettoScreenshotTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         shot("banner-two-rows")
     }
+
+    /// Charge page: opens from the hero on NETTO_DAY (default 2026-12-13, a NOOP-scored day), then steps back
+    /// one day at a time (12-12, then 12-11, a WHOOP import) with the page's own day bar.
+    func testChargeDetail() {
+        let day = env["NETTO_DAY"] ?? "2026-12-13"
+        let app = launch(["-nettoDay", day])
+        let ring = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
+        _ = ring.waitForExistence(timeout: 10)
+        shot("charge-0-today-hero")
+        // The ring sits at the centre of the hero card, 20% down: tap by coordinate (the gauge hit-tests oddly in XCUI).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.204)).tap()
+        if !app.staticTexts["Trend & history"].waitForExistence(timeout: 6) {
+            let a = XCTAttachment(string: app.debugDescription); a.name = "tree"; a.lifetime = .keepAlways; add(a)
+            let r = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Charge'")).firstMatch
+            if r.exists { r.press(forDuration: 0.1) }
+        }
+        Thread.sleep(forTimeInterval: 4)
+        shot("charge-1-\(day)")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        shot("charge-1b-scrolled")
+        app.swipeDown()
+        let prev = app.buttons["Previous day"]
+        for n in 2...3 {
+            prev.tap()
+            Thread.sleep(forTimeInterval: 4)
+            shot("charge-\(n)-back-\(n - 1)")
+        }
+    }
 }

@@ -150,7 +150,6 @@ struct LiquidTodayView: View {
 
     // day navigation (0 = today, 1 = yesterday, …)
     @State private var selectedDayOffset = 0
-    @State private var showDayPicker = false
     @State private var heartRateCardFrame: CGRect = .null
     private static let daySwipeSpace = "liquidTodayDaySwipeSpace"
 
@@ -302,30 +301,6 @@ struct LiquidTodayView: View {
     private var earliestDayOffset: Int {
         Self.maxDayOffset(earliestDayKey: repo.freshness.earliestDay,
                           todayKey: Repository.logicalDayKey(Date()))
-    }
-    /// The big header title: Today / Yesterday / weekday for older days.
-    private var dayTitle: String {
-        switch selectedDayOffset {
-        // #1013: these must localize — the header showed English "Today"/"Yesterday"/weekday even when the
-        // system UI (tab bar etc.) was another language. "Today"/"Yesterday" go through String(localized:)
-        // (matching the classic TodayView.dayNavLabel), and the weekday name is formatted in the user's
-        // locale, not the en_US_POSIX one used only for machine day-keys.
-        case 0: return String(localized: "Today")
-        case 1: return String(localized: "Yesterday")
-        default:
-            return selectedLogicalDay.formatted(.dateTime.weekday(.wide).locale(AppLanguage.activeLocale))
-        }
-    }
-    /// Two-way binding for the graphical calendar: reads the shown day, writes back an offset.
-    private var dayPickerBinding: Binding<Date> {
-        Binding(
-            get: { selectedLogicalDay },
-            set: { newValue in
-                selectedDayOffset = Self.pickedDayOffset(pickedDate: newValue,
-                                                         anchorLogicalDay: Repository.logicalDay(Date()))
-                showDayPicker = false
-            }
-        )
     }
     /// Horizontal swipe between days (right = older, left = newer — `TodayView.daySwipeDelta`, #2378),
     /// clamped to [today, earliest].
@@ -704,69 +679,7 @@ struct LiquidTodayView: View {
 
     /// Day navigation: chevron (older) · tappable date with the calendar popover · chevron (newer).
     private var dayNavRow: some View {
-        HStack(spacing: 0) {
-            Button {
-                withAnimation(StrandMotion.interactive) {
-                    selectedDayOffset = Self.clampedDayOffset(current: selectedDayOffset, delta: 1,
-                                                              maxOffset: earliestDayOffset)
-                }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 30, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(selectedDayOffset >= earliestDayOffset ? StrandPalette.textTertiary : StrandPalette.textPrimary)
-            .disabled(selectedDayOffset >= earliestDayOffset)
-            .accessibilityLabel("Previous day")
-            Button { showDayPicker = true } label: {
-                // Netto: date on top, "Today"/"Yesterday" under it, so the full date fits on narrow phones.
-                VStack(spacing: 0) {
-                    Text(compactDate)
-                        .font(StrandFont.rounded(16).weight(.semibold))
-                        .foregroundStyle(StrandPalette.textPrimary)
-                    if selectedDayOffset <= 1 {
-                        Text(dayTitle)
-                            .font(StrandFont.caption)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                    }
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .shadow(color: .black.opacity(0.4), radius: 8, y: 1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(dayTitle). Tap to pick a day, swipe to change day.")
-            .popover(isPresented: $showDayPicker) {
-                DatePicker("", selection: dayPickerBinding, in: ...Repository.logicalDay(Date()),
-                           displayedComponents: [.date])
-                    .datePickerStyle(.graphical)
-                    .labelsHidden()
-                    .padding(12)
-                    .frame(minWidth: 320, minHeight: 360)
-                    .liquidPopoverAdaptation()
-            }
-            Button {
-                withAnimation(StrandMotion.interactive) {
-                    selectedDayOffset = Self.clampedDayOffset(current: selectedDayOffset, delta: -1,
-                                                              maxOffset: earliestDayOffset)
-                }
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 30, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(selectedDayOffset <= 0 ? StrandPalette.textTertiary : StrandPalette.textPrimary)
-            .disabled(selectedDayOffset <= 0)
-            .accessibilityLabel("Next day")
-        }
-        .frame(maxWidth: .infinity)
+        DayNavigator(offset: $selectedDayOffset, maxOffset: earliestDayOffset)
     }
 
     private var scene: some View {
@@ -833,7 +746,7 @@ struct LiquidTodayView: View {
             HeroScoreCell(label: String(localized: "Charge"), score: chargeDisplay.pct,
                           tint: chargeDisplay.pct.map { StrandPalette.recoveryColor($0) } ?? StrandPalette.chargeColor,
                           animated: dataLoaded, onGuide: { guideSection = .charge },
-                          detailRoute: .metric(HeroRingMetric.charge))
+                          detailRoute: .charge(dayOffset: selectedDayOffset))
             // #45: the hero Effort must honour the user's Effort scale like every other Effort read-out.
             // Show the value on the chosen scale (0–100 or WHOOP 0–21) with the matching vessel max, and
             // one decimal on the compressed 0–21 axis to match the app-wide `effortDisplay` convention
@@ -1510,7 +1423,7 @@ struct LiquidTodayView: View {
             // Charge on one screen. (#543: one prior row feeds every recovery-derived read-out.) Strain below
             // stays raw, matching the Effort hero, which correctly does not carry.
             ktile(String(localized: "Recovery"), icon: keyMetricIcon(metric), "", "", StrandPalette.chargeColor, nil, key: HeroRingMetric.charge,
-                  meter: TileMeter(value: chargeDisplay.pct, format: { String(Int($0.rounded())) }))
+                  meter: TileMeter(value: chargeDisplay.pct, format: { String(Int($0.rounded())) }), opensCharge: true)
         case .effort:
             // #492: Effort is a load index (0–100 NOOP / 0–21 WHOOP), NOT a percentage, and the unit was
             // wrong on either axis. Fixed on Android and in `TodayView` at the time; THIS view kept the old
@@ -1559,7 +1472,13 @@ struct LiquidTodayView: View {
                 var lines: [TileLine] = []
             if kcal == nil { lines.append(TileLine(text: emptyTileLine)) }
             else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
-            if let y = netEnergyPrev?.burned { lines.append(TileLine(text: previousDayLine("\(Int(y.rounded())) kcal"))) }
+            if let y = netEnergyPrev?.burned {
+                // A partial today against a full yesterday is unfair: the % only for a complete past day.
+                let d = (selectedDayOffset >= 1 ? kcal : nil).flatMap {
+                    MetricDelta.format(current: $0, previous: y, goodDirection: .higher, unit: "kcal")
+                }
+                lines.append(TileLine(text: previousDayLine("\(Int(y.rounded())) kcal"), delta: d))
+            }
                 return lines
             }()
             ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(kcal), "kcal", StrandPalette.metricAmber,
@@ -1574,7 +1493,12 @@ struct LiquidTodayView: View {
                 var lines: [TileLine] = []
             if net == nil { lines.append(TileLine(text: emptyTileLine)) }
             else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
-            if let y = netEnergyPrev?.net { lines.append(TileLine(text: previousDayLine(Self.signedKcal(y) + " kcal"))) }
+            if let y = netEnergyPrev?.net {
+                let d = (selectedDayOffset >= 1 ? net : nil).flatMap {
+                    MetricDelta.format(current: $0, previous: y, goodDirection: .lower, nearZero: 50, unit: "kcal")
+                }
+                lines.append(TileLine(text: previousDayLine(Self.signedKcal(y) + " kcal"), delta: d))
+            }
                 return lines
             }()
             ktile(metric.title, icon: keyMetricIcon(metric),
@@ -1596,7 +1520,14 @@ struct LiquidTodayView: View {
             } else { lines.append(TileLine(text: emptyTileLine)) }
             if let last, let t = TodayValues.periodText(last, imperial: imperial) {
                 let v = "\(t) \(massUnit)"
-                lines.append(TileLine(text: isWeek ? String(localized: "Last week \(v)") : String(localized: "Last month \(v)")))
+                // Per counted day against the previous period's per day, never totals of unequal length.
+                let d = sum.flatMap { cur in
+                    MetricDelta.format(current: cur.netKcal / Double(cur.countedDays),
+                                       previous: last.netKcal / Double(last.countedDays),
+                                       goodDirection: .lower, nearZero: 50, unit: "kcal/day")
+                }
+                lines.append(TileLine(text: isWeek ? String(localized: "Last week \(v)") : String(localized: "Last month \(v)"),
+                                      delta: d))
             }
                 return lines
             }()
@@ -1612,12 +1543,9 @@ struct LiquidTodayView: View {
                 var lines: [TileLine] = []
             if let v = vo2max {
                 if let prior = vo2maxPrior {
-                    let d = v - prior
-                    if abs(d) < 2 { lines.append(TileLine(text: String(localized: "Steady · 4 wk"))) }
-                    else {
-                        let n = Int(abs(d).rounded())
-                        lines.append(d > 0 ? TileLine(text: String(localized: "▲ \(n) in 4 wk"), color: StrandPalette.statusPositive)
-                                           : TileLine(text: String(localized: "▼ \(n) in 4 wk"), color: StrandPalette.statusCritical))
+                    // Same coloured % as every other reference line; higher VO2 max is good.
+                    if let r = MetricDelta.format(current: v, previous: prior, goodDirection: .higher) {
+                        lines.append(TileLine(text: String(localized: "vs 4 wk ago"), delta: r))
                     }
                 }
                 lines.append(TileLine(text: vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex)))
@@ -1646,6 +1574,8 @@ struct LiquidTodayView: View {
     private struct TileLine {
         let text: String
         var color: Color = StrandPalette.textTertiary
+        /// The coloured difference against the reference this line names, shown beside it.
+        var delta: MetricDelta.Result? = nil
     }
 
     /// A score tile's value + bar, animated together by `LiquidTileMeter`.
@@ -1701,7 +1631,7 @@ struct LiquidTodayView: View {
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
                        key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil,
                        meter: TileMeter? = nil, lines: [TileLine] = [], valueColor: Color? = nil,
-                       opensEnergy: Bool = false, deferred: Bool = false, strapDependent: Bool = true,
+                       opensEnergy: Bool = false, opensCharge: Bool = false, deferred: Bool = false, strapDependent: Bool = true,
                        showsSpark: Bool = true) -> some View {
         let updating = refreshing || (strapDependent && catchingUp) || (deferred ? loadingDeferred : loadingMain)
         let displayValue = Self.tileDisplayValue(value, unit: unit)
@@ -1748,11 +1678,20 @@ struct LiquidTodayView: View {
                     .minimumScaleFactor(0.8)
             }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line.text)
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(line.color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                HStack(spacing: 5) {
+                    Text(line.text)
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(line.color)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    if let d = line.delta {
+                        Text(d.text)
+                            .font(StrandFont.footnote.weight(.semibold))
+                            .foregroundStyle(d.tone.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
             }
             // A bar only where there is a fraction to draw: no fraction means no tube, not an empty one.
             if meter == nil, let frac {
@@ -1786,6 +1725,9 @@ struct LiquidTodayView: View {
         return Group {
             if opensEnergy {
                 NavigationLink { EnergyView() } label: { tile }
+                    .buttonStyle(.plain)
+            } else if opensCharge {
+                NavigationLink(value: TabRoute.charge(dayOffset: selectedDayOffset)) { tile }
                     .buttonStyle(.plain)
             } else if let metric = detailMetric ?? key.flatMap({ key in
                 MetricCatalog.all.first(where: { $0.key == key })
@@ -2612,12 +2554,6 @@ struct LiquidTodayView: View {
         return (UnitFormatter.massFromKilograms(profile.weightKg, system: unitSystem), String(localized: "from profile"))
     }
 
-
-    /// Header date, e.g. "Sat 13 Dec"; "Today"/"Yesterday" (`dayTitle`) sits on its own line under it.
-    private var compactDate: String {
-        selectedLogicalDay.formatted(
-            .dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppLanguage.activeLocale))
-    }
 
     private var dateLine: String {
         // #1013: localize the sub-header date. The old en_US_POSIX "EEEE, d MMMM" formatter forced English
@@ -3565,7 +3501,7 @@ private struct LiquidStrapBatteryRow: View {
 // its chrome modifiers are iOS-only, so they are wrapped here: `topBarTrailing` + `navigationBarTitleDisplayMode`
 // don't exist on macOS, and `presentationCompactAdaptation` is an iOS phone-width concern. These keep the
 // exact iOS behaviour while giving macOS the platform-correct equivalent.
-private extension View {
+extension View {
     /// A sheet's dismiss control: the shared top-right X on iOS (`done` unused there, the X dismisses via the environment); the confirmation-action "Done" on macOS.
     @ViewBuilder func liquidSheetDoneChrome(done: @escaping () -> Void) -> some View {
         #if os(iOS)
