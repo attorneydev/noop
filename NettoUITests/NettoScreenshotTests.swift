@@ -148,17 +148,8 @@ final class NettoScreenshotTests: XCTestCase {
     /// one day at a time (12-12, then 12-11, a WHOOP import) with the page's own day bar.
     func testChargeDetail() {
         let day = env["NETTO_DAY"] ?? "2026-12-13"
-        let app = launch(["-nettoDay", day])
-        let ring = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
-        _ = ring.waitForExistence(timeout: 10)
-        shot("charge-0-today-hero")
-        // The ring sits at the centre of the hero card, 20% down: tap by coordinate (the gauge hit-tests oddly in XCUI).
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.204)).tap()
-        if !app.staticTexts["Trend & history"].waitForExistence(timeout: 6) {
-            let a = XCTAttachment(string: app.debugDescription); a.name = "tree"; a.lifetime = .keepAlways; add(a)
-            let r = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Charge'")).firstMatch
-            if r.exists { r.press(forDuration: 0.1) }
-        }
+        let app = launch(["-nettoDay", day, "-nettoOpenCharge", "1"])
+        _ = app.staticTexts["Charge"].waitForExistence(timeout: 10)
         Thread.sleep(forTimeInterval: 4)
         shot("charge-1-\(day)")
         app.swipeUp()

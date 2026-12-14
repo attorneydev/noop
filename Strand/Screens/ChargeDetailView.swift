@@ -108,6 +108,9 @@ struct ChargeDetailView: View {
     @State private var previous: Double?
     @State private var own: DailyMetric?
     @State private var loaded = false
+    @State private var detailMetric: MetricDescriptor?
+    /// The 7 days ending on the selected day: day key and that day's own computed row (nil = no data).
+    @State private var week: [(day: String, row: DailyMetric?)] = []
 
     init(dayOffset: Int) { _offset = State(initialValue: dayOffset) }
 
@@ -132,20 +135,13 @@ struct ChargeDetailView: View {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 DayNavigator(offset: $offset, maxOffset: maxOffset, haloOnText: false)
                 if loaded { content } else { Color.clear.frame(height: 160) }
-                NavigationLink(value: TabRoute.metric(HeroRingMetric.charge)) {
-                    HStack {
-                        Text("Trend & history").font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(StrandPalette.textTertiary)
-                    }
-                    .padding(14)
-                    .background(NoopPanelSurface(cornerRadius: NoopMetrics.cardRadius))
-                    .contentShape(Rectangle())
+                if loaded { factorCharts }
+                if let m = MetricCatalog.all.first(where: { $0.key == HeroRingMetric.charge }) {
+                    MetricDetailView(metric: m, embedded: true)
                 }
-                .buttonStyle(.plain)
             }
         }
+        .navigationDestination(item: $detailMetric) { MetricDetailView(metric: $0) }
         .task(id: "\(offset)-\(repo.refreshSeq)") { await load() }
     }
 
@@ -157,7 +153,59 @@ struct ChargeDetailView: View {
         own = row
         stored = pts.first { $0.day == day }
         previous = pts.first { $0.day == prevDay }?.value
+        var rows: [(day: String, row: DailyMetric?)] = []
+        for n in stride(from: offset + 6, through: offset, by: -1) {
+            let k = key(offsetBack: n)
+            rows.append((k, n == offset ? row : await repo.computedDailyRow(day: k)))
+        }
+        week = rows
         loaded = true
+    }
+
+    /// The factors this day's Charge counts or could count, in a fixed order; each chart reads the SAME
+    /// per-day row field the factor rows are built from (`explanation(own:)`).
+    private var chartKinds: [ChargeFactorKind] {
+        let kinds: Set<ChargeFactorKind>
+        switch mode {
+        case .decomposed(let ex): kinds = Set(ex.factors.map(\.kind)).union(ex.dropped)
+        case .opaque: kinds = [.hrv, .restingHR, .respiration]
+        case .noScore: kinds = []
+        }
+        return [.hrv, .restingHR, .respiration, .sleepQuality, .skinTemp].filter(kinds.contains)
+    }
+
+    private static func value(_ k: ChargeFactorKind, _ r: DailyMetric?) -> Double? {
+        guard let r else { return nil }
+        switch k {
+        case .hrv: return r.avgHrv
+        case .restingHR: return r.restingHr.map(Double.init)
+        case .respiration: return r.respRateBpm
+        case .sleepQuality: return AnalyticsEngine.Rest.composite(daily: r) ?? r.efficiency.map { $0 * 100 }
+        case .skinTemp: return r.skinTempDevC
+        }
+    }
+
+    private static func catalogKey(_ k: ChargeFactorKind) -> String {
+        switch k {
+        case .hrv: return "hrv"
+        case .restingHR: return "rhr"
+        case .respiration: return "resp_rate"
+        case .sleepQuality: return "sleep_performance"
+        case .skinTemp: return "skin_temp"
+        }
+    }
+
+    @ViewBuilder private var factorCharts: some View {
+        let sel = key(offsetBack: offset)
+        ForEach(chartKinds, id: \.self) { k in
+            let u = ChargeFactorRowText.unit(k)
+            let detail = MetricCatalog.all.first { $0.key == Self.catalogKey(k) }
+            WeekMetricChart(title: ChargeFactorRowText.label(k) + (u.isEmpty ? "" : " (\(u))"),
+                            format: { ChargeFactorRowText.number($0, k) },
+                            points: week.map { .init(dayKey: $0.day, value: Self.value(k, $0.row)) },
+                            selectedDayKey: sel, tint: StrandPalette.chargeColor,
+                            onTap: detail.map { m in { detailMetric = m } })
+        }
     }
 
     @ViewBuilder private var content: some View {

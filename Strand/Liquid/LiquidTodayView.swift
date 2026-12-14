@@ -86,6 +86,9 @@ struct LiquidTodayView: View {
     @State private var workouts: [WorkoutRow] = [] // newest-first
     /// Netto: the workout row opened from the Today list (read-only detail sheet).
     @State private var workoutDetail: WorkoutDetailTarget?
+    #if DEBUG
+    @State private var openChargeDebug = false
+    #endif
     private struct WorkoutDetailTarget: Identifiable {
         let row: WorkoutRow
         var id: Int { row.startTs }
@@ -531,6 +534,14 @@ struct LiquidTodayView: View {
             selectedDayOffset = max(0, cal.dateComponents([.day], from: cal.startOfDay(for: day),
                                                           to: cal.startOfDay(for: today)).day ?? 0)
         }
+        .onAppear {
+            // `-nettoOpenCharge 1` pushes the Charge page (screenshot tests; a coordinate tap on the ring is flaky).
+            if UserDefaults.standard.integer(forKey: "nettoOpenCharge") == 1 {
+                UserDefaults.standard.removeObject(forKey: "nettoOpenCharge")
+                DispatchQueue.main.async { openChargeDebug = true }
+            }
+        }
+        .navigationDestination(isPresented: $openChargeDebug) { ChargeDetailView(dayOffset: selectedDayOffset) }
         .onChange(of: workouts) { rows in
             let ts = UserDefaults.standard.integer(forKey: "nettoOpenWorkoutStart")
             guard ts > 0, workoutDetail == nil, let row = rows.first(where: { $0.startTs == ts }) else { return }
@@ -1678,7 +1689,7 @@ struct LiquidTodayView: View {
                     .minimumScaleFactor(0.8)
             }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                HStack(spacing: 5) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(line.text)
                         .font(StrandFont.footnote)
                         .foregroundStyle(line.color)

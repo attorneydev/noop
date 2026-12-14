@@ -726,6 +726,8 @@ private struct MetricRow: View {
 /// StatTile row (Average / Min / Max / Latest / Δ), and a "What correlates" NoopCard.
 struct MetricDetailView: View {
     let metric: MetricDescriptor
+    /// Inline on another page (the Charge page): no scroll view, backdrop, hero gauge card, readings or correlations.
+    var embedded = false
     @EnvironmentObject var repo: Repository
     /// #430 parity: the detail carries the SAME backdrop as the screen that pushed it — the day-cycle sky
     /// when the setting is on, the plain canvas when off — so a Key-Metrics tile tap doesn't jar from the
@@ -969,11 +971,9 @@ struct MetricDetailView: View {
         // the subviews — instead of every subview re-deriving `effectiveRange` /
         // `windowed` (each of which re-parses + re-filters the full history).
         let effRange = effectiveRange
-        let rawWin = slice(for: effRange)
         let win = presentedSeries(for: effRange)
         let fellBack = effRange != range
-        return ScrollView {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+        let column = VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 if loaded && win.isEmpty {
                     // No data in the entire history — keep the range bar for context, then the
                     // honest empty state (no scenic hero floating over nothing). Deliberately
@@ -1020,7 +1020,12 @@ struct MetricDetailView: View {
                     // Scenic hero: the metric's current value as a layered ring gauge (0–100
                     // scores) or a big SF-Rounded headline, floated over the domain's starfield,
                     // with the range pill. Then the frosted chart / stat tiles / correlations.
-                    heroHeader(effectiveRange: effRange, windowed: win, windowFellBack: fellBack)
+                    if embedded {
+                        // Charge page: the range picker + chart only, no gauge card.
+                        rangeBar(effectiveRange: effRange, windowed: win, windowFellBack: fellBack)
+                    } else {
+                        heroHeader(effectiveRange: effRange, windowed: win, windowFellBack: fellBack)
+                    }
                     heroChart(effectiveRange: effRange, windowed: win, windowFellBack: fellBack)
                     // #1848: the skin-temp explorer's explanatory note (nil for every other metric and
                     // for a skin-temp screen that needs no explanation). Sits between the chart and the
@@ -1042,13 +1047,13 @@ struct MetricDetailView: View {
                     statRow(effectiveRange: effRange, windowed: win)
                     // Steps chart summaries are bucketed, but the provenance table deliberately remains
                     // one row per underlying observed day.
-                    readingsTable(windowed: isStepsDetail ? rawWin : win)
-                    correlationCard
+                    if !embedded { correlationCard }
                 }
             }
-            .padding(NoopMetrics.screenPadding)
+            .padding(embedded ? 0 : NoopMetrics.screenPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        return Group { if embedded { column } else {
+            ScrollView { column }
         // #697 parity: this screen builds its OWN ScrollView rather than going through
         // ScreenScaffold, so it never inherited the scaffold's horizontal-bounce suppression and
         // could still rubber-band left-right on a purely vertical scroll. Same modifier, same
@@ -1078,6 +1083,7 @@ struct MetricDetailView: View {
             .ignoresSafeArea()
         }
         .navigationTitle(metric.title)
+        } }
         .task(id: loadTaskID) { await load() }
         // Range changes the window, hence the correlation inputs — recompute the
         // cached scan rather than letting `correlationCard` run it inside body.
@@ -1378,15 +1384,6 @@ struct MetricDetailView: View {
                     Spacer(minLength: 0)
                 }
 
-                // The "N readings · range" caption (auto-widen flagged when it happens).
-                Text(rangeCaption(effectiveRange: effectiveRange,
-                                  windowed: windowed,
-                                  windowFellBack: windowFellBack))
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(windowFellBack ? StrandPalette.statusWarning : StrandPalette.textTertiary)
-                    .accessibilityLabel(rangeCaption(effectiveRange: effectiveRange,
-                                                     windowed: windowed,
-                                                     windowFellBack: windowFellBack))
                 // The subtle reason the dimmed chips exist (#943); shown only while some are locked.
                 // Byte-identical wording to the Android HealthScreen's unlock hint.
                 if hasLockedRanges {
@@ -1415,11 +1412,8 @@ struct MetricDetailView: View {
     private func rangeBar(effectiveRange: ExploreRange,
                           windowed: [(day: String, value: Double)],
                           windowFellBack: Bool) -> some View {
-        let caption = rangeCaption(effectiveRange: effectiveRange,
-                                   windowed: windowed,
-                                   windowFellBack: windowFellBack)
-        return VStack(alignment: .leading, spacing: 8) {
-            if !isStepsDetail { VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 8) {
+            if !isStepsDetail && !embedded { VStack(alignment: .leading, spacing: 2) {
                 Text(MetricCatalog.categoryDisplayName(metric.category).uppercased()).strandOverline()
                 Text(metric.title)
                     .font(StrandFont.title2)
@@ -1429,35 +1423,7 @@ struct MetricDetailView: View {
                                  adaptsToAvailableWidth: true,
                                  isEnabled: isUnlocked) { $0.label }
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            Text(caption)
-                .font(StrandFont.footnote)
-                .foregroundStyle(windowFellBack ? StrandPalette.statusWarning : StrandPalette.textTertiary)
-                .accessibilityLabel(caption)
         }
-    }
-
-    /// "N readings · <range>" near the control, flagging an auto-widen when one happened.
-    /// Whole-phrase variants per count so translators never see a stitched plural.
-    private func rangeCaption(effectiveRange: ExploreRange,
-                              windowed: [(day: String, value: Double)],
-                              windowFellBack: Bool) -> String {
-        guard loaded, !windowed.isEmpty else { return "—" }
-        let n = windowed.count
-        if isStepsDetail {
-            let name = windowFellBack
-                ? String(localized: "sparse, widened to \(effectiveRange.name)")
-                : effectiveRange.name
-            return MetricDetailSteps.countCaption(
-                count: n, resolution: MetricDetailSteps.resolution(for: effectiveRange), rangeName: name)
-        }
-        if windowFellBack {
-            return n == 1
-                ? String(localized: "1 reading · sparse, widened to \(effectiveRange.name)")
-                : String(localized: "\(n) readings · sparse, widened to \(effectiveRange.name)")
-        }
-        return n == 1
-            ? String(localized: "1 reading · \(range.name)")
-            : String(localized: "\(n) readings · \(range.name)")
     }
 
     // MARK: Hero chart
@@ -1476,27 +1442,12 @@ struct MetricDetailView: View {
             return String(localized: "as of \(longDate(d))")
         }()
         let heroValue = latestPoint.map { fmt($0.value) } ?? "—"
-        let subtitle: String = {
-            if isStepsDetail {
-                let name = windowFellBack
-                    ? String(localized: "sparse, widened to \(effectiveRange.name)")
-                    : effectiveRange.name
-                return MetricDetailSteps.countCaption(
-                    count: windowed.count,
-                    resolution: MetricDetailSteps.resolution(for: effectiveRange),
-                    rangeName: name)
-            }
-            return windowFellBack
-                ? String(localized: "Sparse, widened to \(effectiveRange.name) · \(windowed.count) readings")
-                : String(localized: "\(windowed.count) readings · \(range.name)")
-        }()
         let stepsAccessibility = isStepsDetail
             ? MetricDetailSteps.presentation(readings: series, range: effectiveRange).accessibilitySummary
             : nil
         let stepsResolution = MetricDetailSteps.resolution(for: effectiveRange)
         return ChartCard(
             title: isStepsDetail ? LocalizedStringKey("Historical trend") : LocalizedStringKey("\(metric.title)"),
-            subtitle: subtitle,
             trailing: "\(heroValue) · \(asOf)",
             height: NoopMetrics.chartHeight + (isStepsDetail ? 70 : 0),
             tint: metricDomain(metric).color
@@ -1550,11 +1501,6 @@ struct MetricDetailView: View {
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                ChartFooter([
-                    ("Window", effectiveRange.label),
-                    ("Points", "\(windowed.count)"),
-                    ("Latest", heroValue),
-                ])
             }
         }
     }
@@ -1670,70 +1616,6 @@ struct MetricDetailView: View {
     }
 
     // MARK: Readings table (task #8)
-
-    /// The per-reading breakdown below the stats, so the provenance behind the trend is visible — whether
-    /// each reading came from the WHOOP strap, a Health Connect / Apple Health import, or the on-device
-    /// pipeline — not just the "N readings" caption. Rows derive from the SAME `windowed` slice the caption
-    /// counts (so the two never disagree), NEWEST FIRST, and reuse `TodayView.provenanceDisplayLabel` for
-    /// the source words. Swift twin of Android's `VitalReadingsTable`.
-    @ViewBuilder
-    private func readingsTable(windowed: [(day: String, value: Double)]) -> some View {
-        let readings = windowed.map {
-            VitalReading(day: $0.day, value: $0.value,
-                         source: sourceByDay[$0.day]
-                             ?? (metric.key == "skin_temp" ? FusionSource.localCache.rawValue : metric.source))
-        }
-        // The unit is passed EMPTY on purpose (#1942). `vitalReadingRows` appends its `unit` to whatever
-        // the formatter returns, and every `MetricDescriptor.format` overload already ends in the unit —
-        // the CONVERTED one, at that. Passing `metric.unit` here rendered "33 % %", and worse than a
-        // repeat for the three convertible families, whose stored label contradicts the displayed one:
-        // "182.0 lb kg", "Δ0.5 °F °C", "12.5 /21 /100". The Android twin appends the same way and is
-        // correct because every one of its call sites passes a UNIT-LESS closure; iOS has no unit-less
-        // formatter that also converts, so the unit comes from `fmt` and the parameter stays empty.
-        let rows = vitalReadingRows(readings: readings, unit: "",
-                                    strapDeviceId: repo.deviceId, format: fmt)
-        if !rows.isEmpty {
-            NoopCard {
-                VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                    Text("Readings").strandOverline()
-                    // Slim column header naming the three columns — SAME frames as the data rows below so
-                    // each label sits over its column. Android twin (VitalReadingsTable) mirrors this.
-                    HStack(spacing: 12) {
-                        Text("Date")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Value")
-                        Text("Source")
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textSecondary)
-                    VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
-                            HStack(spacing: 12) {
-                                Text(row.time)
-                                    .font(StrandFont.subhead)
-                                    .foregroundStyle(StrandPalette.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(row.value)
-                                    .font(StrandFont.number(15))
-                                    .foregroundStyle(StrandPalette.textPrimary)
-                                Text(row.source)
-                                    .font(StrandFont.footnote)
-                                    .foregroundStyle(readingSourceTint(row.source))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                            }
-                            .padding(.vertical, 8)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("\(row.time), \(row.value), \(row.source)")
-                            if idx < rows.count - 1 {
-                                Divider().overlay(StrandPalette.hairline)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     /// The tint for a resolved provenance label — gold for Whoop, cyan for Apple Health, purple for Health
     /// Connect, the positive status hue for on-device (and anything else). Mirrors Android's
