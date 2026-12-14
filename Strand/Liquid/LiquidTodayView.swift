@@ -1698,7 +1698,7 @@ struct LiquidTodayView: View {
         if let mins = displayDay?.totalSleepMin, mins > 0 {
             let m = Int(mins.rounded())
             NavigationLink(value: TabRoute.sleep) {
-                card(padding: 10) {
+                card(padding: 6) {
                     activityRowBody(tint: StrandPalette.restColor, icon: "moon.fill",
                                     tileText: String(format: "%d:%02d", m / 60, m % 60),
                                     title: String(localized: "Sleep"),
@@ -1720,7 +1720,7 @@ struct LiquidTodayView: View {
                 if let tileText { Text(verbatim: tileText).font(StrandFont.number(15)) }
             }
             .foregroundStyle(StrandPalette.onTint)
-            .frame(width: 84, height: 48)
+            .frame(width: 84, height: 36)
             .background(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
@@ -1734,14 +1734,14 @@ struct LiquidTodayView: View {
                     Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(end))))
                 }
                 .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                .frame(height: 48)
+                .frame(height: 36)
                 VStack(spacing: 0) {
                     Circle().frame(width: 6, height: 6)
                     Capsule().frame(width: 2)
                     Circle().frame(width: 6, height: 6)
                 }
                 .foregroundStyle(tint)
-                .frame(height: 48)
+                .frame(height: 36)
                 .accessibilityHidden(true)
             }
         }
@@ -1763,7 +1763,7 @@ struct LiquidTodayView: View {
     private func detectedRow(_ w: DetectedWorkout) -> some View {
         let avg = String(localized: "avg \(w.avgBpm)")
         let detail = String(w.durationMin) + "m · " + avg
-        return card(padding: 10) {
+        return card(padding: 6) {
             VStack(alignment: .leading, spacing: 10) {
                 activityRowBody(tint: StrandPalette.metricPurple, icon: "figure.run", tileText: nil,
                                 title: WorkoutSource.displaySport("Workout"), start: w.startSec, end: w.endSec)
@@ -1804,7 +1804,7 @@ struct LiquidTodayView: View {
             return UnitFormatter.effortValue(strain, scale: effortScale)
                 .formatted(.number.precision(.fractionLength(1)))
         }()
-        return card(padding: 10) {
+        return card(padding: 6) {
             activityRowBody(tint: isHeat ? StrandPalette.effortColor.opacity(0.55) : StrandPalette.effortColor,
                             icon: WorkoutSource.symbol(sport: w.sport, source: w.source),
                             tileText: tileText,
