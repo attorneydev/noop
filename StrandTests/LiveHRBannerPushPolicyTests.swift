@@ -1,76 +1,107 @@
 import XCTest
 @testable import Strand
 
-/// When the Live HR banner is pushed. It shows three numbers and used to be pushed on the first heart-rate tick more
-/// than 2 s after the last push — every ~3 s while a strap was connected — whether or not any of them had moved.
+/// When the Live HR banner is pushed: three tiers (foreground none, workout 1 bpm / 5 s / 15 s, ambient 3 bpm / 20 s /
+/// 60 s), the number-to-dash edge in all of them, and a forced push as NOOP leaves the screen.
 final class LiveHRBannerPushPolicyTests: XCTestCase {
 
-    private struct Shown: Equatable { var bpm: Int?; var recovery: Int?; var effort: Int? }
-    private let staleAfter: TimeInterval = 120
+    private typealias P = LiveHRBannerPushPolicy
+
+    private func due(_ tier: P.Tier, shown: Int? = 62, next: Int? = 62, others: Bool = false, since: TimeInterval,
+                     hasShown: Bool = true, forced: Bool = false) -> Bool {
+        P.due(tier: tier, hasShown: hasShown, shownBpm: shown, nextBpm: next, othersChanged: others,
+              sinceLastPush: since, forced: forced)
+    }
 
     func testTheFirstPushAlwaysGoesOut() {
-        XCTAssertTrue(LiveHRBannerPushPolicy.due(shown: nil as Shown?, next: Shown(bpm: 62),
-                                                 reading: \.bpm, sinceLastPush: .infinity, staleAfter: staleAfter))
-    }
-
-    func testAnUnchangedBannerIsNotPushedAgain() {
-        let same = Shown(bpm: 62, recovery: 71, effort: 4)
-        for since: TimeInterval in [3, 10, 30, 59] {
-            XCTAssertFalse(LiveHRBannerPushPolicy.due(shown: same, next: same, reading: \.bpm, sinceLastPush: since,
-                                                      staleAfter: staleAfter), "\(since) s")
+        for tier in [P.Tier.foreground, .workout, .ambient] {
+            XCTAssertTrue(due(tier, since: 0, hasShown: false), "\(tier)")
         }
     }
 
-    /// Each push carries a stale date `staleAfter` ahead; an unchanged banner is re-pushed at half of that, so a
-    /// connected strap never lets it go stale.
-    func testAnUnchangedBannerIsRepushedBeforeItGoesStale() {
-        let same = Shown(bpm: 62, recovery: 71, effort: 4)
-        XCTAssertTrue(LiveHRBannerPushPolicy.due(shown: same, next: same, reading: \.bpm, sinceLastPush: 60,
-                                                 staleAfter: staleAfter))
+    func testTheForegroundNeverPushesExceptTheDashEdge() {
+        for since: TimeInterval in [0, 5, 20, 60, 600] {
+            XCTAssertFalse(due(.foreground, next: 90, others: true, since: since, forced: true), "\(since) s")
+        }
+        XCTAssertTrue(due(.foreground, next: nil, since: 0))
+        XCTAssertTrue(due(.foreground, shown: nil, next: 70, since: 0))
     }
 
-    /// A change reaches the banner as soon as before: any field, after the same 2 s spacing.
-    func testAChangeIsPushedAfterTheSameSpacingAsBefore() {
-        let shown = Shown(bpm: 62, recovery: 71, effort: 4)
-        for next in [Shown(bpm: 63, recovery: 71, effort: 4), Shown(bpm: 62, recovery: 72, effort: 4),
-                     Shown(bpm: 62, recovery: 71, effort: 5)] {
-            XCTAssertFalse(LiveHRBannerPushPolicy.due(shown: shown, next: next, reading: \.bpm, sinceLastPush: 2,
-                                                      staleAfter: staleAfter))
-            XCTAssertTrue(LiveHRBannerPushPolicy.due(shown: shown, next: next, reading: \.bpm, sinceLastPush: 2.5,
-                                                     staleAfter: staleAfter))
+    func testAmbientIgnoresATwoBpmMoveAndPushesThreeAfterTwentySeconds() {
+        XCTAssertFalse(due(.ambient, next: 64, since: 30))
+        XCTAssertFalse(due(.ambient, next: 65, since: 19))
+        XCTAssertTrue(due(.ambient, next: 65, since: 20))
+        XCTAssertTrue(due(.ambient, next: 59, since: 20))
+    }
+
+    func testAmbientKeepsAliveAtSixtySeconds() {
+        XCTAssertFalse(due(.ambient, since: 59))
+        XCTAssertTrue(due(.ambient, since: 60))
+    }
+
+    func testAWorkoutPushesAOneBpmMoveAfterFiveSeconds() {
+        XCTAssertFalse(due(.workout, next: 63, since: 4.9))
+        XCTAssertTrue(due(.workout, next: 63, since: 5))
+        XCTAssertFalse(due(.workout, since: 14))
+        XCTAssertTrue(due(.workout, since: 15))
+    }
+
+    func testASlowSlotChangeWaitsForTheSpacingThenPushesInTheBackgroundTiers() {
+        for (tier, spacing) in [(P.Tier.ambient, 20.0), (.workout, 5.0)] {
+            XCTAssertFalse(due(tier, others: true, since: spacing - 0.1), "\(tier)")
+            XCTAssertTrue(due(tier, others: true, since: spacing), "\(tier)")
         }
     }
 
-    /// The strap taken off the wrist sends WRIST_OFF and then nothing: a dash held back for the spacing would never be
-    /// retried, and the last number would stand until iOS's stale date. It goes out at once, and so does the number
-    /// coming back; everything else still waits for the spacing.
-    func testTheNumberGivingWayToTheDashOrComingBackIsPushedAtOnce() {
-        let number = Shown(bpm: 91, recovery: 71, effort: 4)
-        let dash = Shown(bpm: nil, recovery: 71, effort: 4)
-        for since: TimeInterval in [0, 0.5, 2] {
-            XCTAssertTrue(LiveHRBannerPushPolicy.due(shown: number, next: dash, reading: \.bpm, sinceLastPush: since,
-                                                     staleAfter: staleAfter), "number -> dash after \(since) s")
-            XCTAssertTrue(LiveHRBannerPushPolicy.due(shown: dash, next: number, reading: \.bpm, sinceLastPush: since,
-                                                     staleAfter: staleAfter), "dash -> number after \(since) s")
-            XCTAssertFalse(LiveHRBannerPushPolicy.due(shown: dash, next: Shown(bpm: nil, recovery: 72, effort: 4),
-                                                      reading: \.bpm, sinceLastPush: since, staleAfter: staleAfter))
+    /// WRIST_OFF is followed by silence, so a dash held back for spacing would never be retried.
+    func testTheDashEdgeBypassesTheSpacingInEveryTier() {
+        for tier in [P.Tier.foreground, .workout, .ambient] {
+            XCTAssertTrue(due(tier, shown: 91, next: nil, since: 0), "number -> dash, \(tier)")
+            XCTAssertTrue(due(tier, shown: nil, next: 91, since: 0), "dash -> number, \(tier)")
+            XCTAssertFalse(P.due(tier: tier, hasShown: true, shownBpm: nil, nextBpm: nil, othersChanged: true,
+                                 sinceLastPush: 0.5), "dash held, other slot changed, \(tier)")
         }
     }
 
-    /// The cost this exists for: an hour of ticks once a second with a heart rate that holds still. The old rule
-    /// (any tick more than 2 s after the last push) made that 1,200 pushes of the same banner; now it is 60.
-    func testAnHourOfASteadyReadingIsOnePushAMinute() {
-        let steady = Shown(bpm: 58, recovery: 80, effort: 2)
-        var shown: Shown?
+    func testAForcedPushGoesOutInTheBackgroundDespiteSpacing() {
+        XCTAssertTrue(due(.ambient, since: 0, forced: true))
+        XCTAssertTrue(due(.workout, since: 0, forced: true))
+    }
+
+    func testTierFollowsTheScreenAndTheWorkout() {
+        XCTAssertEqual(P.tier(appActive: true, workoutRunning: true), .foreground)
+        XCTAssertEqual(P.tier(appActive: false, workoutRunning: true), .workout)
+        XCTAssertEqual(P.tier(appActive: false, workoutRunning: false), .ambient)
+        XCTAssertEqual(P.rules(.workout).staleAfter, 30)
+        XCTAssertEqual(P.rules(.ambient).staleAfter, 120)
+        XCTAssertEqual(P.rules(.foreground).staleAfter, 120)
+    }
+
+    /// An hour of a steady reading in the background: one push a minute (was 240 at the old keep-alive).
+    func testAnHourOfASteadyAmbientReadingIsOnePushAMinute() {
         var lastPush = -TimeInterval.infinity
         var pushes = 0
         for second in 0..<3600 {
             let now = TimeInterval(second)
-            if LiveHRBannerPushPolicy.due(shown: shown, next: steady, reading: \.bpm, sinceLastPush: now - lastPush,
-                                          staleAfter: staleAfter) {
-                pushes += 1; shown = steady; lastPush = now
-            }
+            if due(.ambient, since: now - lastPush, hasShown: lastPush > -.infinity) { pushes += 1; lastPush = now }
         }
         XCTAssertEqual(pushes, 60)
+    }
+
+    /// Before / after on a resting hour whose bpm drifts 56...64: the old rule pushed every change after 2 s (and an
+    /// unchanged banner every 15 s); now only a 3 bpm move after 20 s, or the keep-alive, goes out.
+    func testADriftingAmbientHourIsAFractionOfTheOldRate() {
+        var shown = 60, lastPush = -TimeInterval.infinity, pushes = 0
+        var oldShown = 60, oldLast = -TimeInterval.infinity, oldPushes = 0
+        for second in 0..<3600 {
+            let now = TimeInterval(second)
+            let bpm = 60 + Int((sin(Double(second) / 40) * 4).rounded())
+            if now - oldLast > 2, bpm != oldShown || now - oldLast >= 15 { oldPushes += 1; oldLast = now; oldShown = bpm }
+            if due(.ambient, shown: shown, next: bpm, since: now - lastPush, hasShown: lastPush > -.infinity) {
+                pushes += 1; lastPush = now; shown = bpm
+            }
+        }
+        XCTAssertLessThan(pushes, oldPushes / 2)
+        XCTAssertLessThanOrEqual(pushes, 180)
     }
 }

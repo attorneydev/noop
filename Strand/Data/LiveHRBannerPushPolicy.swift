@@ -2,40 +2,64 @@ import Foundation
 
 /// When NOOP's Live HR banner (the Lock Screen / Dynamic Island Live Activity) is worth a push.
 ///
-/// WHY THIS EXISTS. The banner is driven off the live heart-rate stream, which ticks about once a second for as
-/// long as a strap stays connected, and it used to be pushed on the first tick more than 2 s after the last
-/// push — every ~3 s, 1,200 times an hour — whether or not anything on it had changed. Each push wakes the
-/// widget extension to re-render the Lock Screen and the Dynamic Island, and ActivityKit budgets how often an
-/// app may update an activity. The banner shows three numbers — the smoothed
-/// heart rate, recovery and effort — and the smoothed heart rate is a 10-second median that holds still across
-/// most ticks, so most of those pushes re-drew exactly what was already on screen.
+/// WHY THIS EXISTS. The banner is driven off the live heart-rate stream, which ticks about once a second while a
+/// strap stays connected. Each push wakes the widget extension to re-render the Lock Screen and every Dynamic Island
+/// presentation. The old rule pushed any change after 2 s and re-pushed an unchanged banner every 15 s, in the
+/// foreground (where the banner cannot be seen) and for a 1 bpm wiggle in the background alike: roughly 600-1,200
+/// pushes an hour at rest. Now the rate follows how closely the banner is being watched, in three tiers.
 ///
-/// So the banner is pushed when what it shows has changed (still no more often than `minimumSpacing`), and an
-/// unchanged banner is re-pushed only often enough to keep its stale date ahead of it. What the banner shows,
-/// and how soon a new number reaches it, is unchanged. This is the rule Android's connection notification has
-/// followed since #216: re-post only when a rendered field changes.
-///
-/// Pure and platform-free so `StrandTests` covers it: `StrandTests` runs on macOS and cannot exercise
-/// ActivityKit, so the rule has to live outside the controller to be unit tested at all. (The controller
-/// itself IS compiled in CI, by `app-build.yml`'s `NOOPiOS` leg.)
+/// Pure and platform-free so `StrandTests` covers it: `StrandTests` runs on macOS and cannot exercise ActivityKit.
 enum LiveHRBannerPushPolicy {
 
-    /// The shortest time between two pushes, as before: well under ActivityKit's update budget.
-    static let minimumSpacing: TimeInterval = 2
+    enum Tier: Equatable {
+        /// NOOP is on screen: its banner is hidden, so nothing is pushed.
+        case foreground
+        /// A recorded workout is running: as live as is practical.
+        case workout
+        /// Everything else in the background.
+        case ambient
+    }
 
-    /// `shown` is what the banner was last pushed with (nil when this controller has pushed nothing yet, so the
-    /// first update always goes out), `next` what it would show now, and `reading` its heart rate. `sinceLastPush`
-    /// is how long ago the last push was; `staleAfter` is the stale date each push carries. An unchanged banner is
-    /// re-pushed once half of that has passed, so it never reaches its stale date while the strap is connected.
-    ///
-    /// The number giving way to the dash, or coming back, is pushed at once, whatever the spacing. It is often the
-    /// last thing that happens: a strap taken off the wrist sends WRIST_OFF and then nothing, so no later tick
-    /// retries a push skipped for spacing, and a tester's banner kept "91" for minutes after the strap came off
-    /// (24 Sep 2026) until iOS's stale date drew the dash.
-    static func due<Content: Equatable>(shown: Content?, next: Content, reading: KeyPath<Content, Int?>,
-                                        sinceLastPush: TimeInterval, staleAfter: TimeInterval) -> Bool {
-        if let shown, (shown[keyPath: reading] == nil) != (next[keyPath: reading] == nil) { return true }
-        guard sinceLastPush > minimumSpacing else { return false }
-        return shown != next || sinceLastPush >= staleAfter / 2
+    /// What a tier allows. `deadBand` is the smallest bpm move worth a push; `spacing` the shortest gap between
+    /// pushes; `keepAlive` how long an unchanged banner may go unpushed; `staleAfter` the stale date each push carries.
+    struct Rules: Equatable {
+        let deadBand: Int
+        let spacing: TimeInterval
+        let keepAlive: TimeInterval
+        let staleAfter: TimeInterval
+    }
+
+    static let workoutRules = Rules(deadBand: 1, spacing: 5, keepAlive: 15, staleAfter: 30)
+    static let ambientRules = Rules(deadBand: 3, spacing: 20, keepAlive: 60, staleAfter: 120)
+
+    /// The foreground has no pushes of its own; the banner it starts, and the push as it leaves, are ambient-fresh.
+    static func rules(_ tier: Tier) -> Rules { tier == .workout ? workoutRules : ambientRules }
+
+    static func tier(appActive: Bool, workoutRunning: Bool) -> Tier {
+        appActive ? .foreground : (workoutRunning ? .workout : .ambient)
+    }
+
+    /// Whether to push now, in order:
+    /// 1. nothing shown yet: push;
+    /// 2. the number giving way to the dash, or coming back: push at once in every tier (a strap taken off the wrist
+    ///    sends WRIST_OFF and then nothing, so no later tick would retry a push skipped for spacing);
+    /// 3. `forced` (NOOP just left the screen, or the layout was edited): push, unless NOOP is on screen, where it
+    ///    waits for the next time it is not;
+    /// 4. foreground: no push;
+    /// 5. under the tier's spacing: no push;
+    /// 6. a slot other than the heart rate changed (`othersChanged`): push;
+    /// 7. the heart rate moved by the dead-band: push;
+    /// 8. otherwise only once the keep-alive has passed.
+    static func due(tier: Tier, hasShown: Bool, shownBpm: Int?, nextBpm: Int?, othersChanged: Bool,
+                    sinceLastPush: TimeInterval, forced: Bool = false) -> Bool {
+        guard hasShown else { return true }
+        if (shownBpm == nil) != (nextBpm == nil) { return true }
+        if tier == .foreground { return false }
+        if forced { return true }
+        let r = rules(tier)
+        guard sinceLastPush >= r.spacing else { return false }
+        if othersChanged { return true }
+        if let a = shownBpm, let b = nextBpm, abs(a - b) >= r.deadBand { return true }
+        return sinceLastPush >= r.keepAlive
     }
 }
