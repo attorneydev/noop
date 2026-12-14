@@ -2,23 +2,45 @@
 import SwiftUI
 import StrandDesign
 
-/// Settings row that opens the Live HR banner's layout editor.
+/// Settings row that opens the Live HR banner's layout editor. `isEnabled` only dims it (the editor
+/// stays reachable while the banner is off).
 struct LiveBannerLayoutRow: View {
+    var isEnabled = true
     @State private var open = false
+    @AppStorage(LiveBannerPrefs.rowsKey) private var rowsRaw = 1
+    @AppStorage(LiveBannerPrefs.slotsKey(rows: 1)) private var slots1 = ""
+    @AppStorage(LiveBannerPrefs.slotsKey(rows: 2)) private var slots2 = ""
+
+    private var summary: LocalizedStringKey {
+        let rows = rowsRaw == 2 ? 2 : 1
+        let n = LiveBannerPrefs.decode(rows == 2 ? slots2 : slots1, rows: rows).count
+        return rows == 2 ? "2 rows · \(n) metrics" : "1 row · \(n) metrics"
+    }
 
     var body: some View {
         Button { open = true } label: {
-            HStack {
-                Text("Layout")
-                    .font(StrandFont.subhead)
-                    .foregroundStyle(StrandPalette.textPrimary)
+            HStack(spacing: NoopMetrics.space3) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(StrandPalette.accent)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                    Text("Customize live heart rate")
+                        .font(StrandFont.subhead)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Text(summary)
+                        .font(StrandFont.caption)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(StrandPalette.textTertiary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.5)
         .sheet(isPresented: $open) { LiveBannerLayoutSheet() }
     }
 }
