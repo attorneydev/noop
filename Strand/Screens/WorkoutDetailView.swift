@@ -646,7 +646,6 @@ struct WorkoutDetailView: View {
                 ChartCard(
                     title: "HEART RATE",
                     subtitle: String(localized: "Beats per minute across the session"),
-                    trailing: row.avgHr.map { String(localized: "avg \($0)") },
                     tint: StrandPalette.effortColor
                 ) {
                     TrendChart(
@@ -661,12 +660,6 @@ struct WorkoutDetailView: View {
                         workoutBounds: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
                         touchScrub: true
                     )
-                } footer: {
-                    ChartFooter([
-                        ("Avg", row.avgHr.map { String(localized: "\($0) bpm") } ?? "–"),
-                        ("Peak", row.maxHr.map { String(localized: "\($0) bpm") } ?? String(localized: "\(Int((values.max() ?? 0).rounded())) bpm")),
-                        ("Low", String(localized: "\(Int((values.min() ?? 0).rounded())) bpm")),
-                    ])
                 }
                 // #18: the row's Avg HR can be EDITED on the manual sheet while the graph, zones and Effort
                 // stay from the recorded session (preservingCaptured keeps the captured strain/zones). When

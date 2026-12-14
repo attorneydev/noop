@@ -127,29 +127,111 @@ public enum ChartHoverMath {
 // MARK: - Touch scrub
 
 #if os(iOS)
+/// Press-and-hold then drag, done with a UIKit long-press recognizer instead of a SwiftUI
+/// `LongPressGesture.sequenced(before: DragGesture(minimumDistance: 0))`. That sequence (even attached with
+/// `.simultaneousGesture`) held the touch inside a `ScrollView` and swallowed a plain vertical swipe that
+/// started on a chart. The recognizer here fails once the finger moves 8 pt before the hold elapses, so the
+/// page scrolls normally; only after the hold does it pause the enclosing scroll view's pan for the scrub.
+/// It sits on the window (the host view is non-interactive), so it never competes with SwiftUI gestures.
+private final class ScrubCoordinator: NSObject, UIGestureRecognizerDelegate {
+    var onEvent: (CGPoint?, Bool) -> Void = { _, _ in }
+    weak var view: UIView?
+    private weak var host: UIView?
+    private weak var lockedScroll: UIScrollView?
+    private lazy var recognizer: UILongPressGestureRecognizer = {
+        let r = UILongPressGestureRecognizer(target: self, action: #selector(handle(_:)))
+        r.minimumPressDuration = 0.3
+        r.allowableMovement = 8
+        r.cancelsTouchesInView = false
+        r.delegate = self
+        return r
+    }()
+
+    var enabled = true {
+        didSet {
+            recognizer.isEnabled = enabled
+            if !enabled { unlock() }
+        }
+    }
+
+    func attach(to window: UIView?) {
+        guard window !== host else { return }
+        host?.removeGestureRecognizer(recognizer)
+        host = window
+        window?.addGestureRecognizer(recognizer)
+        if window == nil { unlock() }
+    }
+
+    @objc private func handle(_ r: UILongPressGestureRecognizer) {
+        guard let v = view else { return }
+        switch r.state {
+        case .began:
+            lock()
+            onEvent(r.location(in: v), true)
+        case .changed:
+            onEvent(r.location(in: v), false)
+        default:
+            unlock()
+            onEvent(nil, false)
+        }
+    }
+
+    private func lock() {
+        var up = view?.superview
+        while let c = up {
+            if let s = c as? UIScrollView { lockedScroll = s; s.panGestureRecognizer.isEnabled = false; return }
+            up = c.superview
+        }
+    }
+
+    private func unlock() {
+        lockedScroll?.panGestureRecognizer.isEnabled = true
+        lockedScroll = nil
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let v = view, v.window != nil else { return false }
+        return v.bounds.contains(touch.location(in: v))
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+private final class ScrubHostView: UIView {
+    weak var coordinator: ScrubCoordinator?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        coordinator?.attach(to: window)
+    }
+}
+
+private struct ScrubRecognizerView: UIViewRepresentable {
+    let enabled: Bool
+    let onEvent: (CGPoint?, Bool) -> Void
+
+    func makeCoordinator() -> ScrubCoordinator { ScrubCoordinator() }
+
+    func makeUIView(context: Context) -> ScrubHostView {
+        let v = ScrubHostView()
+        v.isUserInteractionEnabled = false
+        v.coordinator = context.coordinator
+        context.coordinator.view = v
+        return v
+    }
+
+    func updateUIView(_ uiView: ScrubHostView, context: Context) {
+        context.coordinator.onEvent = onEvent
+        context.coordinator.enabled = enabled
+    }
+
+    static func dismantleUIView(_ uiView: ScrubHostView, coordinator: ScrubCoordinator) {
+        coordinator.attach(to: nil)
+    }
+}
+
 private struct ChartTouchScrubModifier: ViewModifier {
     let enabled: Bool
     let onScrub: (CGPoint?) -> Void
-    @State private var engaged = false
-
-    /// Long-press then drag, the same gesture `TrendChart` and `OverviewHRChart` use; the 8 pt hold limit
-    /// leaves vertical scrolling alone, and a quick tap never engages it.
-    private var gesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if !engaged {
-                    engaged = true
-                    StrandHaptic.selection.play()
-                }
-                if let drag { report(drag.location) }
-            }
-            .onEnded { _ in
-                engaged = false
-                report(nil)
-            }
-    }
 
     /// Non-animating, for the same reason as the pointer hover (TrendChart #104): an animated hover flip
     /// replays the line's draw-on animation.
@@ -160,7 +242,13 @@ private struct ChartTouchScrubModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.simultaneousGesture(gesture, including: enabled ? .all : .subviews)
+        content.overlay(
+            ScrubRecognizerView(enabled: enabled) { point, began in
+                if began { StrandHaptic.selection.play() }
+                report(point)
+            }
+            .allowsHitTesting(false)
+        )
     }
 }
 #endif
