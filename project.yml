@@ -520,6 +520,20 @@ targets:
     dependencies:
       - package: StrandDesign
 
+  NettoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - NettoUITests
+    dependencies:
+      - target: NOOPiOS
+    settings:
+      base:
+        TEST_TARGET_NAME: NOOPiOS
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).nettouitests
+
 # Explicit schemes so `xcodebuild -scheme Strand …` builds + tests the macOS app (with StrandTests
 # wired in) and `-scheme NOOPiOS …` builds the iOS app. Names match the app-build CI matrix.
 schemes:
@@ -547,3 +561,16 @@ schemes:
         NOOPWatch: all
     run:
       config: Debug
+  # Screenshot-only QA scheme: runs NettoUITests against the app's existing data container (see
+  # NettoUITests/NettoScreenshotTests.swift). Not part of the NOOPiOS/Strand schemes.
+  NettoUITests:
+    build:
+      targets:
+        NOOPiOS: all
+        NettoUITests: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - NettoUITests
