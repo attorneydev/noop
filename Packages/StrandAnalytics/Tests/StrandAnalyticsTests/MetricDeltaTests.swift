@@ -13,7 +13,7 @@ final class MetricDeltaTests: XCTestCase {
                        .init(text: "▲ 10%", tone: .critical))
         // closer to a target: 16.5 -> 15.5 against 15 is an improvement though it fell.
         XCTAssertEqual(MetricDelta.format(current: 15.5, previous: 16.5, goodDirection: .closerTo(15))?.tone, .positive)
-        XCTAssertEqual(MetricDelta.format(current: 14, previous: 15.5, goodDirection: .closerTo(15))?.tone, .positive)
+        XCTAssertEqual(MetricDelta.format(current: 14.8, previous: 15.5, goodDirection: .closerTo(15))?.tone, .positive)
         XCTAssertEqual(MetricDelta.format(current: 13, previous: 14.5, goodDirection: .closerTo(15))?.tone, .critical)
     }
 
