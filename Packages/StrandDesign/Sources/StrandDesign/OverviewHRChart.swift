@@ -442,7 +442,9 @@ public struct OverviewHRChart: View {
                 // `chartTouchScrub`, because the SwiftUI long-press+drag sequence blocked page scrolling.
                 .chartTouchScrub(enabled: touchScrub && showsHover) { p in
                     hoverX = p?.x
+                    #if os(iOS)
                     scrubEngaged = p != nil
+                    #endif
                 }
             }
         }
