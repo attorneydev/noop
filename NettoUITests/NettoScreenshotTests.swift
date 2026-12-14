@@ -37,7 +37,7 @@ final class NettoScreenshotTests: XCTestCase {
         app.launchArguments = args
         app.launch()
         dismissAlerts(app)
-        Thread.sleep(forTimeInterval: 4) // let async data load settle
+        Thread.sleep(forTimeInterval: Double(ProcessInfo.processInfo.environment["NETTO_SETTLE"] ?? "") ?? 4) // let async data load settle (Debug builds are slow)
         return app
     }
 
