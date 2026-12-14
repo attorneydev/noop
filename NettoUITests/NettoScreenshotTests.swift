@@ -119,4 +119,28 @@ final class NettoScreenshotTests: XCTestCase {
         for _ in 0..<1 { prev.tap(); Thread.sleep(forTimeInterval: 1.5) }
         shot("energy-4-month")
     }
+
+    /// Live banner layout editor, one row then two rows (More > App > Automations > Customize live heart rate).
+    func testBannerEditor() {
+        let app = launch()
+        app.tabBars.buttons["More"].tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("banner-nav-0")
+        let auto = app.staticTexts["Automations"].firstMatch
+        for _ in 0..<8 where !(auto.exists && auto.isHittable) { app.swipeUp(); Thread.sleep(forTimeInterval: 0.5) }
+        shot("banner-nav-1")
+        auto.tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("banner-nav-2")
+        let row = app.staticTexts["Customize live heart rate"].firstMatch
+        if !row.waitForExistence(timeout: 5) { app.swipeUp() }
+        row.tap()
+        Thread.sleep(forTimeInterval: 3)
+        app.buttons["One row"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        shot("banner-one-row")
+        app.buttons["Two rows"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        shot("banner-two-rows")
+    }
 }
