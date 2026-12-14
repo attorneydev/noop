@@ -466,11 +466,15 @@ private struct BreathingContent: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            #if os(iOS)
+            .noopSheetClose()
+            #else
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(localized: "Done")) { showEdu = false }
                 }
             }
+            #endif
         }
     }
 

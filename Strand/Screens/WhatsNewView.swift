@@ -37,8 +37,11 @@ struct WhatsNewView: View {
             // own ScrollView and had never gotten the fix.
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #endif
+            // The header X dismisses on iOS; the "Got it" footer is macOS-only.
+            #if os(macOS)
             Divider().overlay(StrandPalette.hairline)
             footer
+            #endif
         }
         // A fixed 560×640 is right for the macOS sheet window, but on iPhone it's wider than the
         // screen, so the content (and the "Got it" button) ran off the right edge (#185). iOS fills

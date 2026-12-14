@@ -111,8 +111,11 @@ struct ScoringGuideView: View {
                 #endif
                 .onAppear { jump(to: initialSection, using: proxy) }
             }
+            // The header X dismisses on iOS; the "Got it" footer is macOS-only.
+            #if os(macOS)
             Divider().overlay(StrandPalette.hairline)
             footerBar
+            #endif
         }
         // Same sizing split as WhatsNewView: a fixed window on macOS, fill the presented
         // sheet on iOS so nothing runs off a narrow phone screen (#185).

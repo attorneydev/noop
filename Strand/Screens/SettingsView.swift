@@ -3070,8 +3070,10 @@ struct StepsCalibrationSheet: View {
             // #697/#horizontal-swipe parity, see ScreenScaffold.
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #endif
+            #if os(macOS)
             Divider().overlay(StrandPalette.hairline)
             footerBar
+            #endif
         }
         #if os(macOS)
         .frame(width: 560, height: 680)
@@ -3108,6 +3110,8 @@ struct StepsCalibrationSheet: View {
         .padding(20)
     }
 
+    // iOS has no footer: the header's X already dismisses.
+    #if os(macOS)
     private var footerBar: some View {
         HStack {
             Spacer()
@@ -3119,6 +3123,7 @@ struct StepsCalibrationSheet: View {
         }
         .padding(NoopMetrics.space4)
     }
+    #endif
 
     // MARK: Cards
 

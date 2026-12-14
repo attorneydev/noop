@@ -603,19 +603,16 @@ struct CoupledView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            #if os(iOS)
+            .noopSheetClose()
+            #else
             .toolbar {
-                #if os(iOS)
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { showChargeBreakdown = false }
-                        .foregroundStyle(StrandPalette.accent)
-                }
-                #else
                 ToolbarItem {
                     Button("Done") { showChargeBreakdown = false }
                         .foregroundStyle(StrandPalette.accent)
                 }
-                #endif
             }
+            #endif
         }
     }
 

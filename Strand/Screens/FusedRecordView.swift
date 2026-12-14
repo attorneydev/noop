@@ -363,11 +363,16 @@ private struct ConflictCompareSheet: View {
                     .padding(.horizontal, 4)
                 }
 
+                #if os(macOS)
                 Button("Done") { dismiss() }
                     .buttonStyle(.noopSecondary)
                     .padding(.top, 4)
+                #endif
             }
         }
+        #if os(iOS)
+        .noopSheetClose()
+        #endif
     }
 }
 

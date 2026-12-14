@@ -346,12 +346,7 @@ struct RootTabView: View {
             // #1027: same fix as quickScreen — the pillar screens draw the full-bleed liquid sky, so a
             // transparent nav bar keeps it edge-to-edge instead of an opaque band clipping the top on scroll.
             .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { routedPillar = nil }
-                        .foregroundStyle(StrandPalette.accent)
-                }
-            }
+            .noopSheetClose()
         }
     }
 
@@ -399,12 +394,7 @@ struct RootTabView: View {
                 // extended status-bar band CLIPPED the sky + the in-content header ("Live Body Console").
                 // Hiding the bar background lets the sky stay continuous under the floating Done button.
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { quickAction = nil }
-                            .foregroundStyle(StrandPalette.accent)
-                    }
-                }
+                .noopSheetClose()
         }
     }
 
@@ -418,12 +408,7 @@ struct RootTabView: View {
                 // #1027: same fix as quickScreen — Devices draws the full-bleed liquid sky, so a transparent
                 // nav bar keeps it edge-to-edge instead of an opaque band clipping the top on scroll.
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { showDevices = false }
-                            .foregroundStyle(StrandPalette.accent)
-                    }
-                }
+                .noopSheetClose()
         }
     }
 

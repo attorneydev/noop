@@ -473,11 +473,15 @@ struct CycleTrackerView: View {
             #endif
             .background(StrandPalette.surfaceBase)
             .navigationTitle("Cycle tracker")
+            #if os(iOS)
+            .noopSheetClose()
+            #else
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
+            #endif
             .task(id: repo.cycleTrackingSeq) { starts = await repo.periodStarts() }
             .confirmationDialog("Delete all logged period starts?",
                                 isPresented: $confirmDeleteAll,

@@ -39,11 +39,15 @@ struct CoachLauncherSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            #if os(iOS)
+            .noopSheetClose()
+            #else
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
             }
+            #endif
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])

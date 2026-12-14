@@ -1401,12 +1401,7 @@ struct TodayView: View {
         NavigationStack {
             SettingsView()
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { showSettings = false }.foregroundStyle(StrandPalette.accent)
-                    }
-                }
+                .noopSheetClose()
         }
     }
     #endif
@@ -2244,19 +2239,16 @@ struct TodayView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            #if os(iOS)
+            .noopSheetClose()
+            #else
             .toolbar {
-                #if os(iOS)
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { showChargeBreakdown = false }
-                        .foregroundStyle(StrandPalette.accent)
-                }
-                #else
                 ToolbarItem {
                     Button("Done") { showChargeBreakdown = false }
                         .foregroundStyle(StrandPalette.accent)
                 }
-                #endif
             }
+            #endif
         }
     }
 

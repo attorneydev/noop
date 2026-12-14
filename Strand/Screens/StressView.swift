@@ -262,11 +262,15 @@ struct StressView: View {
         .sheet(isPresented: $showBreathe) {
             NavigationStack {
                 BreathingView()
+                    #if os(iOS)
+                    .noopSheetClose()
+                    #else
                     .toolbar {
                         ToolbarItem {
                             Button("Done") { showBreathe = false }
                         }
                     }
+                    #endif
             }
             #if os(macOS)
             .frame(width: 520, height: 760)
