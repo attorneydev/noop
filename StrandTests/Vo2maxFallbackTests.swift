@@ -63,4 +63,25 @@ final class Vo2maxFallbackTests: XCTestCase {
         XCTAssertEqual(nes?.sourceId, Vo2MaxEstimator.nes.rawValue)
         XCTAssertNil(Vo2MaxEstimator(rawValue: "my-whoop"))
     }
+
+    private func rowsAndMethod(waist: Double, _ v: IntelligenceEngine.Vo2Inputs) -> (rows: [MetricPoint], method: Vo2MaxEstimator?) {
+        IntelligenceEngine.fitnessAgeRowsAndMethod(
+            gateDays: gate(60), age: 40, sex: "male", waistCm: waist, heightCm: 175, weightKg: 80,
+            computedId: "my-whoop-noop", satKey: "2026-08-15", vo2: v)
+    }
+
+    /// Netto: the Uth branch reads the sleep-mean RHR and the HRmax override, not the 5-min-floor median.
+    func testUthUsesSleepMeanRhrAndHrmaxOverride() {
+        let r = rowsAndMethod(waist: 0, .init(rhr: 66, hrmax: 190))
+        XCTAssertEqual(r.method, .uth)
+        XCTAssertEqual(r.rows.first { $0.key == "vo2max_est" }?.value ?? 0, 15.3 * 190 / 66, accuracy: 1e-9)
+    }
+
+    func testFreshAppleSampleWinsAndStaleOneDoesNot() {
+        let fresh = rowsAndMethod(waist: 90, .init(appleValue: 48.2, appleAgeDays: 30))
+        XCTAssertEqual(fresh.method, .apple)
+        XCTAssertEqual(fresh.rows.first { $0.key == "vo2max_est" }?.value, 48.2)
+        XCTAssertEqual(IntelligenceEngine.vo2MaxProvenance(points: fresh.rows, waistCm: 90, method: fresh.method).first?.sourceId, "apple")
+        XCTAssertEqual(rowsAndMethod(waist: 90, .init(appleValue: 48.2, appleAgeDays: 91)).method, .nes)
+    }
 }

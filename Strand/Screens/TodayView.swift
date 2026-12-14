@@ -927,8 +927,9 @@ struct TodayView: View {
     static func provenanceDisplayLabel(rawSource: String, deviceId: String) -> String {
         if rawSource.hasPrefix(vo2MaxAttributionPrefix) {
             let raw = String(rawSource.dropFirst(vo2MaxAttributionPrefix.count))
-            let method = vo2MaxEstimatorDisplayName(Vo2MaxEstimator(rawValue: raw))
-            return "\(String(localized: "On-device")) · \(method)"
+            let estimator = Vo2MaxEstimator(rawValue: raw)
+            let method = vo2MaxEstimatorDisplayName(estimator)
+            return estimator == .apple ? method : "\(String(localized: "On-device")) · \(method)"
         }
         // #103/queue-11a follow-up: the Explorer's spo2 candidate-fallback rows (see
         // `spo2CandidateAttributionSource`) must read "strap estimate (unverified)", the SAME copy every

@@ -938,7 +938,7 @@ private struct FitnessAgeSection: View {
                             Text("ml/kg/min")
                                 .font(StrandFont.footnote)
                                 .foregroundStyle(StrandPalette.textTertiary)
-                            Text("\(String(localized: "On-device")) · \(vo2MaxEstimatorDisplayName(vo2maxEstimator))")
+                            Text(vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex))
                                 .font(StrandFont.footnote)
                                 .foregroundStyle(StrandPalette.textTertiary)
                         }
@@ -1018,13 +1018,10 @@ private struct FitnessAgeSection: View {
     /// freshest point — the weekly value is keyed to the week's Saturday and refines through the week.
     private func load() async {
         let faPts = await repo.exploreSeries(key: "fitness_age", source: "my-whoop")
-        let vo2Resolution = await repo.resolvedSeries(key: "vo2max_est", source: "my-whoop")
         fitnessAge = faPts.last?.value
-        if let latest = vo2Resolution.points.last {
+        if let latest = await repo.latestVO2max() {
             vo2max = latest.value
-            let tag = await repo.scoreProvenanceTag(
-                resolvedSource: latest.source, day: latest.day, metricKey: "vo2max_est")
-            vo2maxEstimator = tag.flatMap { Vo2MaxEstimator(rawValue: $0) }
+            vo2maxEstimator = latest.estimator
         } else {
             vo2max = nil
             vo2maxEstimator = nil

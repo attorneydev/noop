@@ -3676,6 +3676,40 @@ final class Repository: ObservableObject {
         return await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000).map(\.bpm).min()
     }
 
+    /// Nightly sleep-mean resting HR by day: the strap's `rhr_primary_session` (second, so it wins) over
+    /// the imported WHOOP `rhr`; never the 5-min-floor `dailyMetric.restingHr`. Shared by the zone
+    /// resolver and the VO₂max Uth input so both read the same nightly values.
+    func sleepMeanRHRByDay(from: String, to: String) async -> [String: Double] {
+        guard let store = await ensureStore() else { return [:] }
+        var byDay: [String: Double] = [:]
+        for (ids, seriesKey) in [(importedReadIds, "rhr"), (computedReadIds, "rhr_primary_session")] {
+            for id in ids {
+                for pt in (try? await store.metricSeries(deviceId: id, key: seriesKey, from: from, to: to)) ?? [] {
+                    byDay[pt.day] = pt.value
+                }
+            }
+        }
+        return byDay
+    }
+
+    /// Newest Apple Health `vo2max` sample on or before `asOfDay`, with its age in days. Feeds only the
+    /// VO₂max resolver; nothing shows this raw series as a second "VO₂ Max".
+    func newestAppleVO2max(asOfDay: String) async -> (value: Double, ageDays: Int)? {
+        let pts = await series(key: "vo2max", source: Self.appleHealthSource, days: 400)
+        guard let last = pts.filter({ $0.day <= asOfDay }).max(by: { $0.day < $1.day }),
+              let a = Self.dayFormatter.date(from: last.day), let b = Self.dayFormatter.date(from: asOfDay)
+        else { return nil }
+        return (last.value, Calendar.current.dateComponents([.day], from: a, to: b).day ?? 0)
+    }
+
+    /// The ONE VO₂max readout: newest banked `vo2max_est` with the method persisted at compute time. The
+    /// Health hero, the Key Metrics tile and the "Your Cards" tile all read this, so they cannot disagree.
+    func latestVO2max() async -> (value: Double, estimator: Vo2MaxEstimator?)? {
+        guard let latest = await resolvedSeries(key: "vo2max_est", source: "my-whoop").points.last else { return nil }
+        let tag = await scoreProvenanceTag(resolvedSource: latest.source, day: latest.day, metricKey: "vo2max_est")
+        return (latest.value, tag.flatMap { Vo2MaxEstimator(rawValue: $0) })
+    }
+
     /// Resolved-zone cache: key -> (set, resolvedAt). Short TTL so a fresh night / workout shows up.
     private var zoneSetCache: [String: (set: HRZoneSet, at: Date)] = [:]
 
@@ -3691,16 +3725,7 @@ final class Repository: ObservableObject {
         var peaks: [(day: String, maxHR: Double)] = []
         if let store = await ensureStore(), let end = Self.dayFormatter.date(from: asOfDay) {
             let from = Self.dayString(end.addingTimeInterval(-40 * 86_400))
-            var byDay: [String: Double] = [:]
-            // Strap sleep-mean (second, so it wins) over the imported WHOOP value; never the 5-min-floor dailyMetric.restingHr.
-            for (ids, seriesKey) in [(importedReadIds, "rhr"), (computedReadIds, "rhr_primary_session")] {
-                for id in ids {
-                    for pt in (try? await store.metricSeries(deviceId: id, key: seriesKey, from: from, to: asOfDay)) ?? [] {
-                        byDay[pt.day] = pt.value
-                    }
-                }
-            }
-            nightly = byDay.map { (day: $0.key, value: $0.value) }
+            nightly = (await sleepMeanRHRByDay(from: from, to: asOfDay)).map { (day: $0.key, value: $0.value) }
             let lo = Int(end.addingTimeInterval(-366 * 86_400).timeIntervalSince1970)
             let hi = Int(end.addingTimeInterval(2 * 86_400).timeIntervalSince1970)
             for id in Self.workoutNamespaces(rawIds: rawPhysiologyReadIds(store: store)) {
@@ -3840,6 +3865,7 @@ final class Repository: ObservableObject {
     }()
 
     static func dayString(_ d: Date) -> String { dayFormatter.string(from: d) }
+    static func dayDate(_ s: String) -> Date? { dayFormatter.date(from: s) }
 
     /// The "yyyy-MM-dd" day one calendar day AFTER `day`, or `day` verbatim when it isn't a parseable
     /// ISO date (e.g. a wide-open sentinel already past every real day, so no buffer is needed). Backs the

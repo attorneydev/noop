@@ -389,8 +389,18 @@ func vo2MaxEstimatorDisplayName(_ estimator: Vo2MaxEstimator?) -> String {
     switch estimator {
     case .nes: return "Nes 2011"
     case .uth: return "Uth 2004"
+    case .apple: return String(localized: "Apple Watch")
     case nil:  return String(localized: "Unknown")
     }
+}
+
+/// The one subtitle every VO₂ Max surface shows (Health hero, Key Metrics tile, "Your Cards" tile):
+/// "±SEE · method" for the on-device estimators, "Apple Watch" for an Apple sample (no SEE band shown).
+func vo2MaxSubtitle(_ estimator: Vo2MaxEstimator?, sex: String) -> String {
+    guard let e = estimator else { return String(localized: "Estimate") }
+    if e == .apple { return vo2MaxEstimatorDisplayName(e) }
+    let see = Int(FitnessAgeEngine.vo2maxSEE(method: e.rawValue, sex: sex).rounded())
+    return "±\(see) · \(vo2MaxEstimatorDisplayName(e))"
 }
 
 /// One row of a vital detail's readings table: the reading's day (localized), its formatted value with

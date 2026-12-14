@@ -574,8 +574,50 @@ final class IntelligenceEngine: ObservableObject {
     /// Mirrors the Android `IntelligenceEngine.fitnessAgeRows`.
     static func fitnessAgeRows(
         gateDays: [DailyMetric], age: Int, sex: String, waistCm: Double, heightCm: Double, weightKg: Double,
-        computedId: String, satKey: String,
+        computedId: String, satKey: String, vo2: Vo2Inputs = Vo2Inputs(),
     ) -> [MetricPoint] {
+        fitnessAgeRowsAndMethod(
+            gateDays: gateDays, age: age, sex: sex, waistCm: waistCm, heightCm: heightCm, weightKg: weightKg,
+            computedId: computedId, satKey: satKey, vo2: vo2).rows
+    }
+
+    /// Netto: extra VO₂max inputs (all optional; nil = the plain fitness-age inputs, as before). `rhr` is the
+    /// median sleep-mean RHR for the Uth branch, `hrmax` the override-or-Tanaka max HR, `apple*` the newest
+    /// Apple Health sample and its age in days.
+    struct Vo2Inputs {
+        var rhr: Double?
+        var hrmax: Double?
+        var appleValue: Double?
+        var appleAgeDays: Int?
+    }
+
+    /// The Uth/Apple inputs for a pass ending `newestDay`: 28-day median of the nightly sleep-mean RHR
+    /// (`rhr_primary_session`, per-night fallback to `dailyMetric.restingHr`; nil under 4 nights), the
+    /// user's max-HR override or Tanaka, and the newest Apple `vo2max` sample.
+    func vo2Inputs(newestDay: String) async -> Vo2Inputs {
+        var inputs = Vo2Inputs()
+        inputs.hrmax = profile.effortHRmax
+        if let end = Repository.dayDate(newestDay) {
+            let from = Repository.dayString(end.addingTimeInterval(-27 * 86_400))
+            let sleepMean = await repo.sleepMeanRHRByDay(from: from, to: newestDay)
+            var byDay: [String: Double] = [:]
+            for d in await repo.dailyMetrics(fromDay: from, toDay: newestDay) {
+                if let r = d.restingHr { byDay[d.day] = Double(r) }
+            }
+            for (day, v) in sleepMean where day >= from && day <= newestDay { byDay[day] = v }
+            if byDay.count >= 4 { inputs.rhr = Self.medianOf(Array(byDay.values)) }
+        }
+        if let apple = await repo.newestAppleVO2max(asOfDay: newestDay) {
+            inputs.appleValue = apple.value; inputs.appleAgeDays = apple.ageDays
+        }
+        return inputs
+    }
+
+    /// `fitnessAgeRows` plus the VO₂max method actually used (nil when no VO₂max row was written).
+    static func fitnessAgeRowsAndMethod(
+        gateDays: [DailyMetric], age: Int, sex: String, waistCm: Double, heightCm: Double, weightKg: Double,
+        computedId: String, satKey: String, vo2 inputs: Vo2Inputs = Vo2Inputs(),
+    ) -> (rows: [MetricPoint], method: Vo2MaxEstimator?) {
         let rhrs = gateDays.compactMap { $0.restingHr }.map(Double.init)
         let strains = gateDays.compactMap { $0.strain }.filter { $0 >= 30 }
         let meanStrain = strains.isEmpty ? 0 : strains.reduce(0, +) / Double(strains.count)
@@ -590,31 +632,35 @@ final class IntelligenceEngine: ObservableObject {
                 restingHR: medianOf(rhrs),
                 paIndex: FitnessAgeEngine.physicalActivityIndexFromStrain(
                     activeDaysPerWeek: strains.count, meanActiveStrain: meanStrain),
-                waistCm: waist) else { return [] }
+                waistCm: waist) else { return ([], nil) }
         var rows = [MetricPoint(day: satKey, key: "fitness_age", value: res.fitnessAge)]
-        // #1391: offer a VO₂max even without a waist. res.vo2max is the Nes 2011 waist-based estimate (nil
-        // when no waist is set). Fall back to the Uth 2004 HR-ratio estimate (15.3·HRmax/RHR — waist-free,
-        // the SAME formula the calorie path already uses), so any user past the age+RHR fitness-age gate gets
-        // a (rougher) VO₂max instead of a blank. HRmax via the shared Tanaka estimator (no HR history here →
-        // age-predicted); RHR = the same median the Nes value used. Both persist under "vo2max_est"; the card
-        // labels it "Estimated". Mirrors the Android twin.
-        let vo2 = res.vo2max
-            ?? Calories.vo2maxFor(hrmax: StrainScorer.estimateHRmax([], age: Double(age)).0, restingHR: medianOf(rhrs))
-        if let v = vo2 { rows.append(MetricPoint(day: satKey, key: "vo2max_est", value: v)) }
-        return rows
+        // #1391: offer a VO₂max even without a waist, through the shared resolver (fresh Apple sample, else
+        // Nes with a waist, else Uth 15.3·HRmax/RHR). Netto: the Uth RHR is the sleep-mean median (the
+        // 5-min floor runs 6–7 bpm low and would inflate it) and HRmax honours the user's override; Nes keeps
+        // the fitness-age RHR it was fitted on. Persisted under "vo2max_est" with the method as provenance.
+        let est = FitnessAgeEngine.resolveVO2max(
+            age: Double(age), sex: sex,
+            restingHR: waist != nil ? medianOf(rhrs) : (inputs.rhr ?? medianOf(rhrs)),
+            paIndex: FitnessAgeEngine.physicalActivityIndexFromStrain(
+                activeDaysPerWeek: strains.count, meanActiveStrain: meanStrain),
+            waistCm: waist,
+            hrmax: inputs.hrmax ?? StrainScorer.estimateHRmax([], age: Double(age)).0,
+            appleVO2max: inputs.appleValue, appleAgeDays: inputs.appleAgeDays)
+        if let e = est { rows.append(MetricPoint(day: satKey, key: "vo2max_est", value: e.value)) }
+        return (rows, est.flatMap { Vo2MaxEstimator(rawValue: $0.method) })
     }
 
     /// Method metadata for a newly computed VO₂max point. Empty when `points` contains no VO₂max value.
     /// Method selection is captured at compute time; UI readers must never reconstruct it from today's
     /// profile because changing/removing a waist is a legitimate transition between estimators.
     static func vo2MaxProvenance(
-        points: [MetricPoint], waistCm: Double
+        points: [MetricPoint], waistCm: Double, method: Vo2MaxEstimator? = nil
     ) -> [ScoreInputProvenanceRow] {
         guard let point = points.first(where: { $0.key == "vo2max_est" }) else { return [] }
         return [ScoreInputProvenanceRow(
             day: point.day,
             key: point.key,
-            sourceId: Vo2MaxEstimator.forWaistCm(waistCm).rawValue
+            sourceId: (method ?? Vo2MaxEstimator.forWaistCm(waistCm)).rawValue
         )]
     }
 
@@ -633,14 +679,14 @@ final class IntelligenceEngine: ObservableObject {
         let oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * 86_400, offsetSec: tzOffset)
         let gate7 = Array((await repo.dailyMetrics(fromDay: oldestDay, toDay: newestDay))
             .sorted { $0.day < $1.day }.suffix(7))
-        let rows = Self.fitnessAgeRows(
+        let (rows, method) = Self.fitnessAgeRowsAndMethod(
             gateDays: gate7, age: profile.age, sex: profile.sex, waistCm: profile.waistCm,
             heightCm: profile.heightCm, weightKg: profile.weightKg, computedId: computedId,
-            satKey: Self.saturdayKey(onOrBefore: newestDay))
+            satKey: Self.saturdayKey(onOrBefore: newestDay), vo2: await vo2Inputs(newestDay: newestDay))
         if !rows.isEmpty {
             try? await store.persistMetricSeriesWithProvenance(
                 points: rows,
-                provenance: Self.vo2MaxProvenance(points: rows, waistCm: profile.waistCm),
+                provenance: Self.vo2MaxProvenance(points: rows, waistCm: profile.waistCm, method: method),
                 deviceId: computedId
             )
         }
@@ -2623,14 +2669,14 @@ final class IntelligenceEngine: ObservableObject {
         for d in faPriorDaily { faGateByDay[d.day] = d }
         for d in dailies { faGateByDay[d.day] = d }
         let faGate7 = Array(faGateByDay.values.sorted { $0.day < $1.day }.suffix(7))
-        let faPts = Self.fitnessAgeRows(
+        let (faPts, faMethod) = Self.fitnessAgeRowsAndMethod(
             gateDays: faGate7, age: profile.age, sex: profile.sex, waistCm: profile.waistCm,
             heightCm: profile.heightCm, weightKg: profile.weightKg, computedId: computedId,
-            satKey: IntelligenceEngine.saturdayKey(onOrBefore: newestDay))
+            satKey: IntelligenceEngine.saturdayKey(onOrBefore: newestDay), vo2: await vo2Inputs(newestDay: newestDay))
         if !faPts.isEmpty {
             try? await store.persistMetricSeriesWithProvenance(
                 points: faPts,
-                provenance: Self.vo2MaxProvenance(points: faPts, waistCm: profile.waistCm),
+                provenance: Self.vo2MaxProvenance(points: faPts, waistCm: profile.waistCm, method: faMethod),
                 deviceId: computedId
             )
         }

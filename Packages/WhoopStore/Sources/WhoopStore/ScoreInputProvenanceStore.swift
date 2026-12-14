@@ -28,6 +28,9 @@ public struct ScoreInputProvenanceRow: Equatable, Codable, Sendable {
 public enum Vo2MaxEstimator: String, Codable, Sendable {
     case nes
     case uth
+    /// Netto: an Apple Health VO₂ max sample (<= 90 days old) won over both on-device estimators.
+    /// Fork-only: Android has no Apple source, so its `Vo2MaxEstimator` reads this id as unknown.
+    case apple
 
     public static func forWaistCm(_ waistCm: Double) -> Self { waistCm > 0 ? .nes : .uth }
 }
