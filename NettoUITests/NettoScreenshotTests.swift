@@ -81,7 +81,7 @@ final class NettoScreenshotTests: XCTestCase {
         shot("pull-1")
         Thread.sleep(forTimeInterval: 3)
         shot("pull-2")
-        Thread.sleep(forTimeInterval: 8)
+        Thread.sleep(forTimeInterval: 40)
         shot("pull-3")
     }
 

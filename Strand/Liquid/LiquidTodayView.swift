@@ -489,7 +489,8 @@ struct LiquidTodayView: View {
         .refreshable {
             guard !refreshing else { return }
             refreshing = true
-            await runPullRefresh()
+            // Return at once so the system spinner retracts; our status line carries the progress (one spinner).
+            Task { await runPullRefresh() }
         }
         #endif
         // The sky is a FIXED full-bleed backdrop drawn behind the scroll content, edge-to-edge under the
