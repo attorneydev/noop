@@ -679,7 +679,7 @@ struct LiquidTodayView: View {
 
     /// Day navigation: chevron (older) · tappable date with the calendar popover · chevron (newer).
     private var dayNavRow: some View {
-        DayNavBar(offset: $selectedDayOffset, maxOffset: earliestDayOffset)
+        DayNavigator(offset: $selectedDayOffset, maxOffset: earliestDayOffset)
     }
 
     private var scene: some View {

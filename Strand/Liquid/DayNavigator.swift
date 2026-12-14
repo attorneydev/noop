@@ -3,7 +3,7 @@ import StrandDesign
 
 /// Day navigation shared by Liquid Today and the Charge page: chevron (older) · tappable date with the
 /// calendar popover · chevron (newer). `offset` 0 = today's logical day; `maxOffset` = the earliest day.
-struct DayNavBar: View {
+struct DayNavigator: View {
     @Binding var offset: Int
     let maxOffset: Int
     /// Today's date text floats over the sky scene and carries a dark halo; a card background does not.

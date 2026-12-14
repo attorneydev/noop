@@ -130,7 +130,7 @@ struct ChargeDetailView: View {
     var body: some View {
         ScreenScaffold(title: "Charge") {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
-                DayNavBar(offset: $offset, maxOffset: maxOffset, haloOnText: false)
+                DayNavigator(offset: $offset, maxOffset: maxOffset, haloOnText: false)
                 if loaded { content } else { Color.clear.frame(height: 160) }
                 NavigationLink(value: TabRoute.metric(HeroRingMetric.charge)) {
                     HStack {
