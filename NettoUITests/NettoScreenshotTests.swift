@@ -1,0 +1,87 @@
+// QA screenshots of the installed app with its pre-seeded data container (never resets/uninstalls).
+//
+// Env vars reach the test as TEST_RUNNER_<NAME> on the xcodebuild command line (the prefix is stripped):
+//   TEST_RUNNER_NETTO_DAY=2026-12-12 TEST_RUNNER_NETTO_WORKOUT_START=1796403651 \
+//   xcodebuild test -project Strand.xcodeproj -scheme NettoUITests -destination "id=<sim>" \
+//     -derivedDataPath "$DD" -resultBundlePath /tmp/netto-qa.xcresult CODE_SIGNING_ALLOWED=NO
+// Export the attachments:
+//   xcrun xcresulttool export attachments --path /tmp/netto-qa.xcresult --output-path /tmp/netto-qa-shots
+// Add `-only-testing:NettoUITests/NettoScreenshotTests/testWorkoutDetail` to run a single test.
+
+import XCTest
+
+final class NettoScreenshotTests: XCTestCase {
+    private var env: [String: String] { ProcessInfo.processInfo.environment }
+
+    override func setUp() {
+        continueAfterFailure = true
+    }
+
+    /// Taps "Allow" on a SpringBoard permission alert, and on an in-app alert if one is up.
+    private func dismissAlerts(_ app: XCUIApplication) {
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        let inApp = app.alerts.buttons.firstMatch
+        if inApp.exists { inApp.tap() }
+    }
+
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    private func launch(_ args: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = args
+        app.launch()
+        dismissAlerts(app)
+        Thread.sleep(forTimeInterval: 4) // let async data load settle
+        return app
+    }
+
+    func testTodayDay() {
+        let day = env["NETTO_DAY"] ?? "2026-12-12"
+        let app = launch(["-nettoDay", day])
+        shot("today-1")
+        for i in 2...3 {
+            app.swipeUp()
+            Thread.sleep(forTimeInterval: 1)
+            shot("today-\(i)")
+        }
+    }
+
+    func testWorkoutDetail() {
+        let day = env["NETTO_DAY"] ?? "2026-12-04"
+        let start = env["NETTO_WORKOUT_START"] ?? "1796403651"
+        let app = launch(["-nettoDay", day, "-nettoOpenWorkoutStart", start])
+        _ = app.scrollViews.firstMatch.waitForExistence(timeout: 8)
+        shot("detail-1")
+        // Scrub first, while the chart is still near the top of the sheet.
+        let chart = app.otherElements.matching(NSPredicate(format: "label CONTAINS[c] 'heart rate'")).firstMatch
+        let target = chart.exists ? chart : app
+        let point = chart.exists ? target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                                 : app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        point.press(forDuration: 1.0)
+        shot("detail-scrub")
+        for i in 2...6 {
+            app.swipeUp()
+            Thread.sleep(forTimeInterval: 1)
+            shot("detail-\(i)")
+        }
+    }
+
+    func testScreens() {
+        let app = launch()
+        shot("launch")
+        for name in ["Today", "Trends", "Sleep", "Coach", "More"] {
+            let item = app.tabBars.buttons[name]
+            if item.exists {
+                item.tap()
+                Thread.sleep(forTimeInterval: 2)
+                shot("tab-\(name)")
+            }
+        }
+    }
+}
