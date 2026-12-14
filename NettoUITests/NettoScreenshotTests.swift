@@ -124,11 +124,15 @@ final class NettoScreenshotTests: XCTestCase {
     func testBannerEditor() {
         let app = launch()
         app.tabBars.buttons["More"].tap()
-        for name in ["App", "Automations"] {
-            let b = app.buttons[name].firstMatch
+        Thread.sleep(forTimeInterval: 2)
+        shot("banner-nav-0")
+        for (i, name) in ["App", "Automations"].enumerated() {
+            let b = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
             if b.waitForExistence(timeout: 5) { b.tap() }
+            Thread.sleep(forTimeInterval: 2)
+            shot("banner-nav-\(i + 1)")
         }
-        let row = app.buttons["Customize live heart rate"].firstMatch
+        let row = app.staticTexts["Customize live heart rate"].firstMatch
         if !row.waitForExistence(timeout: 5) { app.swipeUp() }
         row.tap()
         Thread.sleep(forTimeInterval: 3)
