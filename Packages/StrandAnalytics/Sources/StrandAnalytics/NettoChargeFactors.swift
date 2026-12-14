@@ -28,6 +28,12 @@ public struct ChargeFactor: Equatable, Sendable {
     public let weightShare: Double
     /// Signed contribution to score − neutral (unrounded; see `ChargeExplanation.displayPoints`).
     public let points: Double
+
+    public init(kind: ChargeFactorKind, value: Double, baseline: Double?, sigma: Double?, unit: String,
+                z: Double, weightShare: Double, points: Double) {
+        self.kind = kind; self.value = value; self.baseline = baseline; self.sigma = sigma
+        self.unit = unit; self.z = z; self.weightShare = weightShare; self.points = points
+    }
 }
 
 public struct ChargeExplanation: Equatable, Sendable {

@@ -1,4 +1,5 @@
 import SwiftUI
+import StrandDesign
 
 /// Day navigation shared by Liquid Today and the Charge page: chevron (older) · tappable date with the
 /// calendar popover · chevron (newer). `offset` 0 = today's logical day; `maxOffset` = the earliest day.
