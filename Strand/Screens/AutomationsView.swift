@@ -56,6 +56,7 @@ struct AutomationsView: View {
                        lazy: true) {
             #if os(iOS)
             wristAlertsCard
+            liveBannerCard
             #endif
             doubleTapCard
             hapticsCard
@@ -88,6 +89,16 @@ struct AutomationsView: View {
                           help: String(localized: "The master switch for every wrist buzz (inactivity, stress, alerts). Off keeps the strap quiet no matter what else is on."),
                           isOn: $wristAlertsMaster)
             }
+        }
+    }
+
+    /// The Live heart-rate banner's layout editor, reachable from the iPhone's only notification-settings screen
+    /// (Notifications itself is macOS-only, so its row would never show on a phone). Same component Settings uses.
+    private var liveBannerCard: some View {
+        Section2(icon: "rectangle.badge.plus", title: String(localized: "Live notification"),
+                 blurb: String(localized: "Choose which metrics the Lock Screen and Dynamic Island banner shows."),
+                 active: true) {
+            LiveBannerLayoutRow()
         }
     }
     #endif

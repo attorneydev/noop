@@ -45,6 +45,11 @@ final class EnergyPeriodTests: XCTestCase {
         XCTAssertEqual(month("2026-03-01").previous.end, "2026-02-28")
     }
 
+    func testPreviousWeekAcrossYearBoundary() {
+        XCTAssertEqual(week("2026-01-01").previous, week("2025-12-25"))
+        XCTAssertEqual(week("2026-01-01").previous.start, "2025-12-22")
+    }
+
     func testCurrentPartialPeriodContainsToday() {
         let p = month("2026-12-14")
         XCTAssertTrue(p.contains("2026-12-14"))

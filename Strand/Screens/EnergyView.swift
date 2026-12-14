@@ -89,7 +89,7 @@ private struct EnergyScreen: View {
     private var days: [EnergyDay] { allDays.filter { period.contains($0.day) && $0.day <= today } }
     private var isCurrent: Bool { period.contains(today) }
     private var canStepForward: Bool { period.next.start <= today }
-    private var pastDayCount: Int { days.filter { $0.day != today }.count }
+    private var pastDayCount: Int { days.filter { $0.day != today || summary.includesToday }.count }
     private var hasIntake: Bool { days.contains { $0.intake != nil } }
 
     var body: some View {
@@ -259,7 +259,8 @@ private struct EnergyScreen: View {
                         EnergyView.stat(String(localized: "Burned"), summary.burnedKcal, EnergyView.burnedColor)
                         EnergyView.stat(String(localized: "Net"), summary.netKcal, color, signed: true)
                     }
-                    Text("\(summary.countedDays) of \(pastDayCount) days logged")
+                    Text(summary.includesToday ? "\(summary.countedDays) of \(pastDayCount) days logged · today so far"
+                                               : "\(summary.countedDays) of \(pastDayCount) days logged")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textSecondary)
                     if summary.lowCoverageDays > 0 {
@@ -302,7 +303,7 @@ private struct EnergyScreen: View {
     private func updateSummary() {
         let started = allDays.first { $0.intake != nil }?.day
         summary = EnergyBalance.summary(days, bmrPerDay: Calories.restingKcalPerDay(profile: profile),
-                                        excluding: today, loggingStarted: started)
+                                        today: today, todayElapsedHours: elapsedHoursToday(), loggingStarted: started)
     }
 
     /// Fetch fresh data (Apple Health on iOS, then the store), then reload.
@@ -351,22 +352,29 @@ extension Repository {
                                         exportDays: await importedMetricDays(key: "energy_kcal", from: from, to: to))
     }
 
-    /// Netto: this calendar week's (Monday on) and this calendar month's net energy through the SAME read and
-    /// `EnergyBalance.summary` the Energy screen's current Weeks / Months period uses (today left out, low-coverage
-    /// days excluded, unlogged days count as 0 eaten), so the Today tiles and that screen cannot disagree.
-    func energyPeriodSummaries(profile: UserProfile) async -> (week: EnergySummary, month: EnergySummary) {
+    /// Netto: this and the previous calendar week (Monday on) and month through the SAME read and
+    /// `EnergyBalance.summary` the Energy screen's Weeks / Months period uses (today counted once it has enough heart
+    /// rate, low-coverage days excluded, unlogged days count as 0 eaten), so the Today tiles and that screen cannot disagree.
+    func energyPeriodSummaries(profile: UserProfile) async -> EnergyPeriodSummaries {
         let now = Date(), today = Repository.dayString(now)
         let week = EnergyPeriod(containing: today, kind: .week)!, month = EnergyPeriod(containing: today, kind: .month)!
-        let from = min(week.start, month.start)
-        let lookback = (EnergyView.date(from).flatMap { Calendar.current.dateComponents([.day], from: $0, to: now).day } ?? 40) + 2
+        let from = min(week.previous.start, month.previous.start)
+        let lookback = (EnergyView.date(from).flatMap { Calendar.current.dateComponents([.day], from: $0, to: now).day } ?? 70) + 2
         let all = await energyDays(from: from, to: today, lookback: lookback, profile: profile)
-        let bmr = Calories.restingKcalPerDay(profile: profile)
+        let bmr = Calories.restingKcalPerDay(profile: profile), elapsed = elapsedHoursToday(now)
         let started = all.first { $0.intake != nil }?.day
         func sum(_ p: EnergyPeriod) -> EnergySummary {
-            EnergyBalance.summary(all.filter { p.contains($0.day) }, bmrPerDay: bmr, excluding: today, loggingStarted: started)
+            EnergyBalance.summary(all.filter { p.contains($0.day) }, bmrPerDay: bmr, today: today,
+                                  todayElapsedHours: elapsed, loggingStarted: started)
         }
-        return (sum(week), sum(month))
+        return EnergyPeriodSummaries(week: sum(week), month: sum(month),
+                                     lastWeek: sum(week.previous), lastMonth: sum(month.previous))
     }
+}
+
+/// This and the previous calendar week / month, from one `energyDays` read.
+struct EnergyPeriodSummaries: Equatable, Sendable {
+    let week: EnergySummary, month: EnergySummary, lastWeek: EnergySummary, lastMonth: EnergySummary
 }
 
 /// The two charts, split out so scrolling and tap-selection re-render only this view, not the whole screen.
