@@ -127,8 +127,8 @@ struct LiveSessionView: View {
             .font(StrandFont.overlineScaled(8.5)).tracking(1.2)
             .foregroundStyle(StrandPalette.textSecondary)
             .padding(.horizontal, 8).padding(.vertical, 2.5)
-            .background(Capsule().fill(StrandPalette.surfaceInset)
-                .overlay(Capsule().strokeBorder(StrandPalette.hairline, lineWidth: 1)))
+            .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(StrandPalette.surfaceInset)
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1)))
             .accessibilityLabel("Beta feature")
     }
 

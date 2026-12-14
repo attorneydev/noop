@@ -1219,8 +1219,8 @@ struct LiquidTodayView: View {
                             .foregroundStyle(StrandPalette.chargeColor)
                             .padding(.horizontal, 13)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(StrandPalette.chargeColor.opacity(0.14))
-                                .overlay(Capsule().strokeBorder(StrandPalette.chargeColor.opacity(0.3), lineWidth: 1)))
+                            .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(StrandPalette.chargeColor.opacity(0.14))
+                                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.chargeColor.opacity(0.3), lineWidth: 1)))
                     }
                     HStack(spacing: 5) {
                         Circle().fill(StrandPalette.chargeColor).frame(width: 6, height: 6)
@@ -1230,7 +1230,7 @@ struct LiquidTodayView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Capsule().strokeBorder(StrandPalette.chargeColor.opacity(0.3), lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.chargeColor.opacity(0.3), lineWidth: 1))
                 }
                 .fixedSize(horizontal: true, vertical: false)   // pills keep their natural width — no "Calibrating" wrap
             }
@@ -1720,7 +1720,7 @@ struct LiquidTodayView: View {
                 if let tileText { Text(verbatim: tileText).font(StrandFont.number(15)) }
             }
             .foregroundStyle(StrandPalette.onTint)
-            .frame(width: 84, height: 36)
+            .frame(width: 84, height: 48)
             .background(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
@@ -1734,14 +1734,14 @@ struct LiquidTodayView: View {
                     Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(end))))
                 }
                 .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                .frame(height: 36)
+                .frame(height: 48)
                 VStack(spacing: 0) {
                     Circle().frame(width: 6, height: 6)
                     Capsule().frame(width: 2)
                     Circle().frame(width: 6, height: 6)
                 }
                 .foregroundStyle(tint)
-                .frame(height: 36)
+                .frame(height: 48)
                 .accessibilityHidden(true)
             }
         }
@@ -2792,7 +2792,7 @@ private struct LiquidLiveHR: View {
                                  tint: tint, height: 92, animated: animated && isLive)
                 }
                 .frame(height: 92)
-                .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.space2, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                 .contentShape(Rectangle())
                 .overlay { scrubReadout }
                 .onContinuousHover(coordinateSpace: .local) { phase in
@@ -2867,7 +2867,7 @@ private struct LiquidLiveHR: View {
                     .foregroundStyle(StrandPalette.textPrimary)
                     .padding(.horizontal, NoopMetrics.space2)
                     .padding(.vertical, NoopMetrics.space1)
-                    .background(StrandPalette.surfaceBase.opacity(0.9), in: Capsule())
+                    .background(StrandPalette.surfaceBase.opacity(0.9), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                     .position(x: min(max(x, 48), max(48, width - 48)), y: 15)
             }
         }

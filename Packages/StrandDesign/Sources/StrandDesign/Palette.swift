@@ -668,12 +668,12 @@ extension Color {
             VStack(alignment: .leading, spacing: 8) {
                 Text("RECOVERY GRADIENT").font(.caption).foregroundStyle(StrandPalette.textTertiary)
                 LinearGradient(gradient: StrandPalette.recoveryGradient, startPoint: .leading, endPoint: .trailing)
-                    .frame(height: 36).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 36).clipShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius))
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("STRAIN RAMP").font(.caption).foregroundStyle(StrandPalette.textTertiary)
                 LinearGradient(gradient: StrandPalette.strainGradient, startPoint: .leading, endPoint: .trailing)
-                    .frame(height: 36).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 36).clipShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius))
             }
             swatchRow("Sleep stages", [
                 ("awake", StrandPalette.sleepAwake),
@@ -703,10 +703,10 @@ private func swatchRow(_ title: String, _ items: [(String, Color)]) -> some View
         HStack(spacing: 10) {
             ForEach(items, id: \.0) { name, color in
                 VStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius)
                         .fill(color)
                         .frame(width: 64, height: 48)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StrandPalette.hairline, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius).stroke(StrandPalette.hairline, lineWidth: 1))
                     Text(name).font(.system(size: 9)).foregroundStyle(StrandPalette.textSecondary)
                 }
             }

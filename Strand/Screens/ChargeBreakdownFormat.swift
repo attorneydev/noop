@@ -272,8 +272,8 @@ struct ConfidenceTierChip: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule(style: .continuous).fill(hue.opacity(0.12)))
-        .overlay(Capsule(style: .continuous).stroke(hue.opacity(0.32), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(hue.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(hue.opacity(0.32), lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility)
     }
@@ -349,7 +349,7 @@ struct ChargeDriverRow: View {
                     .font(StrandFont.captionNumber)
                     .foregroundStyle(chipHue)
                     .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(chipHue.opacity(0.14), in: Capsule(style: .continuous))
+                    .background(chipHue.opacity(0.14), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             }
             // value vs baseline , the baseline line is omitted for terms with no learned baseline.
             HStack(spacing: 6) {

@@ -926,8 +926,8 @@ private struct ChargeSyncIndicatorHosted: View {
             chunks: 3
         )
         .padding(NoopMetrics.syncIndicatorGlassPadding)
-        .background(Capsule(style: .continuous).fill(StrandPalette.heroFill))
-        .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.heroBorder, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(StrandPalette.heroFill))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.heroBorder, lineWidth: 1))
         .padding(NoopMetrics.space5)
     }
 }

@@ -304,7 +304,7 @@ public struct TrendChip: View {
         }
         .foregroundStyle(color)
         .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(color.opacity(0.14), in: Capsule(style: .continuous))
+        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         .accessibilityHidden(true)
     }
 }
@@ -485,7 +485,7 @@ public struct SegmentedPillControl<T: Hashable>: View {
                         .padding(.horizontal, equalWidth ? NoopMetrics.space1 : 9)
                         .background {
                             if sel {
-                                let selectedShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                let selectedShape = RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                                 selectedShape
                                     .fill(
                                         LinearGradient(
@@ -503,7 +503,7 @@ public struct SegmentedPillControl<T: Hashable>: View {
                                     .shadow(color: .black.opacity(0.20), radius: 4, x: 0, y: 2)
                             }
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: equalWidth ? .infinity : nil)
@@ -516,7 +516,7 @@ public struct SegmentedPillControl<T: Hashable>: View {
         .padding(3)
         .frame(maxWidth: equalWidth ? .infinity : nil)
         .background {
-            let trackShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+            let trackShape = RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
             trackShape
                 .fill(
                     LinearGradient(
@@ -550,9 +550,9 @@ public struct SourceBadge: View {
         // top-aligns — same number, different render. That one is matched to this, not the reverse.
         Text(text).textCase(.uppercase).font(.system(size: 10, weight: .semibold, design: .rounded)).tracking(0.5)
             .padding(.horizontal, 9).frame(height: NoopMetrics.sourceBadgeHeight)
-            .background(tint.opacity(0.16), in: Capsule(style: .continuous))
+            .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             .foregroundStyle(tint)
-            .overlay(Capsule(style: .continuous).strokeBorder(tint.opacity(0.34), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(tint.opacity(0.34), lineWidth: 1))
     }
 }
 
@@ -608,7 +608,7 @@ public struct NoopPrimaryButtonStyle: ButtonStyle {
             .padding(.vertical, 11).padding(.horizontal, 18)
             .frame(maxWidth: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                     .fill(LinearGradient(gradient: StrandPalette.goldGradient, startPoint: .topLeading, endPoint: .bottomTrailing))
             )
             // A crisp, subtle NEUTRAL elevation — the gold cast-glow read as too much against the
@@ -626,7 +626,7 @@ public struct NoopSecondaryButtonStyle: ButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
         return configuration.label
             .font(StrandFont.body.weight(.semibold))
             .foregroundStyle(StrandPalette.textPrimary)
@@ -646,7 +646,7 @@ public struct NoopGhostButtonStyle: ButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
         return configuration.label
             .font(StrandFont.body.weight(.semibold))
             .foregroundStyle(StrandPalette.gold)
@@ -723,8 +723,8 @@ public struct ScoreStatePill: View {
                 .foregroundStyle(hue)
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(Capsule(style: .continuous).fill(hue.opacity(0.12)))
-        .overlay(Capsule(style: .continuous).stroke(hue.opacity(0.32), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(hue.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(hue.opacity(0.32), lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text ?? state.label)
     }

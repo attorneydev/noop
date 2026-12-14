@@ -1415,7 +1415,7 @@ struct SleepView: View {
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .fill(color.opacity(isSelected ? 0.14 : 0))
         )
         .opacity(othersSelected ? 0.55 : 1.0)
@@ -1677,11 +1677,11 @@ struct SleepView: View {
         .padding(.vertical, 8)
         .padding(.horizontal, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .fill(StrandPalette.textPrimary.opacity(0.045))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .stroke(isSelected ? StrandPalette.hairlineStrong : Color.clear, lineWidth: 1.5)
         )
         .contentShape(Rectangle())
@@ -2047,10 +2047,10 @@ struct SleepView: View {
                         .padding(.horizontal, NoopMetrics.space3)
                         .padding(.vertical, NoopMetrics.space2)
                         .background(
-                            Capsule(style: .continuous)
+                            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                                 .fill(StrandPalette.surfaceInset)
                                 .overlay {
-                                    Capsule(style: .continuous)
+                                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                                         .stroke(StrandPalette.hairline, lineWidth: 1)
                                 }
                         )

@@ -735,7 +735,7 @@ struct AddDeviceWizard: View {
             #endif
             .padding(12)
             .background(StrandPalette.surfaceInset,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             .accessibilityLabel("Ring key, 32 hexadecimal characters")
         if !ouraKeyDraft.isEmpty && ouraKeyBytes == nil {
             Text("That is not a 32-character hex key.")
@@ -841,7 +841,7 @@ struct AddDeviceWizard: View {
                 .foregroundStyle(StrandPalette.textPrimary)
                 .padding(12)
                 .background(StrandPalette.surfaceInset,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                 .accessibilityLabel("Device name")
 
             if ouraAdvancedKeyMode {
@@ -1134,7 +1134,7 @@ struct AddDeviceWizard: View {
                 .foregroundStyle(StrandPalette.textPrimary)
                 .padding(12)
                 .background(StrandPalette.surfaceInset,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                 .accessibilityLabel("Device name")
 
             Button("Add") { askMakeActive = true }

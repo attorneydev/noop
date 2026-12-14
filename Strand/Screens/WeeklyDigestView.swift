@@ -393,7 +393,7 @@ struct WeeklyDigestContent: View {
         .foregroundStyle(tone)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(tone.opacity(0.12), in: Capsule())
+        .background(tone.opacity(0.12), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
     }
 
     // MARK: Footer (full screen only)

@@ -288,8 +288,8 @@ struct LiveView: View {
             Text(label).font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(StrandPalette.surfaceInset, in: Capsule())
-        .overlay(Capsule().strokeBorder(StrandPalette.hairline, lineWidth: 1))
+        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
     }
 
     // MARK: - Body console (live BPM vessel + live physiology)

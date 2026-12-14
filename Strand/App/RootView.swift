@@ -571,7 +571,7 @@ private struct SidebarStatus: View {
             Spacer()
         }
         .padding(10)
-        .background(NoopPanelSurface(cornerRadius: 10))
+        .background(NoopPanelSurface(cornerRadius: NoopVisualStyle.cardRadius))
     }
 
     // Shares LiveState.connectionStatus* with the Settings strap card so the two never disagree (#266):

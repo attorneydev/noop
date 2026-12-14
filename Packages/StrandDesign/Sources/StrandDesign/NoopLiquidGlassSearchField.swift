@@ -79,7 +79,7 @@ public extension View {
     func nativeLiquidGlassSearchChrome() -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: Capsule())
+            self.glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         } else {
             self.noopStandardSearchChrome()
         }
@@ -101,7 +101,7 @@ public extension View {
         if #available(iOS 26.0, *) {
             self
                 .buttonStyle(.glass)
-                .buttonBorderShape(capsule ? .capsule : .circle)
+                .buttonBorderShape(capsule ? .roundedRectangle(radius: NoopVisualStyle.cardRadius) : .circle)
                 .controlSize(controlSize)
         } else {
             fallback()
@@ -129,7 +129,7 @@ public extension View {
     @ViewBuilder
     private func noopStandardSearchChrome() -> some View {
         self.background(
-            NoopPanelSurface(cornerRadius: NoopVisualStyle.pillRadius, elevated: false)
+            NoopPanelSurface(cornerRadius: NoopVisualStyle.cardRadius, elevated: false)
         )
     }
 }

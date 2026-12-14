@@ -195,7 +195,7 @@ struct RecentWorkoutChip: View {
             .padding(.horizontal, NoopMetrics.space3)
             .padding(.vertical, NoopMetrics.space1)
             .frame(minHeight: 40)
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         }
         .nativeLiquidGlassWorkoutSelectionControl(capsule: true)
         .accessibilityLabel(Text("\(sport.name) workout"))
@@ -222,7 +222,7 @@ struct WorkoutSelectionCard: View {
             HStack(alignment: .center, spacing: NoopMetrics.space3) {
                 WorkoutTypeIcon(workoutType: sport.name, size: 22, weight: .medium, color: accent)
                     .frame(width: 36, height: 36)
-                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sport.name)
@@ -358,7 +358,7 @@ private extension View {
                 .buttonStyle(LiquidPressStyle())
                 .background {
                     if capsule {
-                        Capsule().fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(.ultraThinMaterial)
                     } else {
                         Circle().fill(.ultraThinMaterial)
                     }

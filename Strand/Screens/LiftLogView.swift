@@ -78,7 +78,7 @@ struct LiftLogView: View {
                         .foregroundStyle(StrandPalette.effortColor)
                         .frame(width: 30, height: 30)
                         .background(StrandPalette.effortColor.opacity(0.14),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Your log book")

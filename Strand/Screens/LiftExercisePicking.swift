@@ -145,7 +145,7 @@ struct LiftMusclePicker: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                         .fill(on ? StrandPalette.effortColor.opacity(0.14) : StrandPalette.surfaceRaised)
                 )
                 .contentShape(Rectangle())

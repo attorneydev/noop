@@ -395,8 +395,8 @@ struct JournalLogCard: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
                 .background(selected ? StrandPalette.restColor : StrandPalette.surfaceInset,
-                            in: Capsule())
-                .overlay(Capsule().stroke(selected ? StrandPalette.restColor : StrandPalette.hairline,
+                            in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(selected ? StrandPalette.restColor : StrandPalette.hairline,
                                           lineWidth: 1))
         }
         .buttonStyle(.plain)

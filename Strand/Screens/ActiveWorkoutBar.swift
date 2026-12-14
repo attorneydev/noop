@@ -38,9 +38,9 @@ struct ActiveWorkoutBar: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(StrandPalette.effortColor.opacity(0.35), lineWidth: 1))
-                .contentShape(Capsule())
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(StrandPalette.effortColor.opacity(0.35), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open the active workout")

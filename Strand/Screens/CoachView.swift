@@ -236,8 +236,8 @@ struct CoachView: View {
                             .foregroundStyle(StrandPalette.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
-                            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                                 .strokeBorder(StrandPalette.hairline, lineWidth: 1))
                             .disableAutocorrection(true)
                             .accessibilityLabel("Server URL")
@@ -278,8 +278,8 @@ struct CoachView: View {
                         .foregroundStyle(StrandPalette.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                             .strokeBorder(StrandPalette.hairline, lineWidth: 1))
                         .onSubmit { coach.provider == .custom ? connectCustom() : saveKey() }
                         .accessibilityLabel("API key")
@@ -352,8 +352,8 @@ struct CoachView: View {
                         .foregroundStyle(StrandPalette.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                             .strokeBorder(StrandPalette.hairline, lineWidth: 1))
                         .onSubmit(applyCustomModel)
                         .accessibilityLabel("Custom model id")
@@ -641,8 +641,8 @@ struct CoachView: View {
                     .foregroundStyle(StrandPalette.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                         .strokeBorder(StrandPalette.hairline, lineWidth: 1))
                     .onSubmit(saveRepairedKey)
                     .accessibilityLabel(coach.keyRejected ? Text("Corrected API key") : Text("API key"))
@@ -686,8 +686,8 @@ struct CoachView: View {
                             .foregroundStyle(StrandPalette.textSecondary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
-                            .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+                            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
                     }
                     // Liquid tap response: the physical settle-inward every tappable liquid
                     // affordance gets, replacing the flat `.plain` press.
@@ -722,8 +722,8 @@ struct CoachView: View {
                             .foregroundStyle(StrandPalette.textSecondary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
-                            .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+                            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
                     }
                     .buttonStyle(LiquidPressStyle())
                     .disabled(coach.sending)
@@ -828,8 +828,8 @@ struct CoachView: View {
             }
             .frame(width: 36, height: 38)
             .background(StrandPalette.surfaceInset,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .strokeBorder(StrandPalette.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)

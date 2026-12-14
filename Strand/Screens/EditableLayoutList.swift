@@ -177,7 +177,7 @@ private struct EditableLayoutRow: View {
 
     var body: some View {
         HStack(spacing: NoopMetrics.space3) {
-            RoundedRectangle(cornerRadius: NoopMetrics.space2, style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .fill(StrandPalette.surfaceInset)
                 .frame(width: NoopMetrics.space8, height: NoopMetrics.space8)
                 .overlay {

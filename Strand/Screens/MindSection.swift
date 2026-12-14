@@ -100,9 +100,9 @@ struct MindSection: View {
                 .font(StrandFont.number(24))
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
-                .background(Capsule().fill(
+                .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(
                     selected ? StrandPalette.restColor.opacity(0.16) : StrandPalette.surfaceInset))
-                .overlay(Capsule().strokeBorder(
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(
                     selected ? StrandPalette.restBright : StrandPalette.hairline,
                     lineWidth: selected ? 1.5 : 1))
         }

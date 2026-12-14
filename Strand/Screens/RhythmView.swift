@@ -389,8 +389,8 @@ struct RhythmView: View {
         .foregroundStyle(StrandPalette.restBright)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(StrandPalette.restColor.opacity(0.16), in: Capsule(style: .continuous))
-        .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.restColor.opacity(0.34), lineWidth: 1))
+        .background(StrandPalette.restColor.opacity(0.16), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.restColor.opacity(0.34), lineWidth: 1))
     }
 
     /// The SHORT neutral status word inside the chip (the sentence-length `headlineDetail` reads below).

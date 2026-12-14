@@ -915,7 +915,7 @@ private struct FlowChips: View {
                 .font(StrandFont.captionNumber)
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(tint.opacity(0.14), in: Capsule(style: .continuous))
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         }
     }
 }

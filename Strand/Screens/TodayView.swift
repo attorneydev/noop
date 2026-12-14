@@ -2421,9 +2421,9 @@ struct TodayView: View {
                 .foregroundStyle(readinessColor(readiness.level))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Capsule(style: .continuous).fill(readinessColor(readiness.level).opacity(0.12)))
-                .overlay(Capsule(style: .continuous).stroke(readinessColor(readiness.level).opacity(0.32), lineWidth: 1))
-                .contentShape(Capsule())
+                .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(readinessColor(readiness.level).opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(readinessColor(readiness.level).opacity(0.32), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Readiness: \(word)")
@@ -2829,7 +2829,7 @@ struct TodayView: View {
     private func pinnedCardRowBody(icon: String, tint: Color, title: String, subtitle: String,
                                    value: String) -> some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .fill(tint.opacity(0.14))
                 .frame(width: 34, height: 34)
                 .overlay(Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(tint))

@@ -53,11 +53,11 @@ public struct StatePill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .fill(tone.color.opacity(0.12))
         )
         .overlay(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                 .stroke(tone.color.opacity(0.28), lineWidth: 1)
         )
         .accessibilityElement(children: .ignore)

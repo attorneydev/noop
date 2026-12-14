@@ -147,7 +147,7 @@ struct LiveWorkoutView: View {
             .padding(.horizontal, NoopMetrics.space2)
             .padding(.vertical, NoopMetrics.space1)
             .background(NoopPanelSurface(tint: StrandPalette.metricRose, cornerRadius: NoopMetrics.cardRadius))
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -253,17 +253,17 @@ struct LiveWorkoutView: View {
                     .multilineTextAlignment(.trailing)
                     .padding(.horizontal, NoopMetrics.space2)
                     .padding(.vertical, NoopMetrics.space1)
-                    .background(tint.opacity(0.12), in: Capsule())
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             }
             HStack(spacing: 6) {
                 ForEach(1...5, id: \.self) { z in
                     let active = z == zone
                     let color = StrandPalette.hrZoneColor(z)
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                         .fill(active ? color : color.opacity(0.18))
                         .frame(height: active ? 44 : 34)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                                 .strokeBorder(active ? color : StrandPalette.hairline, lineWidth: 1)
                         )
                         .overlay(
@@ -376,7 +376,7 @@ struct LiveWorkoutView: View {
         }
         .padding(Self.bottomBarInset)
         .background {
-            NoopPanelSurface(cornerRadius: NoopVisualStyle.pillRadius, elevated: true)
+            NoopPanelSurface(cornerRadius: NoopVisualStyle.cardRadius, elevated: true)
         }
         .padding(.horizontal, NoopMetrics.space4)
         .padding(.top, NoopMetrics.space2)

@@ -234,8 +234,8 @@ struct IntervalTimerView: View {
             .foregroundStyle(phaseColor)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(phaseColor.opacity(0.16), in: Capsule(style: .continuous))
-            .overlay(Capsule(style: .continuous).strokeBorder(phaseColor.opacity(0.35), lineWidth: 1))
+            .background(phaseColor.opacity(0.16), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(phaseColor.opacity(0.35), lineWidth: 1))
     }
 
     /// Frosted round chip — "ROUND n / N".
@@ -251,8 +251,8 @@ struct IntervalTimerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(StrandPalette.surfaceInset, in: Capsule(style: .continuous))
-        .overlay(Capsule(style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
+        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
     }
 
     private var controls: some View {

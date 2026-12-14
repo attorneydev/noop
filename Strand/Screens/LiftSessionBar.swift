@@ -88,9 +88,9 @@ struct LiftSessionBar: View {
                 .padding(.leading, 12)
                 .padding(.trailing, 8)
                 .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(tint(engine).opacity(0.35), lineWidth: 1))
-                .contentShape(Capsule())
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(tint(engine).opacity(0.35), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open the running session")

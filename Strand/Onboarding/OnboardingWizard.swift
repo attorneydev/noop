@@ -1268,7 +1268,7 @@ private struct InfoCard: View {
         StrandCard {
             HStack(alignment: .top, spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                         .fill(tint.opacity(0.14))
                         .frame(width: 40, height: 40)
                     Image(systemName: icon)

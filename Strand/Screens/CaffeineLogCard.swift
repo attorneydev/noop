@@ -143,7 +143,7 @@ struct CaffeineLogCard: View {
             }
             .padding(10)
             .background(StrandPalette.statusWarning.opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             .accessibilityElement(children: .combine)
         }
     }
@@ -325,8 +325,8 @@ struct CaffeineLogCard: View {
                 .foregroundStyle(selected ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(selected ? StrandPalette.accent : StrandPalette.surfaceInset, in: Capsule())
-                .overlay(Capsule().stroke(selected ? StrandPalette.accent : StrandPalette.hairline,
+                .background(selected ? StrandPalette.accent : StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(selected ? StrandPalette.accent : StrandPalette.hairline,
                                           lineWidth: 1))
         }
         .buttonStyle(.plain)

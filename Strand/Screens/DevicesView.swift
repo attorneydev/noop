@@ -587,8 +587,8 @@ private struct DevicesContent: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
                         .background(isActive ? StrandPalette.accent.opacity(0.18) : Color.clear,
-                                    in: Capsule(style: .continuous))
-                        .overlay(Capsule(style: .continuous).strokeBorder(
+                                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(
                             isActive ? StrandPalette.accent.opacity(0.45) : StrandPalette.hairline, lineWidth: 1))
                         .foregroundStyle(isActive ? StrandPalette.accent : StrandPalette.textSecondary)
                 }

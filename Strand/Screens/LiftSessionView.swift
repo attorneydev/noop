@@ -202,7 +202,7 @@ struct LiftSessionView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(StrandPalette.metricAmber.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                 }
 
                 columnHeadings
@@ -357,7 +357,7 @@ struct LiftSessionView: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
         .background(rowBackground(isWorking: isWorking, done: recorded != nil),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
     }
 
     /// Warm-up state lives in the controller, so a mark survives the sheet being minimised and
@@ -410,7 +410,7 @@ struct LiftSessionView: View {
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity)
         .background(StrandPalette.metricAmber.opacity(0.22),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
         .padding(.horizontal, 8)
         .accessibilityElement(children: .combine)
     }

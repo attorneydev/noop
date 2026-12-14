@@ -144,7 +144,7 @@ struct HeartRateWidgetView: View {
                         .foregroundStyle(StrandPalette.textPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(accent.opacity(0.18), in: Capsule())
+                        .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
                         .padding(.leading, 6)
                 }
             }

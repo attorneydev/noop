@@ -85,8 +85,8 @@ struct NotificationSettingsView: View {
         }
         .padding(NoopMetrics.space3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NoopPanelSurface(tint: StrandPalette.accent, cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .background(NoopPanelSurface(tint: StrandPalette.accent, cornerRadius: NoopVisualStyle.cardRadius))
+        .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
             .stroke(StrandPalette.accent.opacity(0.22), lineWidth: 1))
     }
 
@@ -160,7 +160,7 @@ struct NotificationSettingsView: View {
         .padding(.horizontal, 8)
         // An enabled app reads as a selected row: a soft accentMuted wash behind it.
         .background(enabled ? StrandPalette.accentMuted : .clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
     }
 
     private func appIcon(_ app: NotifApp) -> some View {
@@ -170,7 +170,7 @@ struct NotificationSettingsView: View {
                     .resizable()
                     .interpolation(.high)
             } else {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
                     .fill(StrandPalette.surfaceInset)
                     .overlay(Image(systemName: app.fallbackSymbol)
                         .foregroundStyle(StrandPalette.textSecondary))
@@ -200,8 +200,8 @@ struct NotificationSettingsView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(StrandPalette.surfaceInset, in: Capsule())
-            .overlay(Capsule().strokeBorder(StrandPalette.hairline, lineWidth: 1))
+            .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).strokeBorder(StrandPalette.hairline, lineWidth: 1))
             .foregroundStyle(StrandPalette.textSecondary)
         }
         .menuStyle(.borderlessButton)

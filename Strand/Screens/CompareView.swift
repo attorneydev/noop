@@ -709,10 +709,10 @@ private struct FlowChips: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
                 .background(
-                    Capsule(style: .continuous).fill(StrandPalette.surfaceOverlay)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).fill(StrandPalette.surfaceOverlay)
                 )
                 .overlay(
-                    Capsule(style: .continuous).stroke(color.opacity(0.4), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous).stroke(color.opacity(0.4), lineWidth: 1)
                 )
             }
         }
@@ -1120,7 +1120,7 @@ private struct MultiTooltip: View {
             }
         }
         .padding(10)
-        .background(NoopPanelSurface(cornerRadius: 10, elevated: true))
+        .background(NoopPanelSurface(cornerRadius: NoopVisualStyle.cardRadius, elevated: true))
         .frame(width: tooltipWidth, alignment: .leading)
         .position(x: clampedX, y: tooltipHeight / 2 + 8)
         .allowsHitTesting(false)

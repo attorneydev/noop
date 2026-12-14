@@ -588,7 +588,7 @@ struct WorkoutsView: View {
             .padding(.vertical, 6)
             .background(
                 (active ? StrandPalette.effortColor.opacity(0.14) : StrandPalette.surfaceInset.opacity(0.6)),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
             )
             .contentShape(Rectangle())
         }
@@ -1267,7 +1267,7 @@ struct WorkoutsView: View {
                     .background(
                         (selectionMode ? StrandPalette.effortColor.opacity(0.14)
                                        : StrandPalette.surfaceInset.opacity(0.6)),
-                        in: Capsule())
+                        in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
             }
             .accessibilityLabel(selectionMode
                 ? String(localized: "Finish selecting")
