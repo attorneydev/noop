@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import StrandDesign
+import StrandAnalytics
 
 /// Settings row that opens the Live HR banner's layout editor. `isEnabled` only dims it (the editor
 /// stays reachable while the banner is off).
@@ -132,7 +133,6 @@ struct LiveBannerLayoutSheet: View {
                             .disabled(enabled.count <= 1)
                         }
                     }
-                    .moveDisabled(false)
                     .onMove { from, to in
                         var list = enabled
                         list.move(fromOffsets: from, toOffset: to)
