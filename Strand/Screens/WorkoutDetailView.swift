@@ -125,8 +125,8 @@ struct WorkoutDetailView: View {
             routeCard
         }
         #if os(iOS)
-        // Shared top-right X (safe-area inset, no toolbar so iOS 26 adds no glass capsule); Edit lives in the header.
-        .noopSheetClose()
+        // The close X and Edit sit in the header row itself (no bar, no inset), so the page starts under the grabber.
+        .toolbar(.hidden, for: .navigationBar)
         #else
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -367,9 +367,9 @@ struct WorkoutDetailView: View {
     }
 
     private var headerCard: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(StrandPalette.effortColor)
                 .frame(width: 44, height: 44)
                 .background(StrandPalette.effortColor.opacity(0.14),
@@ -381,9 +381,20 @@ struct WorkoutDetailView: View {
                     .foregroundStyle(StrandPalette.textPrimary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(Self.shortDateFmt.string(from: Date(timeIntervalSince1970: TimeInterval(row.startTs)))) · \(timeRangeLabel(row.startTs, row.endTs))")
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textTertiary)
+                HStack(spacing: 6) {
+                    Text("\(Self.shortDateFmt.string(from: Date(timeIntervalSince1970: TimeInterval(row.startTs)))) · \(timeRangeLabel(row.startTs, row.endTs))")
+                        .foregroundStyle(StrandPalette.textTertiary)
+                    if let strain = row.strain {
+                        HStack(spacing: 2) {
+                            Image(systemName: "bolt.fill").accessibilityHidden(true)
+                            Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
+                        }
+                        .foregroundStyle(StrandPalette.effortColor)
+                    }
+                }
+                .font(StrandFont.footnote)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 if canEditTime && tooOldToRetime {
                     Text("Older workouts can't be re-timed")
                         .font(StrandFont.footnote)
@@ -391,23 +402,18 @@ struct WorkoutDetailView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let strain = row.strain {
-                HStack(spacing: 3) {
-                    Image(systemName: "bolt.fill").accessibilityHidden(true)
-                    Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
-                }
-                .font(StrandFont.number(15))
-                .foregroundStyle(StrandPalette.effortColor)
-            }
             #if os(iOS)
             if canEditTime {
                 editMenu
                     .labelStyle(.iconOnly)
                     .menuStyle(.borderlessButton)
                     .foregroundStyle(StrandPalette.textSecondary)
+                    .frame(width: 36, height: 44)
             }
+            NoopSheetCloseButton { dismiss() }
             #endif
         }
+        .padding(.top, 4)
     }
 
     // MARK: - Stat strip
