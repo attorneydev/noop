@@ -1,5 +1,6 @@
 import SwiftUI
 import StrandAnalytics
+import StrandDesign
 
 extension MetricDelta.Tone {
     /// Green when the change is good for the metric, red when bad, quiet when negligible.
