@@ -36,9 +36,12 @@ public struct EnergySummary: Equatable, Sendable {
     /// Eaten and burned over the same counted days `netKcal` covers (net = eaten − burned).
     public let eatenKcal: Double
     public let burnedKcal: Double
+    /// True when today (still in progress) is among the counted days, so the total reads "so far".
+    public let includesToday: Bool
 
     public init(netKcal: Double, countedDays: Int, lowCoverageDays: Int = 0, incompleteIntakeDays: Int = 0,
-                eatenKcal: Double = 0, burnedKcal: Double = 0) {
+                eatenKcal: Double = 0, burnedKcal: Double = 0, includesToday: Bool = false) {
+        self.includesToday = includesToday
         self.netKcal = netKcal; self.countedDays = countedDays; self.lowCoverageDays = lowCoverageDays
         self.incompleteIntakeDays = incompleteIntakeDays
         self.eatenKcal = eatenKcal; self.burnedKcal = burnedKcal
@@ -81,24 +84,32 @@ public enum EnergyBalance {
         }
     }
 
-    /// Net energy summed over days with a burn, leaving out `today` (still in progress), strap days recorded
-    /// under `minCoverageHours` (counted in `lowCoverageDays`) and days before the first logged intake (food
-    /// logging had not started). A day with no food logged after that counts as 0 eaten.
+    /// Today counts once it has a Netto burn and its heart-rate coverage is at least this share of the hours elapsed.
+    public static let minTodayCoverageShare = 0.75
+
+    /// Net energy summed over days with a burn, strap days recorded under `minCoverageHours` (counted in
+    /// `lowCoverageDays`) and days before the first logged intake (food logging had not started). A day with no food
+    /// logged after that counts as 0 eaten. `today` (still in progress) counts only with a Netto burn and coverage of at
+    /// least `minTodayCoverageShare` of `todayElapsedHours`; otherwise it is left out, and not reported as low coverage.
     /// `loggingStarted` is the first day food was ever logged when the caller knows it from a wider window;
     /// nil judges it within `days`, which leaves out unlogged days at the very start of a range.
-    public static func summary(_ days: [EnergyDay], bmrPerDay: Double, excluding today: String,
+    public static func summary(_ days: [EnergyDay], bmrPerDay: Double, today: String, todayElapsedHours: Double,
                                loggingStarted: String? = nil) -> EnergySummary {
         guard let firstLogged = loggingStarted ?? days.filter({ $0.intake != nil }).map(\.day).min() else {
             return EnergySummary(netKcal: 0, countedDays: 0)
         }
-        var net = 0.0, eaten = 0.0, burned = 0.0, counted = 0, low = 0
-        for d in days where d.day != today && d.day >= firstLogged {
+        var net = 0.0, eaten = 0.0, burned = 0.0, counted = 0, low = 0, hasToday = false
+        for d in days where d.day >= firstLogged {
             guard let n = d.net, let b = d.burned else { continue }
-            if !d.isExportTotal, let c = d.coverageHours, c < minCoverageHours { low += 1; continue }
+            if d.day == today {
+                guard d.netto != nil || d.isExportTotal, (d.coverageHours ?? 0) >= minTodayCoverageShare * todayElapsedHours
+                else { continue }
+                hasToday = true
+            } else if !d.isExportTotal, let c = d.coverageHours, c < minCoverageHours { low += 1; continue }
             net += n; eaten += d.intake ?? 0; burned += b; counted += 1
         }
         return EnergySummary(netKcal: net, countedDays: counted, lowCoverageDays: low,
-                             eatenKcal: eaten, burnedKcal: burned)
+                             eatenKcal: eaten, burnedKcal: burned, includesToday: hasToday)
     }
 
     private static let fmt: DateFormatter = {
