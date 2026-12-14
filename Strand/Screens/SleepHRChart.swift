@@ -149,37 +149,18 @@ struct SleepHRChart: View {
         intervals.first { rel >= $0.start && rel < $0.end }
     }
 
-    #if os(iOS)
-    /// Long-press then drag, as `OverviewHRChart.touchScrubGesture`; the 8 pt hold limit leaves vertical scrolling alone.
-    private func touchScrubGesture(width: CGFloat) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if !scrubEngaged {
-                    scrubEngaged = true
-                    StrandHaptic.selection.play()
-                }
-                if let drag {
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) { hoverX = drag.location.x }
-                    let stage = width > 0 ? stageInterval(atRel: origin + Double(drag.location.x / width) * span)?.stage : nil
-                    if stage != scrubStage {
-                        scrubStage = stage
-                        StrandHaptic.selection.play()
-                    }
-                }
-            }
-            .onEnded { _ in
-                scrubEngaged = false
-                scrubStage = nil
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) { hoverX = nil }
-            }
+    /// Stage-change haptic and engaged flag for the touch scrub (`chartTouchScrub` supplies hold + drag).
+    private func scrubMoved(_ point: CGPoint?, width: CGFloat) {
+        hoverX = point?.x
+        scrubEngaged = point != nil
+        let stage = point.flatMap { p in
+            width > 0 ? stageInterval(atRel: origin + Double(p.x / width) * span)?.stage : nil
+        }
+        if stage != scrubStage {
+            scrubStage = stage
+            if point != nil { StrandHaptic.selection.play() }
+        }
     }
-    #endif
 
     /// Crosshair, dot and time + bpm bubble on the bucket nearest the pointer. Uses the Canvas's own
     /// x/y mapping so the dot sits on the drawn line.
@@ -211,9 +192,7 @@ struct SleepHRChart: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
-            #if os(iOS)
-            .simultaneousGesture(touchScrubGesture(width: geo.size.width), including: touchScrub ? .all : .subviews)
-            #endif
+            .chartTouchScrub(enabled: touchScrub) { scrubMoved($0, width: geo.size.width) }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 // Non-animating, as in OverviewHRChart: an animated update makes the readout lag the pointer.
                 var tx = Transaction()

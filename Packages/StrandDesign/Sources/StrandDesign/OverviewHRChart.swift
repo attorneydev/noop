@@ -379,38 +379,6 @@ public struct OverviewHRChart: View {
         }
     }
 
-    #if os(iOS)
-    /// Touch-and-hold-then-drag scrub (#979 spin-off). The stationary hold (0.25 s within 8 pt) is the
-    /// gate that separates scrubbing from the pan drag (min 6 pt) and pinch that own immediate movement.
-    /// LongPressGesture reports no location, so the crosshair appears from the drag phase's coordinates —
-    /// in practice the first micro-movement of a held finger, which is immediate; the engage haptic marks
-    /// the mode switch the instant the hold lands. Drives the SAME `hoverX` the Mac pointer hover drives,
-    /// so the readout (crosshair + dot + tooltip) is byte-identical across input methods.
-    private var touchScrubGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.25, maximumDistance: 8)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if !scrubEngaged {
-                    scrubEngaged = true
-                    StrandHaptic.selection.play()
-                }
-                if let drag {
-                    // Non-animating transaction, same reason as hover (TrendChart #104 flicker).
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) { hoverX = drag.location.x }
-                }
-            }
-            .onEnded { _ in
-                scrubEngaged = false
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) { hoverX = nil }
-            }
-    }
-    #endif
-
     // MARK: Body
 
     /// Round wall-clock x-axis ticks for the visible domain, chosen by span.
@@ -469,16 +437,13 @@ public struct OverviewHRChart: View {
                         }
                     }
                 }
-                #if os(iOS)
-                // #979 spin-off — touch scrub. onContinuousHover above is pointer-only, so on iPhone the
-                // crosshair readout was unreachable (the collapsed a11y summary was the only datum
-                // affordance; cf. CompareView's touch-scrub note). Touch-and-hold claims the touch for
-                // scrubbing, then dragging moves the crosshair; lift clears it. Gating behind the hold is
-                // what keeps zoom/pan untouched: an immediate drag exceeds the hold's max distance and
-                // still pans (ZoomPanModifier), pinch still zooms, double-tap still resets. `.subviews`
-                // masks the gesture entirely on the call sites that don't opt in.
-                .simultaneousGesture(touchScrubGesture, including: (touchScrub && showsHover) ? .all : .subviews)
-                #endif
+                // #979 spin-off: touch scrub (onContinuousHover above is pointer-only). Hold then drag moves the
+                // crosshair; an immediate drag still pans (ZoomPanModifier), pinch zooms. UIKit recognizer in
+                // `chartTouchScrub`, because the SwiftUI long-press+drag sequence blocked page scrolling.
+                .chartTouchScrub(enabled: touchScrub && showsHover) { p in
+                    hoverX = p?.x
+                    scrubEngaged = p != nil
+                }
             }
         }
         .frame(height: height)
