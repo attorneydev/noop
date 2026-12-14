@@ -2626,13 +2626,22 @@ private struct HeroScoreCell: View {
 /// between two chunks does not flicker it. An offload that ended in `lastSyncError` shows no "up to date".
 private struct LiquidCatchUpLine: View {
     @EnvironmentObject var live: LiveState
+    @EnvironmentObject var repo: Repository
     let hidden: Bool
     let onChange: (Bool) async -> Void
     @State private var active = false
     @State private var doneText: String?
+    /// Newest stored strap HR sample, read when a run starts and per chunk; nil falls back to the chunk wording.
+    @State private var dataUpTo: Date?
 
     private var activeText: String {
         let n = live.syncChunksThisSession
+        if let up = SyncActivityCopy.catchUp(dataUpTo: dataUpTo, now: Date()) {
+            var t = up.status
+            if let b = up.behind { t += " · " + b }
+            if n > 0 { t += " · " + String(localized: "\(n) chunks") }
+            return t
+        }
         var t = n > 0 ? String(localized: "Catching up on strap data · \(n) chunks")
                       : String(localized: "Catching up on strap data")
         if let behind = live.pagesBehindAtConnect.flatMap({ $0 > 0 ? $0 : nil }) {
@@ -2666,6 +2675,10 @@ private struct LiquidCatchUpLine: View {
             }
         }
         .animation(.easeOut(duration: 0.22), value: active)
+        .task(id: active ? live.syncChunksThisSession : -1) {
+            guard active else { dataUpTo = nil; return }
+            dataUpTo = await repo.latestHrSampleDate()
+        }
     }
 }
 

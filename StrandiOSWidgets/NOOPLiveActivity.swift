@@ -13,6 +13,16 @@ struct NOOPLiveActivity: Widget {
         context.isStale ? nil : context.state.bpm
     }
 
+    /// Effort as the app formats it (`effortText`, on the user's scale); an older build sends only the 0–100 int.
+    static func effortShown(_ state: NOOPActivityAttributes.ContentState) -> String? {
+        state.effortText ?? state.effort.map(String.init)
+    }
+
+    /// Deficit green, surplus red, like the Today Net Energy tile.
+    static func netTint(_ state: NOOPActivityAttributes.ContentState) -> Color {
+        state.netEnergySurplus == true ? StrandPalette.statusCritical : StrandPalette.statusPositive
+    }
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NOOPActivityAttributes.self) { context in
             // Lock Screen / banner presentation.
@@ -33,8 +43,17 @@ struct NOOPLiveActivity: Widget {
                     if let r = context.state.recovery {
                         bannerStat(label: "Charge", value: "\(r)%")
                     }
-                    if let e = context.state.effort {
-                        bannerStat(label: "Effort", value: "\(e)")
+                    if let e = Self.effortShown(context.state) {
+                        bannerStat(label: "Effort", value: e)
+                    }
+                    if let n = context.state.netEnergy {
+                        // Icon, not a word: the extension has no catalog (the Net Energy tile's own symbol).
+                        VStack(spacing: 2) {
+                            Image(systemName: "plusminus.circle.fill").font(.caption2)
+                                .foregroundStyle(StrandPalette.textSecondary)
+                            Text(n).font(.headline).foregroundStyle(Self.netTint(context.state))
+                        }
+                        .fixedSize()
                     }
                 }
             }
@@ -53,13 +72,20 @@ struct NOOPLiveActivity: Widget {
                         if let r = context.state.recovery {
                             statColumn(label: "Charge", value: "\(r)%")
                         }
-                        if let e = context.state.effort {
-                            statColumn(label: "Effort", value: "\(e)")
+                        if let e = Self.effortShown(context.state) {
+                            statColumn(label: "Effort", value: e)
                         }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.attributes.title).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text(context.attributes.title).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if let n = context.state.netEnergy {
+                            Label(n, systemImage: "plusminus.circle.fill").font(.caption)
+                                .foregroundStyle(Self.netTint(context.state))
+                        }
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "heart.fill").foregroundStyle(StrandPalette.statusCritical)

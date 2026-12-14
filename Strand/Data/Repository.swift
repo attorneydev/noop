@@ -1241,6 +1241,15 @@ final class Repository: ObservableObject {
         return try? await store.latestBattery(deviceId: deviceId)
     }
 
+    /// When the newest stored heart-rate sample of the ACTIVE strap was taken, nil when there is none. One MAX over
+    /// the `(deviceId, ts)` index (the `hrFingerprint` read), no rows materialized. "Data up to" in the catch-up copy.
+    func latestHrSampleDate() async -> Date? {
+        guard let store = await ensureStore(),
+              let fp = try? await store.hrFingerprint(deviceId: deviceId, from: 0, to: Int(Date().timeIntervalSince1970) + 86_400),
+              fp.maxTs > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(fp.maxTs))
+    }
+
     /// The HR fingerprint over the UNION `hrSamples(from:to:limit:)` reads, as one opaque string.
     ///
     /// A fingerprint narrower than the read it guards is worse than none: it would let a caller reuse a

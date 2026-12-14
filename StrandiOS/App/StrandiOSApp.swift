@@ -99,7 +99,7 @@ struct StrandiOSApp: App {
         RecordingWatchdog.shared.attach(to: model.live)
         // The strap-sync Live Activity (Lock Screen + Dynamic Island). Same placement, same reason — and
         // it must also run in a process the Sync Strap shortcut launched with no scene.
-        SyncLiveActivityController.shared.attach(to: model.live)
+        SyncLiveActivityController.shared.attach(to: model.live, repo: model.repo)
         // iOS's own daily report of NOOP's CPU, memory, disk writes, hangs and exits, and its crash/hang reports,
         // one strap-log line each. Registering is the whole cost; iOS gathers and delivers them (MetricKitLog).
         MetricKitLog.shared.attach(to: model.live)

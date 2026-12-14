@@ -10,14 +10,29 @@ final class SyncLiveActivityStateTests: XCTestCase {
         let line = SyncActivityCopy.final(lastSyncError: nil, chunks: 12)
         XCTAssertEqual(line.phase, .done)
         XCTAssertEqual(line.chunks, 12)
-        XCTAssertTrue(line.status.contains("12"))
+        XCTAssertTrue(line.status.hasPrefix("Up to date"))
+        XCTAssertEqual(line.detail?.contains("12"), true)
+    }
+
+    func testCompletedWithNothingPulledClaimsNoCount() {
+        let line = SyncActivityCopy.final(lastSyncError: nil, chunks: 0)
+        XCTAssertEqual(line.phase, .done)
         XCTAssertNil(line.detail)
     }
 
-    func testCompletedWithNothingPulledReadsSyncedAlone() {
-        let line = SyncActivityCopy.final(lastSyncError: nil, chunks: 0)
-        XCTAssertEqual(line.phase, .done)
-        XCTAssertFalse(line.status.contains("0"))
+    func testCatchUpNamesTheNewestStoredSampleAndHoursBehind() {
+        let now = Date()
+        let up = SyncActivityCopy.catchUp(dataUpTo: now.addingTimeInterval(-5 * 3600), now: now)
+        XCTAssertEqual(up?.status.hasPrefix("Catching up"), true)
+        XCTAssertEqual(up?.behind?.contains("5"), true)
+        XCTAssertNil(SyncActivityCopy.catchUp(dataUpTo: now.addingTimeInterval(-600), now: now)?.behind)
+    }
+
+    func testCatchUpWithoutDataClaimsNothingAndSyncingFallsBackToChunks() {
+        let now = Date()
+        XCTAssertNil(SyncActivityCopy.catchUp(dataUpTo: nil, now: now))
+        XCTAssertNil(SyncActivityCopy.catchUp(dataUpTo: now.addingTimeInterval(3600), now: now))
+        XCTAssertTrue(SyncActivityCopy.syncing(chunks: 4, pagesBehind: nil, dataUpTo: nil, now: now).status.contains("4"))
     }
 
     func testWatchdogErrorReadsInterruptedAndKeepsTheCount() {

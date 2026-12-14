@@ -28,6 +28,10 @@ final class SyncLiveActivityController {
     private var cancellables: Set<AnyCancellable> = []
     /// For the strap log: a refused `Activity.request` must say so, or "no island" has no evidence.
     private weak var live: LiveState?
+    private weak var repo: Repository?
+    /// Newest stored HR sample of the active strap (`Repository.latestHrSampleDate`), re-read per push. Cleared when
+    /// a run ends so a stale time is never claimed for the next one; nil means the chunk wording.
+    private var dataUpTo: Date?
     private var startedAt = Date()
     private var lastPush: Date = .distantPast
     private var lastPushedChunks = -1
@@ -49,8 +53,9 @@ final class SyncLiveActivityController {
 
     private init() {}
 
-    func attach(to live: LiveState) {
+    func attach(to live: LiveState, repo: Repository) {
         self.live = live
+        self.repo = repo
         live.$backfilling
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -82,6 +87,7 @@ final class SyncLiveActivityController {
         adoptExisting()
         startedAt = Date()
         request(state: live.backfilling ? state(syncing(live)) : state(SyncActivityCopy.connecting()))
+        if live.backfilling { refreshDataUpTo(live) }
     }
 
     /// The shortcut found no model, or asked and nothing started: do not leave a "Connecting…" island up
@@ -109,22 +115,38 @@ final class SyncLiveActivityController {
             // Started by the shortcut while connecting: move it to syncing on the same clock.
             if activity.content.state.phase == .connecting { startedAt = activity.content.state.startedAt }
             push(activity, state(syncing(live)))
+            refreshDataUpTo(live)
             return
         }
         // Only the foreground may start one. A background automatic sync stays silent, honestly.
         guard UIApplication.shared.applicationState == .active, !holdsBackNewBanner() else { return }
         startedAt = Date()
         request(state: state(syncing(live)))
+        refreshDataUpTo(live)
+    }
+
+    /// Reads the newest stored sample, then re-pushes if it changed what the banner says. The first push of a run
+    /// goes out without it (chunk wording) rather than wait on the database.
+    private func refreshDataUpTo(_ live: LiveState) {
+        guard let repo else { return }
+        Task { [weak self, weak live] in
+            let ts = await repo.latestHrSampleDate()
+            guard let self, let live, live.backfilling, let activity = self.activity, ts != self.dataUpTo else { return }
+            self.dataUpTo = ts
+            self.push(activity, self.state(self.syncing(live)))
+        }
     }
 
     private func pushProgress(_ live: LiveState, chunks: Int) {
         guard let activity, chunks != lastPushedChunks,
               Date().timeIntervalSince(lastPush) >= Self.chunkMinInterval else { return }
         push(activity, state(syncing(live)))
+        refreshDataUpTo(live)
     }
 
     private func syncEnded(_ live: LiveState) {
         guard let activity else { return }
+        dataUpTo = nil
         let chunks = max(lastPushedChunks, live.syncChunksThisSession, 0)
         end(activity, with: state(SyncActivityCopy.final(lastSyncError: live.lastSyncError, chunks: chunks)))
     }
@@ -132,7 +154,8 @@ final class SyncLiveActivityController {
     // MARK: - Helpers
 
     private func syncing(_ live: LiveState) -> SyncActivityCopy.Line {
-        SyncActivityCopy.syncing(chunks: live.syncChunksThisSession, pagesBehind: live.pagesBehindAtConnect)
+        SyncActivityCopy.syncing(chunks: live.syncChunksThisSession, pagesBehind: live.pagesBehindAtConnect,
+                                 dataUpTo: dataUpTo)
     }
 
     private func state(_ line: SyncActivityCopy.Line) -> SyncActivityAttributes.ContentState {
