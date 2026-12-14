@@ -501,6 +501,13 @@ final class Repository: ObservableObject {
         Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawPhysiologyReadIds(store: store), from: from, to: to, limit: limit))
     }
 
+    /// One day's own NOOP-scored ("-noop") row, NOT merged with imports (in `days` an import wins field by
+    /// field), so the Charge page can rebuild the score from the exact inputs the engine used.
+    func computedDailyRow(day: String) async -> DailyMetric? {
+        guard let store = await ensureStore() else { return nil }
+        return await unionComputedDailyMetrics(store: store, from: day, to: day).first { $0.day == day }
+    }
+
     /// Computed ("-noop") daily-metric rows across the computed union, DEDUPED per day (active strap's
     /// computed sibling wins over the canonical computed sibling).
     private func unionComputedDailyMetrics(store: WhoopStore, from: String, to: String) async -> [DailyMetric] {

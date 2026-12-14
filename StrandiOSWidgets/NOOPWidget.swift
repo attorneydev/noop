@@ -82,7 +82,7 @@ struct NOOPWidgetView: View {
 
     private var inlineText: String {
         var parts: [String] = []
-        if let r = snap.recovery { parts.append("Charge \(r)%") }
+        if let r = snap.recovery { parts.append("Charge \(r)") }
         if let b = snap.bpm { parts.append("\(b) bpm") }
         return parts.isEmpty ? "NOOP" : parts.joined(separator: " · ")
     }
@@ -114,11 +114,11 @@ struct NOOPWidgetView: View {
             }
             HStack(alignment: .top, spacing: 0) {
                 accessoryScore("Charge", symbol: "figure.mind.and.body",
-                               text: snap.recovery.map { "\($0)%" }, tint: chargeColor)
+                               text: snap.recovery.map { "\($0)" }, tint: chargeColor)
                 accessoryScore("Effort", symbol: "figure.strengthtraining.traditional",
                                text: effortText, tint: effortColor)
                 accessoryScore("Rest", symbol: "moon.fill",
-                               text: snap.rest.map { "\($0)%" }, tint: restColor)
+                               text: snap.rest.map { "\($0)" }, tint: restColor)
             }
         }
     }

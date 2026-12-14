@@ -52,9 +52,9 @@ struct NightDetailCard: View {
 
                 StatTile(
                     label: "Rest",
-                    value: pctValue(perf.latest),
+                    value: perf.latest.map { "\(Int($0.rounded()))" } ?? "—",   // a 0-100 score, not a percentage
                     caption: tileCaption(latestDay: perf.latestDay, latest: perf.latest,
-                                         typical: perf.typical, suffix: "%"),
+                                         typical: perf.typical, suffix: ""),
                     accent: perf.latest.map { StrandPalette.recoveryColor($0) } ?? StrandPalette.textPrimary,
                     sparkline: spark(perf.series),
                     sparkColor: StrandPalette.restColor)

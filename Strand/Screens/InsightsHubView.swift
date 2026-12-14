@@ -551,7 +551,7 @@ final class InsightsHubViewModel: ObservableObject {
         }
         func format(_ v: Double) -> String {
             switch self {
-            case .recovery, .sleep: return "\(Int(v.rounded()))%"
+            case .recovery, .sleep: return "\(Int(v.rounded()))"
             case .hrv:              return "\(Int(v.rounded())) ms"
             case .rhr:              return "\(Int(v.rounded())) bpm"
             }

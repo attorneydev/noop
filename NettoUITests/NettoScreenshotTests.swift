@@ -119,4 +119,27 @@ final class NettoScreenshotTests: XCTestCase {
         for _ in 0..<1 { prev.tap(); Thread.sleep(forTimeInterval: 1.5) }
         shot("energy-4-month")
     }
+
+    /// Charge page: opens from the hero on NETTO_DAY (default 2026-12-13, a NOOP-scored day), then steps back
+    /// one day at a time (12-12, then 12-11, a WHOOP import) with the page's own day bar.
+    func testChargeDetail() {
+        let day = env["NETTO_DAY"] ?? "2026-12-13"
+        let app = launch(["-nettoDay", day])
+        let ring = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
+        _ = ring.waitForExistence(timeout: 10)
+        shot("charge-0-today-hero")
+        ring.tap()
+        Thread.sleep(forTimeInterval: 4)
+        shot("charge-1-\(day)")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        shot("charge-1b-scrolled")
+        app.swipeDown()
+        let prev = app.buttons["Previous day"]
+        for n in 2...3 {
+            prev.tap()
+            Thread.sleep(forTimeInterval: 4)
+            shot("charge-\(n)-back-\(n - 1)")
+        }
+    }
 }

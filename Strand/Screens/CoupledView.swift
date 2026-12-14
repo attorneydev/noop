@@ -218,7 +218,7 @@ struct CoupledView: View {
         VStack(spacing: 4) {
             if let r = recovery {
                 CountUpText(value: r,
-                            format: { "\(Int($0.rounded()))%" },
+                            format: { "\(Int($0.rounded()))" },
                             font: StrandFont.number(48),
                             color: .white)
                     .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
