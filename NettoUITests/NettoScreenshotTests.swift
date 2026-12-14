@@ -97,4 +97,26 @@ final class NettoScreenshotTests: XCTestCase {
             }
         }
     }
+
+    /// Energy screen: Weeks stepped back to 9-15 Nov, then Months on November.
+    func testEnergyWeek() {
+        let app = launch()
+        shot("energy-0-today")
+        let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'energy' OR label CONTAINS[c] 'net'")).firstMatch
+        if !tile.waitForExistence(timeout: 5) { app.swipeUp(); shot("energy-0b-today") }
+        if tile.exists { tile.tap() }
+        Thread.sleep(forTimeInterval: 4)
+        shot("energy-1-current-week")
+        let prev = app.buttons["Previous period"]
+        for _ in 0..<5 { prev.tap(); Thread.sleep(forTimeInterval: 1.5) }
+        Thread.sleep(forTimeInterval: 2)
+        shot("energy-2-week-9-15-nov")
+        app.swipeUp()
+        shot("energy-3-week-scrolled")
+        app.swipeDown()
+        app.buttons["Months"].tap()
+        Thread.sleep(forTimeInterval: 2)
+        for _ in 0..<1 { prev.tap(); Thread.sleep(forTimeInterval: 1.5) }
+        shot("energy-4-month")
+    }
 }
