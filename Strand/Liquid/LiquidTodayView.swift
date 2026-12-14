@@ -407,7 +407,6 @@ struct LiquidTodayView: View {
                 .frame(height: 0)
 
                 liquidRefreshIndicator   // grows in the revealed space; a vessel filling with the pull
-                LiquidCatchUpLine(hidden: refreshStatus != nil) { await catchUpChanged($0) }
 
                 VStack(alignment: .leading, spacing: 12) {
                     scene
@@ -756,6 +755,8 @@ struct LiquidTodayView: View {
     private var scene: some View {
         // One row: profile + customize (left) · day navigation (middle) · add + battery (right). The bottom
         // pad (10) + the section VStack's 12 spacing keeps the hero gap at the original 22.
+        // Netto: the strap catch-up / "Up to date" line sits right under this row.
+        VStack(spacing: 2) {
         HStack(spacing: headerClusterSpacing) {
             // Profile pic (the one set in Settings) → opens Settings, matching the classic Today.
             Button { showSettings = true } label: {
@@ -785,6 +786,8 @@ struct LiquidTodayView: View {
             dayNavRow
             LiquidAddButton(size: Self.headerButtonSize)
             LiquidBatteryButton()
+        }
+        LiquidCatchUpLine(hidden: refreshStatus != nil) { await catchUpChanged($0) }
         }
         .padding(.bottom, 10)
     }
@@ -1606,15 +1609,16 @@ struct LiquidTodayView: View {
                     .tracking(1.0)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            // Overlay, not a sibling: appearing/disappearing must not shift the label.
-            .overlay(alignment: .trailing) {
-                if updating {
-                    ProgressView().controlSize(.mini).tint(tint)
-                        .frame(width: 12, height: 12)
-                        .accessibilityHidden(true)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
+                // Slot always reserved at the trailing edge, so the spinner never covers the title or shifts it.
+                ZStack {
+                    if updating {
+                        ProgressView().controlSize(.mini).tint(tint)
+                            .accessibilityHidden(true)
+                    }
                 }
+                .frame(width: 12, height: 12)
             }
             Text(verbatim: displayValue)
                 .font(StrandFont.number(24))
