@@ -52,7 +52,8 @@ final class LiveBannerSlotsTests: XCTestCase {
     func testStepsText() {
         XCTAssertEqual(LiveBannerSlots.stepsText(999), TodayValues.stepsText(999))
         XCTAssertEqual(LiveBannerSlots.stepsText(8_412), TodayValues.stepsText(8_412))
-        XCTAssertEqual(LiveBannerSlots.stepsText(12_430), "12.4k")
+        // Decimal separator follows the app locale ("12,4k" on a Dutch Mac), so normalise it.
+        XCTAssertEqual(LiveBannerSlots.stepsText(12_430).replacingOccurrences(of: ",", with: "."), "12.4k")
         XCTAssertEqual(LiveBannerSlots.stepsText(nil), "–")
     }
 
