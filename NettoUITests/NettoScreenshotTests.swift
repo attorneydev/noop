@@ -130,6 +130,11 @@ final class NettoScreenshotTests: XCTestCase {
         shot("charge-0-today-hero")
         // The ring sits at the centre of the hero card, 20% down: tap by coordinate (the gauge hit-tests oddly in XCUI).
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.204)).tap()
+        if !app.staticTexts["Trend & history"].waitForExistence(timeout: 6) {
+            let a = XCTAttachment(string: app.debugDescription); a.name = "tree"; a.lifetime = .keepAlways; add(a)
+            let r = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Charge'")).firstMatch
+            if r.exists { r.press(forDuration: 0.1) }
+        }
         Thread.sleep(forTimeInterval: 4)
         shot("charge-1-\(day)")
         app.swipeUp()
