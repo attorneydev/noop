@@ -54,6 +54,8 @@ struct WorkoutDetailView: View {
     /// Per-zone MINUTES for the zones bar: imported zones (duration-weighted) when present, else the
     /// window's raw HR samples binned into age-derived %HRmax zones. nil = no zone split to show.
     @State private var zoneMinutes: [Double]? = nil
+    /// Seconds below Zone 1 (Zone 0) for the zones card; 0 when unknown.
+    @State private var zoneBelowSeconds: Double = 0
     /// True when the zones bar came from imported WHOOP percentages (vs derived from raw strap HR).
     @State private var zonesFromImport = false
     @State private var loaded = false
@@ -226,17 +228,22 @@ struct WorkoutDetailView: View {
         // back to deriving zone-minutes from the strap's own raw HR when the row has none — so we
         // never overwrite a real imported split with an on-device approximation.
         var minutes: [Double]?
+        var below = 0.0
         var fromImport = false
         if let pct = WorkoutZones.percents(row.zonesJSON) {
             let durMin = (row.durationS ?? Double(row.endTs - row.startTs)) / 60.0
             if durMin > 0 {
                 minutes = pct.map { durMin * $0 / 100.0 }
+                // Zone 0: an explicit z0 key when present, else whatever the five zones leave over.
+                below = WorkoutZones.zone0Percent(row.zonesJSON).map { durMin * 60 * $0 / 100.0 }
+                    ?? max(0, durMin * 60 * (1 - pct.reduce(0, +) / 100.0))
                 fromImport = true
             }
         }
-        if minutes == nil {
-            minutes = await repo.workoutZoneMinutes(from: row.startTs, to: row.endTs, zoneSet: profile.hrZoneSet,
-                                                    source: row.source)
+        if minutes == nil, let tiz = await repo.workoutTimeInZone(from: row.startTs, to: row.endTs,
+                                                                  zoneSet: profile.hrZoneSet, source: row.source) {
+            minutes = tiz.seconds.map { $0 / 60.0 }
+            below = tiz.belowZone1
         }
 
         let hrr = await repo.workoutHeartRateRecovery(
@@ -277,6 +284,7 @@ struct WorkoutDetailView: View {
             self.route = routePoints
             self.hrPoints = points
             self.zoneMinutes = minutes
+            self.zoneBelowSeconds = below
             self.zonesFromImport = fromImport
             self.heartRateRecovery = hrr
             self.steps = stepReadout
@@ -694,9 +702,11 @@ struct WorkoutDetailView: View {
                         valueFormat: { String(localized: "\(Int($0.rounded())) bpm") },
                         dateFormat: { Self.tooltipTime.string(from: $0) },
                         accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.displaySport(row.sport))"),
-                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
+                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs - 600))...Date(timeIntervalSince1970: TimeInterval(row.endTs + 600)),
+                        workoutBounds: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
                         touchScrub: true
                     )
+                    .padding(.bottom, 18) // room for the start/end clock times under the dashed rules
                 } footer: {
                     ChartFooter([
                         ("Avg", row.avgHr.map { String(localized: "\($0) bpm") } ?? "–"),
@@ -735,23 +745,34 @@ struct WorkoutDetailView: View {
 
     @ViewBuilder private var zonesCard: some View {
         if let z = zoneMinutes, z.reduce(0, +) > 0 {
-            let total = z.reduce(0, +)
+            // Seconds per zone, index 0 = Zone 0 (below Zone 1) … 5 = Zone 5.
+            let secs = [zoneBelowSeconds] + z.map { $0 * 60 }
+            let total = max(secs.reduce(0, +), 0.001)
+            let zones = profile.hrZoneSet.zones
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                SectionHeader("HR Zones",
-                              overline: zonesFromImport ? "Whoop import" : "From strap HR",
-                              trailing: String(localized: "\(Int(total.rounded()))m in zone"))
+                SectionHeader("HR Zones")
                 NoopCard(tint: StrandPalette.effortColor) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        // Netto: one WHOOP-style row per zone (Zone 5 on top); the hatch is your typical share
-                        // for this sport once at least 3 comparable sessions exist.
-                        ForEach([5, 4, 3, 2, 1], id: \.self) { n in
-                            let share = z[n - 1] / max(total, 0.001)
-                            TypicalRangeRow(label: String(localized: "ZONE \(n)"),
-                                            valueText: "\(Int((share * 100).rounded()))%",
-                                            trailingText: durationLabel(z[n - 1] * 60),
-                                            value: share,
-                                            typical: zoneBands.count == 5 ? zoneBands[n - 1] : nil,
-                                            color: StrandPalette.hrZoneColor(n), labelWidth: 120)
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .strokeBorder(StrandPalette.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                    .frame(width: 14, height: 10)
+                                Text("TYPICAL RANGE")
+                            }
+                            Spacer()
+                            Text("DURATION \(Self.clock(row.durationS ?? Double(row.endTs - row.startTs)))")
+                        }
+                        .font(StrandFont.overline)
+                        .tracking(StrandFont.overlineTracking)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        // Netto: one WHOOP-style row per zone (Zone 5 on top, Zone 0 last); the hatch is your
+                        // typical share for this sport once at least 3 comparable sessions exist.
+                        ForEach([5, 4, 3, 2, 1, 0], id: \.self) { n in
+                            let share = secs[n] / total
+                            let range = Self.bpmRange(zone: n, zones: zones)
+                            WorkoutZoneRow(zone: n, bpm: range, share: share, seconds: secs[n],
+                                           typical: n > 0 && zoneBands.count == 5 ? zoneBands[n - 1] : nil)
                         }
                         Text(zonesFromImport
                              ? "WHOOP's imported per-zone split for this session."
@@ -762,6 +783,21 @@ struct WorkoutDetailView: View {
                 }
             }
         }
+    }
+
+    /// "160–173 BPM", "174+ BPM" for the top zone, "<106 BPM" for Zone 0; read from the zone set in use.
+    private static func bpmRange(zone n: Int, zones: [HRZone]) -> String {
+        guard let first = zones.first, let last = zones.last else { return "" }
+        if n == 0 { return String(localized: "<\(Int(first.lower.rounded())) BPM") }
+        guard let z = zones.first(where: { $0.number == n }) else { return "" }
+        if z.number == last.number { return String(localized: "\(Int(z.lower.rounded()))+ BPM") }
+        return String(localized: "\(Int(z.lower.rounded()))–\(Int((z.upper - 1).rounded())) BPM")
+    }
+
+    /// h:mm:ss clock string.
+    fileprivate static func clock(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return String(format: "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
     }
 
     // MARK: - Effort contribution
@@ -1048,3 +1084,40 @@ struct WorkoutRouteMap: View {
     .preferredColorScheme(.dark)
 }
 #endif
+
+
+/// One zone row of the workout zones card: "ZONE n", its BPM range, the share in the zone colour, the
+/// h:mm:ss duration (seconds dimmer), and the typical-range bar beneath.
+private struct WorkoutZoneRow: View {
+    let zone: Int
+    let bpm: String
+    let share: Double
+    let seconds: Double
+    let typical: ClosedRange<Double>?
+
+    private var color: Color { zone == 0 ? StrandPalette.textTertiary : StrandPalette.hrZoneColor(zone) }
+    private var pct: String {
+        if seconds <= 0 { return "0%" }
+        return share < 0.01 ? "<1%" : "\(Int((share * 100).rounded()))%"
+    }
+
+    var body: some View {
+        let t = Int(seconds.rounded())
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("ZONE \(zone)")
+                    .font(StrandFont.overline.weight(.bold))
+                    .tracking(StrandFont.overlineTracking)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                Text(bpm).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+                Text(pct).font(StrandFont.captionNumber).foregroundStyle(color)
+                Spacer()
+                (Text(String(format: "%d:%02d", t / 3600, (t % 3600) / 60)).foregroundColor(StrandPalette.textPrimary)
+                 + Text(String(format: ":%02d", t % 60)).font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary))
+                    .font(StrandFont.bodyNumber)
+            }
+            TypicalRangeBar(value: share, typical: typical, color: color)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

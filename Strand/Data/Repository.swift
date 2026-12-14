@@ -3677,6 +3677,12 @@ final class Repository: ObservableObject {
     /// never recorded it. `source` defaults to "" (⇒ the imported branch, the union) so a caller
     /// without a row keeps today's behaviour.
     func workoutZoneMinutes(from: Int, to: Int, zoneSet: HRZoneSet, source: String = "") async -> [Double]? {
+        await workoutTimeInZone(from: from, to: to, zoneSet: zoneSet, source: source)?.seconds.map { $0 / 60.0 }
+    }
+
+    /// The same binning as `workoutZoneMinutes`, keeping seconds and the below-Zone-1 (Zone 0) seconds.
+    /// nil when the window has no HR or nothing landed in Zone 1...5.
+    func workoutTimeInZone(from: Int, to: Int, zoneSet: HRZoneSet, source: String = "") async -> TimeInZone? {
         guard to > from else { return nil }
         let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId,
                                           importedIds: importedReadIds)
@@ -3684,8 +3690,7 @@ final class Repository: ObservableObject {
         let samples = await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000)
         guard !samples.isEmpty else { return nil }
         let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
-        let minutes = tiz.seconds.map { $0 / 60.0 }
-        return minutes.contains(where: { $0 > 0 }) ? minutes : nil
+        return tiz.seconds.contains(where: { $0 > 0 }) ? tiz : nil
     }
 
     /// HRR for one workout (#516), derived from the final five minutes of recorded effort plus the five

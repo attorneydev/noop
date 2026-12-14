@@ -377,6 +377,17 @@ public struct TrendChart: View {
                 RuleMark(x: .value("End", b.upperBound))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(StrandPalette.textTertiary.opacity(0.7))
+                // A dot at the foot of each rule with its clock time beneath (WHOOP-style bounds).
+                ForEach([b.lowerBound, b.upperBound], id: \.self) { d in
+                    PointMark(x: .value("Bound", d), y: .value("Floor", plotYDomain.lowerBound))
+                        .symbolSize(28)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .annotation(position: .bottom, spacing: 22) {
+                            Text(d.formatted(.dateTime.hour().minute()))
+                                .font(StrandFont.caption)
+                                .foregroundStyle(StrandPalette.textSecondary)
+                        }
+                }
             }
             if showsBars {
                 // Bar mode: one value-ramp-filled BarMark per (down-sampled) sample, from the baseline.

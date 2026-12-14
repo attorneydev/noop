@@ -23,6 +23,14 @@ enum WorkoutZones {
         return p.contains(where: { $0 > 0 }) ? p : nil
     }
 
+    /// Zone 0 (below Zone 1) percentage (0–100) when the JSON carries a `z0` / `zone0` key, else nil.
+    static func zone0Percent(_ zonesJSON: String?) -> Double? {
+        guard let zonesJSON, let data = zonesJSON.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let v = (obj["z0"] ?? obj["zone0"]) as? NSNumber else { return nil }
+        return min(max(v.doubleValue, 0), 100)
+    }
+
     /// Duration-weighted zone minutes across rows. Mirrors the daily-metric derivation in
     /// WhoopImporter (duration-minutes × pct ÷ 100). APPROXIMATE: an on-device aggregate of
     /// the imported per-workout percentages, not a WHOOP-computed figure.
