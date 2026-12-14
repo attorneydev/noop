@@ -2203,7 +2203,8 @@ struct LiquidTodayView: View {
         await repo.enrichLiftingRows()   // Hevy rows get Effort from the strap HR, like the detail screen does
         // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
         let dayKey = selectedDayKey
-        let blocks = repo.sleeps.filter {
+        // allSleepSessions (every block, as the Sleep tab reads them), not repo.sleeps: that one keeps a single winner per night and can lack the shown day.
+        let blocks = (await repo.allSleepSessions()).filter {
             Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
         }
         let nSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
@@ -2806,7 +2807,7 @@ private struct LiquidLiveHR: View {
                     }
                 }
                 #if os(iOS)
-                .gesture(touchScrubGesture)
+                .simultaneousGesture(touchScrubGesture)
                 #endif
                 HStack {
                     stat(String(localized: "Min"), series.min())

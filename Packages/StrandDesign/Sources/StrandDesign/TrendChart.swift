@@ -76,9 +76,13 @@ private struct WorkoutTimeAxisModifier: ViewModifier {
     let range: ClosedRange<Date>?
     /// Clock-time label for a tick (the caller's own formatter, so the app's 12/24 h setting applies).
     let label: (Date) -> String
+    /// The workout's real start/end when the axis is padded beyond them: the only two ticks, so the clock
+    /// labels sit under the dashed rules (an annotation there was clipped by the chart frame).
+    let bounds: ClosedRange<Date>?
 
-    init(_ range: ClosedRange<Date>?, label: @escaping (Date) -> String) {
+    init(_ range: ClosedRange<Date>?, bounds: ClosedRange<Date>? = nil, label: @escaping (Date) -> String) {
         self.range = range
+        self.bounds = bounds
         self.label = label
     }
 
@@ -87,7 +91,7 @@ private struct WorkoutTimeAxisModifier: ViewModifier {
             content
                 .chartXScale(domain: range)
                 .chartXAxis {
-                AxisMarks(values: Self.ticks(range)) { value in
+                AxisMarks(values: bounds.flatMap { $0 == range ? nil : [$0.lowerBound, $0.upperBound] } ?? Self.ticks(range)) { value in
                     AxisGridLine().foregroundStyle(StrandPalette.hairline.opacity(0.4))
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
@@ -377,16 +381,11 @@ public struct TrendChart: View {
                 RuleMark(x: .value("End", b.upperBound))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(StrandPalette.textTertiary.opacity(0.7))
-                // A dot at the foot of each rule with its clock time beneath (WHOOP-style bounds).
+                // A dot at the foot of each rule; the clock times are the x-axis ticks (WorkoutTimeAxisModifier).
                 ForEach([b.lowerBound, b.upperBound], id: \.self) { d in
                     PointMark(x: .value("Bound", d), y: .value("Floor", plotYDomain.lowerBound))
                         .symbolSize(28)
                         .foregroundStyle(StrandPalette.textTertiary)
-                        .annotation(position: .bottom, spacing: 22) {
-                            Text(d.formatted(.dateTime.hour().minute()))
-                                .font(StrandFont.caption)
-                                .foregroundStyle(StrandPalette.textSecondary)
-                        }
                 }
             }
             if showsBars {
@@ -488,7 +487,7 @@ public struct TrendChart: View {
                     .font(StrandFont.footnote)
             }
         }
-        .modifier(WorkoutTimeAxisModifier(workoutTimeAxis, label: dateFormat))
+        .modifier(WorkoutTimeAxisModifier(workoutTimeAxis, bounds: workoutBounds, label: dateFormat))
         .chartYAxis {
             if let step = yAxisStep, step > 0 {
                 AxisMarks(position: .leading, values: Array(stride(from: 0.0, through: plotYDomain.upperBound, by: step))) { value in
@@ -568,7 +567,7 @@ public struct TrendChart: View {
                     .onEnded { _ in holdingBar = false; hoverX = nil },
                     including: showsHover && showsBars ? .all : .none)
                 #if os(iOS)
-                .gesture(touchScrubGesture, including: showsHover && touchScrub ? .all : .subviews)
+                .simultaneousGesture(touchScrubGesture, including: showsHover && touchScrub ? .all : .subviews)
                 #endif
                 .onContinuousHover(coordinateSpace: .local) { phase in
                     guard showsHover else { return }

@@ -27,7 +27,10 @@ enum WorkoutSource: Equatable {
     /// used; Sauna is heat bookkeeping and gets a heat glyph (not part of the sport catalogue).
     static func symbol(sport: String, source: String) -> String {
         if classify(source) == .lifting { return "figure.strengthtraining.traditional" }
-        return sport == "Sauna" ? "heat.waves" : sportSymbol(sport)
+        if sport == "Sauna" { return "heat.waves" }
+        // Display override: the catalogue's Weightlifting glyph renders as a lunge; both strength sports show the barbell figure.
+        let symbol = sportSymbol(sport)
+        return symbol == "figure.strengthtraining.functional" ? "figure.strengthtraining.traditional" : symbol
     }
 
     static func classify(_ source: String) -> WorkoutSource {

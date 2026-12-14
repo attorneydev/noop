@@ -106,9 +106,12 @@ public struct TypicalRangeBar: View {
                 }
 
                 // Solid value fill — "you". Flat + crisp, no glow.
-                shape
-                    .fill(color)
-                    .frame(width: max(h, w * CGFloat(clampedValue)))
+                // A zero share draws no fill (not the minimum-width capsule).
+                if clampedValue > 0 {
+                    shape
+                        .fill(color)
+                        .frame(width: max(h, w * CGFloat(clampedValue)))
+                }
             }
             .clipShape(shape)
         }

@@ -477,7 +477,7 @@ public struct OverviewHRChart: View {
                 // what keeps zoom/pan untouched: an immediate drag exceeds the hold's max distance and
                 // still pans (ZoomPanModifier), pinch still zooms, double-tap still resets. `.subviews`
                 // masks the gesture entirely on the call sites that don't opt in.
-                .gesture(touchScrubGesture, including: (touchScrub && showsHover) ? .all : .subviews)
+                .simultaneousGesture(touchScrubGesture, including: (touchScrub && showsHover) ? .all : .subviews)
                 #endif
             }
         }

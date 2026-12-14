@@ -160,7 +160,7 @@ private struct ChartTouchScrubModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.gesture(gesture, including: enabled ? .all : .subviews)
+        content.simultaneousGesture(gesture, including: enabled ? .all : .subviews)
     }
 }
 #endif

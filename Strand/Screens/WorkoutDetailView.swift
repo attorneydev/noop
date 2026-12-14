@@ -99,8 +99,7 @@ struct WorkoutDetailView: View {
     private var tooOldToRetime: Bool { Int(Date().timeIntervalSince1970) - row.startTs > 13 * 86_400 }
 
     var body: some View {
-        ScreenScaffold(title: "\(WorkoutSource.displaySport(row.sport))",
-                       subtitle: "\(dateLabel(row.startTs))",
+        ScreenScaffold(title: nil,
                        // PERF: chart/map-heavy column (a MapKit route map, the session HR curve, the
                        // zone-split chart and the effort card). The LazyVStack path builds the off-screen
                        // ones on demand — byte-identical layout — so a tall detail doesn't materialise the
@@ -364,39 +363,37 @@ struct WorkoutDetailView: View {
     // MARK: - Header
 
     private var headerCard: some View {
-        NoopCard(tint: StrandPalette.effortColor) {
-            HStack(alignment: .center, spacing: 14) {
-                Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(StrandPalette.effortColor)
-                    .frame(width: 44, height: 44)
-                    .background(StrandPalette.effortColor.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(WorkoutSource.displaySport(row.sport))
-                        .font(StrandFont.title2)
-                        .foregroundStyle(StrandPalette.textPrimary)
-                        .lineLimit(1)
-                    Text("\(dateLabel(row.startTs)) · \(timeRangeLabel(row.startTs, row.endTs))")
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: WorkoutSource.symbol(sport: row.sport, source: row.source))
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(StrandPalette.effortColor)
+                .frame(width: 44, height: 44)
+                .background(StrandPalette.effortColor.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(WorkoutSource.displaySport(row.sport))
+                    .font(StrandFont.title2)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(Self.shortDateFmt.string(from: Date(timeIntervalSince1970: TimeInterval(row.startTs)))) · \(timeRangeLabel(row.startTs, row.endTs))")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                if canEditTime && tooOldToRetime {
+                    Text("Older workouts can't be re-timed")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
-                    if canEditTime && tooOldToRetime {
-                        Text("Older workouts can't be re-timed")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textTertiary)
-                    }
                 }
-                Spacer(minLength: 0)
-                if let strain = row.strain {
-                    HStack(spacing: 3) {
-                        Image(systemName: "bolt.fill").accessibilityHidden(true)
-                        Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
-                    }
-                    .font(StrandFont.number(15))
-                    .foregroundStyle(StrandPalette.effortColor)
+            }
+            Spacer(minLength: 0)
+            if let strain = row.strain {
+                HStack(spacing: 3) {
+                    Image(systemName: "bolt.fill").accessibilityHidden(true)
+                    Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
                 }
-                sourceBadge(row.source)
+                .font(StrandFont.number(15))
+                .foregroundStyle(StrandPalette.effortColor)
             }
         }
     }
@@ -404,39 +401,34 @@ struct WorkoutDetailView: View {
     // MARK: - Stat strip
 
     @ViewBuilder private var statStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: NoopMetrics.gap) {
+        // Three equal columns that always fit the width; extra tiles wrap to the next row.
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: NoopMetrics.gap), count: 3),
+                  spacing: NoopMetrics.gap) {
             StatTile(label: "Duration",
                      value: durationLabel(row.durationS),
                      caption: String(localized: "active"),
                      accent: StrandPalette.effortColor)
-                .frame(width: 132)
             StatTile(label: "Total burn",
-                     value: split.map { grouped($0.total) } ?? "–",
+                     value: totalBurn.map { grouped($0) } ?? "–",
                      caption: split != nil ? "kcal" : nil,
                      accent: split != nil ? StrandPalette.metricAmber : StrandPalette.textTertiary)
-                .frame(width: 132)
             StatTile(label: "Avg HR",
                      value: row.avgHr.map { "\($0)" } ?? "–",
                      caption: row.avgHr != nil ? "bpm" : nil,
                      accent: row.avgHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-                .frame(width: 132)
             StatTile(label: "Max HR",
                      value: row.maxHr.map { "\($0)" } ?? "–",
                      caption: row.maxHr != nil ? "bpm" : nil,
                      accent: row.maxHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-                .frame(width: 132)
             StatTile(label: "Min HR",
                      value: minHr.map { "\($0)" } ?? "–",
                      caption: minHr != nil ? "bpm" : nil,
                      accent: minHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-                .frame(width: 132)
             if row.distanceM != nil {
                 StatTile(label: "Distance",
                          value: distanceLabel(row.distanceM),
                          caption: String(localized: "covered"),
                          accent: StrandPalette.metricCyan)
-                .frame(width: 132)
             }
             // Steps for an on-foot sport (#398). Shown for the on-foot set even before the value lands, so
             // the tile doesn't pop in; "–" until a source has data. Caption is honest about the source.
@@ -446,13 +438,19 @@ struct WorkoutDetailView: View {
                          caption: steps.map { $0.fromStrap ? String(localized: "strap")
                                                           : String(localized: "phone") },
                          accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
-                .frame(width: 132)
             }
-        }
         }
     }
 
     // MARK: - Energy (Netto)
+
+    /// The HR-based total, unless strap HR covers under half the window and the row carries its own (WHOOP's) kcal.
+    private var totalBurn: Double? {
+        guard let split else { return nil }
+        let window = Double(max(row.endTs - row.startTs, 1))
+        if Double(split.noHrSec) / window > 0.5, let kcal = row.energyKcal, kcal > 0 { return kcal }
+        return split.total
+    }
 
     /// Short data-quality notes under the stat strip; the burn itself is the "Total burn" tile. A Sauna row
     /// names the heart-rate estimate it deliberately does not count as activity.
@@ -463,7 +461,7 @@ struct WorkoutDetailView: View {
                     Text("Heart-rate estimate \(grouped(e.heat)) kcal, counted as heat, not activity")
                 }
                 // Add-after-the-fact windows (and strap gaps) can lack heart rate: say so rather than show zeros.
-                if e.noHrSec >= 120 {
+                if e.noHrSec >= 120, hrPoints.count > 1 {  // else the chart placeholder says it
                     Text("No strap data for \(Int((Double(e.noHrSec) / 60).rounded())) min of this window")
                 }
             }
@@ -663,7 +661,6 @@ struct WorkoutDetailView: View {
                         workoutBounds: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
                         touchScrub: true
                     )
-                    .padding(.bottom, 18) // room for the start/end clock times under the dashed rules
                 } footer: {
                     ChartFooter([
                         ("Avg", row.avgHr.map { String(localized: "\($0) bpm") } ?? "–"),
@@ -827,26 +824,12 @@ struct WorkoutDetailView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func sourceBadge(_ source: String) -> some View {
-        let (label, tint): (String, Color) = {
-            switch WorkoutSource.classify(source) {
-            case .whoop:    return (String(localized: "Whoop"), StrandPalette.accent)
-            case .apple:    return (String(localized: "Apple"), StrandPalette.metricCyan)
-            case .detected: return (String(localized: "Detected"), StrandPalette.metricPurple)
-            case .manual:   return (String(localized: "Manual"), StrandPalette.statusWarning)
-            case .lifting:  return (String(localized: "Lifting"), StrandPalette.zone2)
-            case .activityFile: return (String(localized: "File"), StrandPalette.metricAmber)
-            }
-        }()
-        return SourceBadge("\(label)", tint: tint)
-    }
-
     // MARK: - Formatting (kept local, matching WorkoutsView's rhythm)
 
-    private static let dateFmt: DateFormatter = {
+    private static let shortDateFmt: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEEE d MMM yyyy"
+        f.dateFormat = "EEE d MMM"
         return f
     }()
     /// #1821: routed through AppClock so the Clock format setting reaches this label. Was a `static
@@ -856,9 +839,6 @@ struct WorkoutDetailView: View {
     /// let`, which would have frozen the reader's choice at first use until the app relaunched.
     private static var tooltipTime: DateFormatter { AppClock.hourMinuteFormatter() }
 
-    private func dateLabel(_ ts: Int) -> String {
-        Self.dateFmt.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
-    }
     private func timeLabel(_ ts: Int) -> String {
         Self.timeFmt.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }

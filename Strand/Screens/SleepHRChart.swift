@@ -212,7 +212,7 @@ struct SleepHRChart: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
             #if os(iOS)
-            .gesture(touchScrubGesture(width: geo.size.width), including: touchScrub ? .all : .subviews)
+            .simultaneousGesture(touchScrubGesture(width: geo.size.width), including: touchScrub ? .all : .subviews)
             #endif
             .onContinuousHover(coordinateSpace: .local) { phase in
                 // Non-animating, as in OverviewHRChart: an animated update makes the readout lag the pointer.
