@@ -179,6 +179,11 @@ struct StrandiOSApp: App {
         model.healthWriteBack = { [weak bridge] in
             _ = await bridge?.writeBackAfterNewData()
         }
+        model.repo.appleHealthAuthorized = { [weak bridge] in bridge?.auth == .authorized }
+        model.repo.appleHealthSync = { [weak bridge] in
+            guard let bridge, bridge.auth == .authorized else { return nil }
+            return await bridge.sync(days: 7)
+        }
         // Re-timed workout: its Health copy is keyed by the old start, so drop it before the write-back.
         model.repo.healthWorkoutRetimed = { [weak bridge] oldStart in
             await bridge?.removeWorkoutCopy(startTs: oldStart)

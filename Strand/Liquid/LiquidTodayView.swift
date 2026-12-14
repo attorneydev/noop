@@ -185,6 +185,13 @@ struct LiquidTodayView: View {
     @State private var pullY: CGFloat = 0
     @State private var refreshArmed = false
     @State private var refreshing = false
+    /// The line under the header: the step actually being awaited, then the "Done" line for ~2 s.
+    @State private var refreshStatus: String?
+    /// True only while `load()` / `loadDeferred()` are actually reading; drive the tiles' tiny updating glyph.
+    @State private var loadingMain = false
+    @State private var loadingDeferred = false
+    /// True while the strap's history offload is catching up (debounced across chunk gaps by the leaf).
+    @State private var catchingUp = false
     @State private var pullHaptic = 0
     private let pullThreshold: CGFloat = 80
 
@@ -400,6 +407,7 @@ struct LiquidTodayView: View {
                 .frame(height: 0)
 
                 liquidRefreshIndicator   // grows in the revealed space; a vessel filling with the pull
+                LiquidCatchUpLine(hidden: refreshStatus != nil) { await catchUpChanged($0) }
 
                 VStack(alignment: .leading, spacing: 12) {
                     scene
@@ -603,7 +611,7 @@ struct LiquidTodayView: View {
     /// visibility decision to `LiquidRefreshIndicator` below, which DOES own LiveState.
     private var liquidRefreshIndicator: some View {
         LiquidRefreshIndicator(pullY: pullY, pullThreshold: pullThreshold, refreshing: refreshing,
-                               liquidHeart: liquidHeart)
+                               status: refreshStatus, liquidHeart: liquidHeart)
     }
 
     /// Arm the refresh once the pull passes the threshold; FIRE it when the finger releases (the pull
@@ -614,34 +622,66 @@ struct LiquidTodayView: View {
         // dashboard for every such frame when the visible pull indicator is already at zero.
         if nextPullY != pullY { pullY = nextPullY }
         guard !refreshing else { return }
-        // #1748 twin: gate the ARM, not the release. `syncNow()`'s own gate checks connected + bonded, and
-        // `bonded` is set by the live-HR path for a 5/MG that has never completed a handshake — so the pull
-        // was accepted and then declined in silence. `historyReady` is the client's OWN precondition, so
-        // this cannot withhold a sync that would have run.
-        //
-        // On the ARM specifically: gating the RELEASE below would leave `refreshArmed` stuck true for the
-        // rest of the gesture, since that branch is the only thing that clears it — a worse failure than
-        // the silent one being fixed. Not arming also withholds the haptic, which is the honest signal
-        // that the gesture is unavailable rather than unresponsive.
-        if pullY >= pullThreshold, !refreshArmed, ble.state.historyReady {
+        // The arm is no longer gated on `historyReady`: a pull recalculates and reloads even with no strap
+        // (the strap step is simply skipped and the result line says so), so the gesture is always available.
+        if pullY >= pullThreshold, !refreshArmed {
             refreshArmed = true
             pullHaptic &+= 1
         }
         if refreshArmed, pullY < 6 {
             refreshArmed = false
             refreshing = true
-            Task {
-                // #334 (iOS twin of Android #426): a pull requests a fresh strap history offload, not just
-                // a UI reload. syncNow() is internally gated (connected + bonded + not-already-backfilling),
-                // so a pull while disconnected or mid-offload safely no-ops. The sync status chip owns the
-                // ongoing offload progress; the pull spinner stays short (the reload below).
+            Task { await runPullRefresh() }
+        }
+    }
+
+    /// The pull pipeline: each step sets the status line, then awaits the real work. Which steps run comes
+    /// from `TodayRefreshPlan`. The strap step only REQUESTS an offload (`syncNow()` is internally gated and
+    /// fire-and-forget); the header sync chip owns its progress.
+    /// Catch-up edge from `LiquidCatchUpLine`. On the falling edge the Today skip guards are dropped and both
+    /// loads re-run, so the tiles read what the offload (and the app's own post-offload re-score, which also
+    /// bumps `refreshSeq`) just wrote. `catchingUp` clears only after that reload.
+    private func catchUpChanged(_ active: Bool) async {
+        if active { catchingUp = true; return }
+        loadStamp.invalidate()
+        deferredStamp.invalidate()
+        await load()
+        await loadDeferred()
+        catchingUp = false
+    }
+
+    private func runPullRefresh() async {
+        var notes: [String] = []
+        let strapReady = ble.state.historyReady
+        let steps = TodayRefreshPlan.steps(strapReady: strapReady, healthAuthorized: repo.appleHealthAuthorized())
+        if !strapReady { notes.append(TodayRefreshPlan.strapSkippedNote) }
+        for step in steps {
+            refreshStatus = TodayRefreshPlan.message(for: step)
+            switch step {
+            case .strapRequest:
                 ble.syncNow()
+            case .appleHealth:
+                if await repo.appleHealthSync?() != true { notes.append(TodayRefreshPlan.healthFailedNote) }
+            case .recalculate:
+                await repo.recomputeAnalytics?()
                 await repo.refresh()
+            case .energy:
+                // Drop the Today skip guards and the zone cache so both loads really re-read.
+                loadStamp.invalidate()
+                deferredStamp.invalidate()
+                repo.clearZoneCache()
                 await load()
-                try? await Task.sleep(nanoseconds: 350_000_000)   // let the fill read as "done"
-                withAnimation(.easeOut(duration: 0.25)) { refreshing = false }
+                await loadDeferred()
             }
         }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        withAnimation(.easeOut(duration: 0.25)) {
+            refreshing = false
+            refreshStatus = TodayRefreshPlan.doneMessage(time: time, notes: notes)
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        // A pull started inside the 2 s owns the line now; only clear our own.
+        if !refreshing { withAnimation(.easeOut(duration: 0.25)) { refreshStatus = nil } }
     }
 
     // MARK: - Scene (sky title + controls + hero)
@@ -1477,13 +1517,13 @@ struct LiquidTodayView: View {
                   fracOver(stepCount, 10000), key: stepsDetailKey, detailMetric: stepsDetailMetric)
         case .weight:
             let (val, cap) = weightTile(weightKg)
-            ktile(String(localized: "Weight"), icon: keyMetricIcon(metric), val, "", StrandPalette.metricAmber, nil, key: "weight", caption: cap)
+            ktile(String(localized: "Weight"), icon: keyMetricIcon(metric), val, "", StrandPalette.metricAmber, nil, key: "weight", caption: cap, strapDependent: false)
         case .calories:
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
             ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(caloriesCount), "kcal", StrandPalette.metricAmber,
                   fracOver(caloriesCount, 2500), key: "energy_kcal", detailMetric: caloriesDetailMetric,
-                  opensEnergy: true)   // Netto: tap opens the Energy (burned vs eaten) screen
+                  opensEnergy: true, deferred: true)   // Netto: tap opens the Energy (burned vs eaten) screen
         case .netEnergy:
             // Netto: eaten − burned so far for the selected day; deficit green, surplus red. Same
             // `repo.energyDays` row the Energy screen reads. A dash says why: no intake logged, or burn missing.
@@ -1494,7 +1534,7 @@ struct LiquidTodayView: View {
             ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
                   net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  net.map { min(1, abs($0) / 1000) }, caption: cap, opensEnergy: true)
+                  net.map { min(1, abs($0) / 1000) }, caption: cap, opensEnergy: true, deferred: true)
         case .netEnergyWeek, .netEnergyMonth:
             // Netto: body-mass change over the last 7 / 30 days from the Energy screen's own summary (today left
             // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
@@ -1508,7 +1548,7 @@ struct LiquidTodayView: View {
                   kg.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
                   kg.map { min(1, abs($0) / (metric == .netEnergyWeek ? 1 : 4)) },
                   caption: sum.flatMap { s in kcal.map { k in let t = "\(k) kcal"; return String(localized: "\(s.countedDays) days · \(t)") } },
-                  opensEnergy: true)
+                  opensEnergy: true, deferred: true)
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
             // already a "Your Cards" tile (`DashboardCard.skinTemp`), never a Key Metrics one. Same
@@ -1544,7 +1584,8 @@ struct LiquidTodayView: View {
 
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
                        key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil,
-                       opensEnergy: Bool = false) -> some View {
+                       opensEnergy: Bool = false, deferred: Bool = false, strapDependent: Bool = true) -> some View {
+        let updating = refreshing || (strapDependent && catchingUp) || (deferred ? loadingDeferred : loadingMain)
         let displayValue = Self.tileDisplayValue(value, unit: unit)
         let tile = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -1558,6 +1599,14 @@ struct LiquidTodayView: View {
                     .foregroundStyle(StrandPalette.textTertiary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
+            }
+            // Overlay, not a sibling: appearing/disappearing must not shift the label.
+            .overlay(alignment: .trailing) {
+                if updating {
+                    ProgressView().controlSize(.mini).tint(tint)
+                        .frame(width: 12, height: 12)
+                        .accessibilityHidden(true)
+                }
             }
             Text(verbatim: displayValue)
                 .font(StrandFont.number(24))
@@ -1868,6 +1917,8 @@ struct LiquidTodayView: View {
         // Same inputs as the task id; an identical key inside 5 minutes means nothing changed, so skip the re-read.
         let key = loadKey
         if loadStamp.isFresh(key) { return }
+        loadingMain = true
+        defer { loadingMain = false }
         // Every @State write is held in a local and published in ONE synchronous block at the end, so the
         // awaits above it cannot each flush a separate evaluation of this view's body.
         let nHydrationTotalML: Double?
@@ -2190,6 +2241,8 @@ struct LiquidTodayView: View {
         guard launchSettled else { return }
         let key = deferredLoadKey
         if deferredStamp.isFresh(key) { return }
+        loadingDeferred = true
+        defer { loadingDeferred = false }
         let prof = profile.userProfile
         let nNetEnergyDay = await repo.energyDays(from: selectedDayKey, to: selectedDayKey,
                                                   lookback: selectedDayOffset + 2, profile: prof).first
@@ -2560,6 +2613,56 @@ private struct HeroScoreCell: View {
 
 // MARK: - Scene controls (LiveState-isolated leaves)
 
+/// "Catching up on strap data" line, shown only while a history offload is really running, then
+/// "Up to date · HH:mm" for a few seconds. A LiveState-isolated leaf so Today's body never observes it.
+/// Claims only what LiveState provides: a chunk COUNT and the connect-time page backlog. The strap never
+/// reveals a total, so there is no percent or hours-behind figure. Rides the shared debounce so the gap
+/// between two chunks does not flicker it. An offload that ended in `lastSyncError` shows no "up to date".
+private struct LiquidCatchUpLine: View {
+    @EnvironmentObject var live: LiveState
+    let hidden: Bool
+    let onChange: (Bool) async -> Void
+    @State private var active = false
+    @State private var doneText: String?
+
+    private var activeText: String {
+        let n = live.syncChunksThisSession
+        var t = n > 0 ? String(localized: "Catching up on strap data · \(n) chunks")
+                      : String(localized: "Catching up on strap data")
+        if let behind = live.pagesBehindAtConnect.flatMap({ $0 > 0 ? $0 : nil }) {
+            t += " · " + String(localized: "\(behind) pages behind at connect")
+        }
+        return t
+    }
+
+    var body: some View {
+        Group {
+            if !hidden, active {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(activeText)
+                }
+            } else if !hidden, let doneText {
+                Text(doneText)
+            }
+        }
+        .font(StrandFont.caption)
+        .foregroundStyle(StrandPalette.textSecondary)
+        .padding(.vertical, (!hidden && (active || doneText != nil)) ? 6 : 0)
+        .debouncedSyncSignal(live.backfilling, into: $active)
+        .onChangeCompat(of: active) { now in
+            Task {
+                await onChange(now)
+                guard !now, live.lastSyncError == nil else { return }
+                withAnimation { doneText = String(localized: "Up to date · \(Date().formatted(date: .omitted, time: .shortened))") }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if !active { withAnimation { doneText = nil } }
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: active)
+    }
+}
+
 /// The liquid pull-to-refresh vessel + a "Syncing…" label. A pure gesture affordance: it answers "did my
 /// pull do anything", and nothing else.
 ///
@@ -2577,19 +2680,24 @@ private struct LiquidRefreshIndicator: View {
     let pullY: CGFloat
     let pullThreshold: CGFloat
     let refreshing: Bool
+    let status: String?
     let liquidHeart: Color
 
     private var progress: CGFloat { min(1, max(0, pullY / pullThreshold)) }
 
     var body: some View {
         ZStack {
-            if refreshing {
+            if let status {
                 VStack(spacing: 6) {
-                    LiquidVessel(value: 0.6, tint: liquidHeart, animated: true)
-                        .frame(width: 34, height: 34)
-                    Text("Syncing…")
+                    if refreshing {
+                        ProgressView().tint(liquidHeart)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(liquidHeart)
+                    }
+                    Text(status)
                         .font(StrandFont.caption)
                         .foregroundStyle(StrandPalette.textSecondary)
+                        .multilineTextAlignment(.center)
                 }
             } else if pullY > 2 {
                 LiquidVessel(value: progress, tint: liquidHeart, animated: false)
@@ -2599,8 +2707,8 @@ private struct LiquidRefreshIndicator: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: refreshing ? 64 : min(pullY, pullThreshold * 1.15))
-        .animation(.easeOut(duration: 0.22), value: refreshing)
+        .frame(height: status != nil ? 64 : min(pullY, pullThreshold * 1.15))
+        .animation(.easeOut(duration: 0.22), value: status != nil)
     }
 }
 
@@ -3464,4 +3572,5 @@ private final class LoadStamp {
     private var at = Date.distantPast
     func isFresh(_ k: String) -> Bool { k == key && Date().timeIntervalSince(at) < 300 }
     func mark(_ k: String) { key = k; at = Date() }
+    func invalidate() { key = nil }
 }

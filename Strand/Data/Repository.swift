@@ -3516,6 +3516,16 @@ final class Repository: ObservableObject {
     /// Shared code never imports HealthKit, so it only calls this closure.
     var healthWorkoutRetimed: ((_ oldStartTs: Int) async -> Void)?
 
+    /// Hooks for the Today pull-to-refresh, set by the app roots so Today needn't observe `AppModel`,
+    /// `IntelligenceEngine` or `HealthKitBridge` (each publishes often). `appleHealthSync` returns nil when
+    /// Health is not authorized (step skipped), else whether the pass ran.
+    var recomputeAnalytics: (() async -> Void)?
+    var appleHealthSync: (() async -> Bool?)?
+    var appleHealthAuthorized: () -> Bool = { false }
+
+    /// Drop the short-TTL zone cache so a pull-to-refresh re-resolves zones from fresh data.
+    func clearZoneCache() { zoneSetCache = [:] }
+
     /// Re-time a manual / detected / Sauna row and rebuild everything derived from its window: avg/max/strain
     /// from the strap HR, kcal from `nettoWorkoutEnergy` (nil for Sauna), zones and steps re-derived on load.
     /// The ONE path both the detail "Edit time" sheet and the manual sheet use, so they cannot diverge.
