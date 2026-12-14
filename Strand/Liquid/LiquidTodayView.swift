@@ -1699,11 +1699,11 @@ struct LiquidTodayView: View {
                 if let tileText { Text(verbatim: tileText).font(StrandFont.number(15)) }
             }
             .foregroundStyle(StrandPalette.onTint)
-            .frame(width: 84, height: 34)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint))
+            .frame(width: 84, height: 36)
+            .background(RoundedRectangle(cornerRadius: NoopMetrics.compactRadius, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
-                .font(StrandFont.overline).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
+                .font(StrandFont.overline.weight(.bold)).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
                 .lineLimit(2)
             Spacer(minLength: 0)
             if let start, let end {
@@ -1713,14 +1713,14 @@ struct LiquidTodayView: View {
                     Text(verbatim: f.string(from: Date(timeIntervalSince1970: TimeInterval(end))))
                 }
                 .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                .frame(height: 34)
+                .frame(height: 36)
                 VStack(spacing: 0) {
                     Circle().frame(width: 6, height: 6)
                     Capsule().frame(width: 2)
                     Circle().frame(width: 6, height: 6)
                 }
                 .foregroundStyle(tint)
-                .frame(height: 34)
+                .frame(height: 36)
                 .accessibilityHidden(true)
             }
         }
@@ -1772,10 +1772,21 @@ struct LiquidTodayView: View {
     }
 
     private func workoutCard(_ w: WorkoutRow) -> some View {
-        card(padding: 10) {
-            activityRowBody(tint: StrandPalette.effortColor,
+        // Sauna/heat rows carry no Effort: show the duration on a lighter tint. Others show Effort in the user's
+        // locale ("14,3"), falling back to the duration when the row has none.
+        let isHeat = w.sport == "Sauna"
+        let secs = w.durationS ?? Double(w.endTs - w.startTs)
+        let m = Int((secs / 60).rounded())
+        let durationText = String(format: "%d:%02d", m / 60, m % 60)
+        let tileText: String = {
+            guard !isHeat, let strain = w.strain else { return durationText }
+            return UnitFormatter.effortValue(strain, scale: effortScale)
+                .formatted(.number.precision(.fractionLength(1)))
+        }()
+        return card(padding: 10) {
+            activityRowBody(tint: isHeat ? StrandPalette.effortColor.opacity(0.55) : StrandPalette.effortColor,
                             icon: WorkoutSource.symbol(sport: w.sport, source: w.source),
-                            tileText: w.strain != nil ? effortText(w.strain) : nil,
+                            tileText: tileText,
                             title: WorkoutSource.displaySport(w.sport), start: w.startTs, end: w.endTs)
         }
     }

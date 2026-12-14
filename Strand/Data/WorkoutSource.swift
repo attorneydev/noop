@@ -23,9 +23,11 @@ enum WorkoutSource: Equatable {
     static let appleHealthSource = "apple-health"
     private static let legacyAppleHealthSource = "apple_health"
 
-    /// The list/detail glyph: imported strength sessions always get the dumbbell, whatever label the import used.
+    /// The list/detail glyph: imported strength sessions always get the lifting figure, whatever label the import
+    /// used; Sauna is heat bookkeeping and gets a heat glyph (not part of the sport catalogue).
     static func symbol(sport: String, source: String) -> String {
-        classify(source) == .lifting ? "dumbbell.fill" : sportSymbol(sport)
+        if classify(source) == .lifting { return "figure.strengthtraining.traditional" }
+        return sport == "Sauna" ? "heat.waves" : sportSymbol(sport)
     }
 
     static func classify(_ source: String) -> WorkoutSource {

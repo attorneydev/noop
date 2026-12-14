@@ -157,6 +157,7 @@ public enum KnownWorkoutType: String, CaseIterable, Sendable {
         case s.contains("swim"):                            return .poolSwim
         case s.contains("row"):                             return .rowing
         case s.contains("elliptical"):                      return .elliptical
+        case s.contains("stair"):                           return .stairClimber
         case s.contains("bodybuild"):                       return .bodybuilding
         case s.contains("weightlift") || s.contains("olympic"):
                                                             return .weightlifting
@@ -277,7 +278,7 @@ public enum WorkoutTypeIconography {
         case .openWaterSwim:
             return systemOrCustom("figure.open.water.swim", .openWaterWaves)
         case .rowing:
-            return systemOrCustom("figure.outdoor.rowing", fallbackSystem: "figure.rower")
+            return systemOrCustom("figure.rower", fallbackSystem: "figure.outdoor.rowing")
         case .treadmillRun:
             return systemOrCustom("figure.run.treadmill", .treadmillRunBadge)
         case .treadmillWalk:
@@ -291,9 +292,9 @@ public enum WorkoutTypeIconography {
         case .elliptical:
             return systemOrCustom("figure.elliptical", .ellipticalBadge)
         case .strength:
-            return systemOrCustom("dumbbell.fill", fallbackSystem: "dumbbell")
+            return systemOrCustom("figure.strengthtraining.traditional", fallbackSystem: "dumbbell.fill")
         case .bodybuilding:
-            return systemOrCustom("figure.strengthtraining.traditional", .bodybuildingBadge)
+            return systemOrCustom("dumbbell.fill", .bodybuildingBadge)
         case .weightlifting:
             return systemOrCustom("figure.strengthtraining.functional", .barbellBadge)
         case .hiit:

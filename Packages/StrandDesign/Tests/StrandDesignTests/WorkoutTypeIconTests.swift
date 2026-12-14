@@ -71,6 +71,23 @@ final class WorkoutTypeIconTests: XCTestCase {
         XCTAssertEqual(sportSymbol(""), "figure.mixed.cardio")
     }
 
+    /// Today's activity rows: the symbols asked for per sport (all iOS 17 SF Symbols).
+    func testActivityRowSymbols() {
+        XCTAssertEqual(sportSymbol("Strength"), "figure.strengthtraining.traditional")
+        XCTAssertEqual(sportSymbol("Stairmaster"), "figure.stair.stepper")
+        XCTAssertEqual(sportSymbol("Stairs"), "figure.stair.stepper")
+        XCTAssertEqual(sportSymbol("Running"), "figure.run")
+        XCTAssertEqual(sportSymbol("Walking"), "figure.walk")
+        XCTAssertEqual(sportSymbol("Cycling"), "figure.outdoor.cycle")
+        XCTAssertEqual(sportSymbol("Indoor cycle"), "figure.indoor.cycle")
+        XCTAssertEqual(sportSymbol("Rowing"), "figure.rower")
+        XCTAssertEqual(sportSymbol("Elliptical"), "figure.elliptical")
+        XCTAssertEqual(sportSymbol("Pool swim"), "figure.pool.swim")
+        XCTAssertEqual(sportSymbol("Yoga"), "figure.yoga")
+        XCTAssertEqual(sportSymbol("HIIT"), "figure.highintensity.intervaltraining")
+        XCTAssertEqual(sportSymbol("Other"), "figure.mixed.cardio")
+    }
+
     func testSportSymbolBridgeNonEmpty() {
         for type in KnownWorkoutType.allCases {
             XCTAssertFalse(sportSymbol(type.rawValue).isEmpty)
