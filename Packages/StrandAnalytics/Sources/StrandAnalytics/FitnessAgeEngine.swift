@@ -64,6 +64,45 @@ public enum FitnessAgeEngine {
         return intercept - ageC*age + paiC*paIndex - wcC*waistCm - rhrC*restingHR
     }
 
+    /// One VO₂max readout: the value, its standard error of estimate (ml/kg/min) and the method id
+    /// (`apple`, `nes` or `uth`, the `Vo2MaxEstimator` raw values persisted as provenance).
+    public struct Vo2maxEstimate: Equatable, Sendable {
+        public let value: Double
+        public let see: Double
+        public let method: String
+        public init(value: Double, see: Double, method: String) {
+            self.value = value; self.see = see; self.method = method
+        }
+    }
+
+    /// Apple samples older than this many days are ignored (the watch estimate is stale).
+    public static let appleVO2maxMaxAgeDays = 90
+    /// SEE for the Uth HR-ratio and the Apple estimates (ml/kg/min).
+    public static let seeUthApple = 4.7
+
+    /// SEE for a method id: Nes depends on sex, `apple` and `uth` do not. Unknown ids use the Uth value.
+    public static func vo2maxSEE(method: String, sex: String) -> Double {
+        method == "nes" ? (isFemale(sex) ? seeWomen : seeMen) : seeUthApple
+    }
+
+    /// The single VO₂max resolver. Order: a fresh Apple sample (`appleAgeDays` <= 90), else Nes with a
+    /// waist, else Uth (15.3·HRmax/RHR). Nil when the inputs for the chosen branches are missing.
+    public static func resolveVO2max(age: Double, sex: String, restingHR: Double?, paIndex: Double?,
+                                     waistCm: Double?, hrmax: Double?,
+                                     appleVO2max: Double?, appleAgeDays: Int?) -> Vo2maxEstimate? {
+        if let a = appleVO2max, a > 0, let d = appleAgeDays, d >= 0, d <= appleVO2maxMaxAgeDays {
+            return Vo2maxEstimate(value: a, see: seeUthApple, method: "apple")
+        }
+        if let w = waistCm, w > 0, let r = restingHR, r > 0, let p = paIndex, age > 0 {
+            return Vo2maxEstimate(value: estimateVO2max(age: age, sex: sex, waistCm: w, restingHR: r, paIndex: p),
+                                  see: vo2maxSEE(method: "nes", sex: sex), method: "nes")
+        }
+        if let h = hrmax, let v = Calories.vo2maxFor(hrmax: h, restingHR: restingHR) {
+            return Vo2maxEstimate(value: v, see: seeUthApple, method: "uth")
+        }
+        return nil
+    }
+
     /// Self-consistent Fitness Age (years, clamped [20,80]). The waist term cancels, so this needs only
     /// age, sex, resting HR and the PA-index: `FA = age + (rhrC·(RHR−RHRref) − paiC·(PAI−PAIref)) / ageC`.
     public static func fitnessAge(age: Double, sex: String, restingHR: Double, paIndex: Double) -> Double {

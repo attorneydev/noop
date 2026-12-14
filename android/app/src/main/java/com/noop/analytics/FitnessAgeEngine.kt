@@ -51,6 +51,34 @@ object FitnessAgeEngine {
         return c[0] - c[1] * age + c[4] * paIndex - c[2] * waistCm - c[3] * restingHR
     }
 
+    /** One VO₂max readout: value, SEE (ml/kg/min) and method id ("apple", "nes" or "uth"). */
+    data class Vo2maxEstimate(val value: Double, val see: Double, val method: String)
+
+    /** Apple samples older than this many days are ignored. */
+    const val appleVO2maxMaxAgeDays = 90
+    const val seeUthApple = 4.7
+
+    /** SEE for a method id: Nes depends on sex, "apple" and "uth" do not. */
+    fun vo2maxSEE(method: String, sex: String): Double =
+        if (method == "nes") (if (isFemale(sex)) seeWomen else seeMen) else seeUthApple
+
+    /** The single VO₂max resolver (twin of the Swift one). Order: fresh Apple sample (<= 90 days), else
+     *  Nes with a waist, else Uth (15.3·HRmax/RHR). Null when the inputs are missing. */
+    fun resolveVO2max(
+        age: Double, sex: String, restingHR: Double?, paIndex: Double?, waistCm: Double?, hrmax: Double?,
+        appleVO2max: Double?, appleAgeDays: Int?,
+    ): Vo2maxEstimate? {
+        if (appleVO2max != null && appleVO2max > 0 && appleAgeDays != null &&
+            appleAgeDays >= 0 && appleAgeDays <= appleVO2maxMaxAgeDays
+        ) return Vo2maxEstimate(appleVO2max, seeUthApple, "apple")
+        if (waistCm != null && waistCm > 0 && restingHR != null && restingHR > 0 && paIndex != null && age > 0) {
+            return Vo2maxEstimate(
+                estimateVO2max(age, sex, waistCm, restingHR, paIndex), vo2maxSEE("nes", sex), "nes")
+        }
+        val v = if (hrmax != null) Calories.vo2maxFor(hrmax, restingHR) else null
+        return if (v != null) Vo2maxEstimate(v, seeUthApple, "uth") else null
+    }
+
     /** Self-consistent Fitness Age (years, clamped [20,80]). The waist term cancels:
      *  FA = age + (rhrC·(RHR−RHRref) − paiC·(PAI−PAIref)) / ageC. */
     fun fitnessAge(age: Double, sex: String, restingHR: Double, paIndex: Double): Double {

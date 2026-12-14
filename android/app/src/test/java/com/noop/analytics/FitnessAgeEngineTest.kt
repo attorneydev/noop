@@ -100,4 +100,35 @@ class FitnessAgeEngineTest {
         assertEquals(FitnessAgeConfidence.READY,
             FitnessAgeEngine.assessReadiness(true, true, 7, 6, false, false).confidence)
     }
+
+    // VO₂max resolver; literals are the Swift twin's values (same formulas, same inputs).
+    private fun resolve(
+        waist: Double? = null, apple: Double? = null, ageDays: Int? = null, sex: String = "male",
+        rhr: Double? = 60.0, hrmax: Double? = 180.0,
+    ) = FitnessAgeEngine.resolveVO2max(40.0, sex, rhr, 5.0, waist, hrmax, apple, ageDays)
+
+    @Test fun resolverFreshAppleWinsOverNes() =
+        assertEquals(FitnessAgeEngine.Vo2maxEstimate(48.2, 4.7, "apple"), resolve(90.0, 48.2, 10))
+
+    @Test fun resolverAppleBoundaryIs90Days() {
+        assertEquals("apple", resolve(apple = 48.2, ageDays = 90)?.method)
+        assertEquals("uth", resolve(apple = 48.2, ageDays = 91)?.method)
+    }
+
+    @Test fun resolverNesUsesSexSee() {
+        val m = resolve(waist = 90.0)!!
+        val f = resolve(waist = 80.0, sex = "female")!!
+        assertEquals("nes", m.method); assertEquals(47.04999999999998, m.value, 1e-9); assertEquals(5.70, m.see, 1e-9)
+        assertEquals("nes", f.method); assertEquals(38.28999999999999, f.value, 1e-9); assertEquals(5.14, f.see, 1e-9)
+    }
+
+    @Test fun resolverUthWithoutWaist() {
+        val r = resolve()!!
+        assertEquals("uth", r.method); assertEquals(45.9, r.value, 1e-9); assertEquals(4.7, r.see, 1e-9)
+    }
+
+    @Test fun resolverNullWithoutInputs() {
+        assertNull(resolve(rhr = null))
+        assertNull(resolve(hrmax = null))
+    }
 }

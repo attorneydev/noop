@@ -169,4 +169,41 @@ final class FitnessAgeEngineTests: XCTestCase {
         XCTAssertEqual(FitnessAgeEngine.nightsUntilReady(rhrDays: 4), 0)
         XCTAssertEqual(FitnessAgeEngine.nightsUntilReady(rhrDays: 7), 0)
     }
+
+    // MARK: - VO₂max resolver (apple > nes > uth)
+
+    private func resolve(waist: Double? = nil, apple: Double? = nil, ageDays: Int? = nil,
+                         sex: String = "male", rhr: Double? = 60, hrmax: Double? = 180)
+        -> FitnessAgeEngine.Vo2maxEstimate? {
+        FitnessAgeEngine.resolveVO2max(age: 40, sex: sex, restingHR: rhr, paIndex: 5, waistCm: waist,
+                                       hrmax: hrmax, appleVO2max: apple, appleAgeDays: ageDays)
+    }
+
+    func testResolverFreshAppleWinsOverNes() {
+        let r = resolve(waist: 90, apple: 48.2, ageDays: 10)
+        XCTAssertEqual(r, FitnessAgeEngine.Vo2maxEstimate(value: 48.2, see: 4.7, method: "apple"))
+    }
+
+    func testResolverAppleBoundaryIs90Days() {
+        XCTAssertEqual(resolve(apple: 48.2, ageDays: 90)?.method, "apple")
+        XCTAssertEqual(resolve(apple: 48.2, ageDays: 91)?.method, "uth")
+    }
+
+    func testResolverNesWithWaistUsesSexSEE() {
+        let m = resolve(waist: 90)!, f = resolve(waist: 80, sex: "female")!
+        XCTAssertEqual(m.method, "nes"); XCTAssertEqual(m.see, 5.70, accuracy: 1e-9)
+        XCTAssertEqual(m.value, 100.27 - 0.296*40 + 0.226*5 - 0.369*90 - 0.155*60, accuracy: 1e-9)
+        XCTAssertEqual(f.method, "nes"); XCTAssertEqual(f.see, 5.14, accuracy: 1e-9)
+    }
+
+    func testResolverUthWithoutWaist() {
+        let r = resolve()!
+        XCTAssertEqual(r.method, "uth"); XCTAssertEqual(r.see, 4.7, accuracy: 1e-9)
+        XCTAssertEqual(r.value, 15.3 * 180 / 60, accuracy: 1e-9)
+    }
+
+    func testResolverNilWithoutInputs() {
+        XCTAssertNil(resolve(rhr: nil))
+        XCTAssertNil(resolve(hrmax: nil))
+    }
 }
