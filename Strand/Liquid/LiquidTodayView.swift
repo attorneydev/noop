@@ -1545,7 +1545,7 @@ struct LiquidTodayView: View {
             ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
                   net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  net.map { min(1, abs($0) / 1000) }, caption: cap, opensEnergy: true, deferred: true)
+                  nil, caption: cap, opensEnergy: true, deferred: true)   // no bar: a net has no natural 0–100 scale
         case .netEnergyWeek, .netEnergyMonth:
             // Netto: body-mass change over the last 7 / 30 days from the Energy screen's own summary (today left
             // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
@@ -1557,7 +1557,7 @@ struct LiquidTodayView: View {
                   shown.map { v in (v > 0 ? "+" : v < 0 ? "−" : "") + String(format: "%.2f", abs(v)) } ?? "—",
                   UnitFormatter.massUnit(unitSystem),
                   kg.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
-                  kg.map { min(1, abs($0) / (metric == .netEnergyWeek ? 1 : 4)) },
+                  nil,   // no bar: an arbitrary 1 kg / 4 kg full-scale meant nothing
                   caption: sum.flatMap { s in kcal.map { k in let t = "\(k) kcal"; return String(localized: "\(s.countedDays) days · \(t)") } },
                   opensEnergy: true, deferred: true)
         case .skinTemp:
@@ -1782,7 +1782,8 @@ struct LiquidTodayView: View {
             }
             .foregroundStyle(StrandPalette.onTint)
             .frame(width: 84, height: 36)
-            .background(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius, style: .continuous).fill(tint))
+            // Concentric with the 16 pt card (16 − its 10 pt padding): a 16 pt radius on a 36 pt tile reads as a capsule.
+            .background(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius - 10, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
                 .font(StrandFont.overline.weight(.bold)).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
