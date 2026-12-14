@@ -54,6 +54,7 @@ struct LiveBannerLayoutSheet: View {
     @AppStorage(LiveBannerPrefs.slotsKey(rows: 1)) private var slots1 = ""
     @AppStorage(LiveBannerPrefs.slotsKey(rows: 2)) private var slots2 = ""
     /// Today's values, resolved once on open by the resolver the banner uses; nil until then (sample numbers show).
+    @State private var editMode: EditMode = .inactive
     @State private var snapshot: TodayValues.Snapshot?
     @State private var periods: (week: EnergySummary, month: EnergySummary)?
 
@@ -132,6 +133,7 @@ struct LiveBannerLayoutSheet: View {
                             .buttonStyle(.plain)
                             .disabled(enabled.count <= 1)
                         }
+                        .moveDisabled(false)
                     }
                     .onMove { from, to in
                         var list = enabled
@@ -157,7 +159,8 @@ struct LiveBannerLayoutSheet: View {
                     }
                 }
             }
-            .environment(\.editMode, .constant(.active))
+            .environment(\.editMode, $editMode)
+            .onAppear { editMode = .active }
     }
 }
 #endif
