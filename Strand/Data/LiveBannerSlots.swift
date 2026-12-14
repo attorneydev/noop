@@ -10,7 +10,7 @@ import Foundation
 /// The metrics a slot can show. The rawValue is the stable persisted id, and matches `KeyMetric`'s where both have one.
 enum LiveBannerMetric: String, CaseIterable, Identifiable {
     case bpm, effort, charge, rest, steps, netEnergy, calories, hrv, restingHr, respiratory
-    case netEnergy7d, netEnergy30d
+    case netEnergyWeek = "netEnergy7d", netEnergyMonth = "netEnergy30d"   // raw ids are persisted; they now mean this week / this month
 
     var id: String { rawValue }
 
@@ -30,8 +30,8 @@ enum LiveBannerMetric: String, CaseIterable, Identifiable {
         case .hrv: return "waveform.path.ecg"
         case .restingHr: return "heart.circle.fill"
         case .respiratory: return "lungs.fill"
-        case .netEnergy7d: return "7.circle.fill"
-        case .netEnergy30d: return "30.circle.fill"
+        case .netEnergyWeek: return "calendar"
+        case .netEnergyMonth: return "calendar.circle.fill"
         }
     }
 }
@@ -103,8 +103,8 @@ struct LiveBannerValues: Equatable {
     var restingHr: Double?
     var respiratory: Double?
     /// Preformatted by `TodayValues.periodText`; nil when no day was counted.
-    var net7dText: String?
-    var net30dText: String?
+    var netWeekText: String?
+    var netMonthText: String?
     var effortScale: EffortScale = .hundred
     var netPeriodUnit = "kg"
 }
@@ -153,8 +153,8 @@ enum LiveBannerSlots {
         case .restingHr: return make(int(v.restingHr), .rose)
         case .respiratory:
             return make(v.respiratory.map { String(format: "%.1f", locale: AppLanguage.activeLocale, $0) } ?? none, .accent)
-        case .netEnergy7d, .netEnergy30d:
-            let text = (m == .netEnergy7d ? v.net7dText : v.net30dText) ?? none
+        case .netEnergyWeek, .netEnergyMonth:
+            let text = (m == .netEnergyWeek ? v.netWeekText : v.netMonthText) ?? none
             return make(text, text.hasPrefix("+") ? .critical : text.hasPrefix("−") ? .positive : .primary,
                         say: text == none ? nil : "\(text) \(v.netPeriodUnit)")
         }

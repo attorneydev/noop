@@ -44,7 +44,7 @@ final class EnergyBalanceTests: XCTestCase {
             EnergyDay(day: "2026-12-04", burned: 1500, intake: 500),    // today, -1000
         ]
         XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
-                       EnergySummary(netKcal: -2200, countedDays: 3))
+                       EnergySummary(netKcal: -2200, countedDays: 3, eatenKcal: 4300, burnedKcal: 6500))
         XCTAssertEqual(EnergyBalance.summary([days[2]], bmrPerDay: 2400, excluding: "2026-12-04").countedDays, 0)
     }
 
@@ -96,7 +96,7 @@ final class EnergyBalanceTests: XCTestCase {
             EnergyDay(day: "2026-12-04", burned: 100, intake: 0, coverageHours: 1),        // today
         ]
         XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
-                       EnergySummary(netKcal: -1000, countedDays: 2, lowCoverageDays: 1))
+                       EnergySummary(netKcal: -1000, countedDays: 2, lowCoverageDays: 1, eatenKcal: 4000, burnedKcal: 5000))
     }
 
     func testSummaryCountsUnloggedDaysAsZeroAfterLoggingStarts() {
@@ -108,12 +108,23 @@ final class EnergyBalanceTests: XCTestCase {
             EnergyDay(day: "2026-12-04", burned: 100, intake: 0, coverageHours: 24),       // today
         ]
         XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
-                       EnergySummary(netKcal: -3560, countedDays: 2, lowCoverageDays: 1))
+                       EnergySummary(netKcal: -3560, countedDays: 2, lowCoverageDays: 1, eatenKcal: 1440, burnedKcal: 5000))
     }
 
     func testSummaryWithNoLoggedIntakeIsEmpty() {
         let days = [EnergyDay(day: "2026-12-01", burned: 2500, intake: nil, coverageHours: 24)]
         XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04"),
                        EnergySummary(netKcal: 0, countedDays: 0))
+    }
+
+    func testSummaryUsesCallerSuppliedLoggingStart() {
+        let days = [
+            EnergyDay(day: "2026-12-01", burned: 2500, intake: nil, coverageHours: 24),   // unlogged, but logging began Nov 20
+            EnergyDay(day: "2026-12-02", burned: 2500, intake: 2000, coverageHours: 24),
+        ]
+        XCTAssertEqual(EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04").countedDays, 1)
+        let s = EnergyBalance.summary(days, bmrPerDay: 2400, excluding: "2026-12-04", loggingStarted: "2026-11-20")
+        XCTAssertEqual(s.countedDays, 2)
+        XCTAssertEqual(s.netKcal, -3000)
     }
 }

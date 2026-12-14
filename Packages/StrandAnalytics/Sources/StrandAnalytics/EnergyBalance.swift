@@ -33,10 +33,15 @@ public struct EnergySummary: Equatable, Sendable {
     public let lowCoverageDays: Int
     /// Always 0 since Netto counts an unlogged day as 0 eaten; kept so stored/test call sites stay stable.
     public let incompleteIntakeDays: Int
+    /// Eaten and burned over the same counted days `netKcal` covers (net = eaten − burned).
+    public let eatenKcal: Double
+    public let burnedKcal: Double
 
-    public init(netKcal: Double, countedDays: Int, lowCoverageDays: Int = 0, incompleteIntakeDays: Int = 0) {
+    public init(netKcal: Double, countedDays: Int, lowCoverageDays: Int = 0, incompleteIntakeDays: Int = 0,
+                eatenKcal: Double = 0, burnedKcal: Double = 0) {
         self.netKcal = netKcal; self.countedDays = countedDays; self.lowCoverageDays = lowCoverageDays
         self.incompleteIntakeDays = incompleteIntakeDays
+        self.eatenKcal = eatenKcal; self.burnedKcal = burnedKcal
     }
 
     public var kg: Double { netKcal / EnergyBalance.kcalPerKg }
@@ -79,19 +84,21 @@ public enum EnergyBalance {
     /// Net energy summed over days with a burn, leaving out `today` (still in progress), strap days recorded
     /// under `minCoverageHours` (counted in `lowCoverageDays`) and days before the first logged intake (food
     /// logging had not started). A day with no food logged after that counts as 0 eaten.
-    // shortcut: "logging started" is judged within `days`, so unlogged days at the very start of a range are left out; pass a history-wide first day if that bites.
-    public static func summary(_ days: [EnergyDay], bmrPerDay: Double, excluding today: String) -> EnergySummary {
-        guard let firstLogged = days.filter({ $0.intake != nil }).map(\.day).min() else {
+    /// `loggingStarted` is the first day food was ever logged when the caller knows it from a wider window;
+    /// nil judges it within `days`, which leaves out unlogged days at the very start of a range.
+    public static func summary(_ days: [EnergyDay], bmrPerDay: Double, excluding today: String,
+                               loggingStarted: String? = nil) -> EnergySummary {
+        guard let firstLogged = loggingStarted ?? days.filter({ $0.intake != nil }).map(\.day).min() else {
             return EnergySummary(netKcal: 0, countedDays: 0)
         }
-        var nets: [Double] = []
-        var low = 0
+        var net = 0.0, eaten = 0.0, burned = 0.0, counted = 0, low = 0
         for d in days where d.day != today && d.day >= firstLogged {
-            guard let net = d.net else { continue }
+            guard let n = d.net, let b = d.burned else { continue }
             if !d.isExportTotal, let c = d.coverageHours, c < minCoverageHours { low += 1; continue }
-            nets.append(net)
+            net += n; eaten += d.intake ?? 0; burned += b; counted += 1
         }
-        return EnergySummary(netKcal: nets.reduce(0, +), countedDays: nets.count, lowCoverageDays: low)
+        return EnergySummary(netKcal: net, countedDays: counted, lowCoverageDays: low,
+                             eatenKcal: eaten, burnedKcal: burned)
     }
 
     private static let fmt: DateFormatter = {

@@ -46,6 +46,17 @@ struct EnergyView: View {
     }()
 
     fileprivate static func date(_ day: String) -> Date? { dayParser.date(from: day) }
+
+    fileprivate static func stat(_ label: String, _ value: Double?, _ color: Color, signed: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased())
+                .font(StrandFont.overline)
+                .foregroundStyle(StrandPalette.textTertiary)
+            Text(value.map { signed ? EnergyView.signed($0) : "\(Int($0.rounded()))" } ?? "—")
+                .font(StrandFont.number(20))
+                .foregroundStyle(value == nil ? StrandPalette.textTertiary : color)
+        }
+    }
 }
 
 /// Netto: calories burned (resting plus heart-rate activity, see `NettoBurn`) vs. calories eaten (Apple
@@ -63,19 +74,21 @@ private struct EnergyScreen: View {
 
     @State private var summary = EnergySummary(netKcal: 0, countedDays: 0)
     @State private var offset = NettoSettings.offsetKcalPerDay
-    @State private var range: ExploreRange = .week
-    /// The whole 90-day window, loaded once; `days` slices it so switching range is instant.
+    @State private var kind: EnergyPeriod.Kind = .week
+    @State private var period = EnergyPeriod(containing: Repository.dayString(Date()), kind: .week)!
+    /// Loaded days from `loadedFrom` to today; `days` slices the selected period out so stepping is instant.
     @State private var allDays: [EnergyDay] = []
+    @State private var loadedFrom = ""
     @State private var today = ""
     @State private var loaded = false
     @State private var refreshing = false
 
-    private static let ranges: [ExploreRange] = [.week, .twoWeeks, .month, .quarter]
     private static let windowDays = 90
-    /// Days on screen at once; longer ranges scroll horizontally instead of squeezing every bar in.
-    private var visibleDays: Int { min(range.rawValue, 14) }
 
-    private var days: [EnergyDay] { Array(allDays.suffix(range.rawValue)) }
+    /// The selected period's days up to today (later days have no data yet).
+    private var days: [EnergyDay] { allDays.filter { period.contains($0.day) && $0.day <= today } }
+    private var isCurrent: Bool { period.contains(today) }
+    private var canStepForward: Bool { period.next.start <= today }
     private var pastDayCount: Int { days.filter { $0.day != today }.count }
     private var hasIntake: Bool { days.contains { $0.intake != nil } }
 
@@ -86,17 +99,20 @@ private struct EnergyScreen: View {
                        topBackground: liquidScaffoldSky(),
                        trailing: { refreshButton }) {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
-                SegmentedPillControl(Self.ranges, selection: $range, adaptsToAvailableWidth: true) { $0.label }
+                SegmentedPillControl([EnergyPeriod.Kind.week, .month], selection: $kind, adaptsToAvailableWidth: true) {
+                    $0 == .week ? String(localized: "Weeks") : String(localized: "Months")
+                }
+                periodStepper
                 if loaded {
                     outcomeCard
                     catchUpCard
                     calibrationCard
                     if hasIntake {
-                        EnergyCharts(days: days, today: today, visibleDays: visibleDays,
+                        EnergyCharts(days: days, today: today, visibleDays: period.days.count,
                                      historyEmpty: flags.connected && flags.historySyncExperimental)
-                            .id(range)   // a new range re-opens on the most recent window
+                            .id(period.start + (kind == .week ? "w" : "m"))   // a new period re-opens at its first day
                     } else {
-                        Text("No calories eaten in this range yet. Log food in an app that writes Dietary Energy to Apple Health, then pull to refresh.")
+                        Text("No calories eaten in this period yet. Log food in an app that writes Dietary Energy to Apple Health, then pull to refresh.")
                             .font(StrandFont.subhead)
                             .foregroundStyle(StrandPalette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -112,7 +128,10 @@ private struct EnergyScreen: View {
             }
         }
         .task { await reload() }
-        .onChange(of: range) { _ in updateSummary() }
+        .onChange(of: kind) { k in
+            period = EnergyPeriod(containing: isCurrent ? today : period.start, kind: k) ?? period
+        }
+        .onChange(of: period) { _ in Task { await reload(force: false) } }
         .onChange(of: repo.nettoHeatSeq) { _ in Task { await reload() } }
         .onChange(of: offset) { v in
             NettoSettings.offsetKcalPerDay = v
@@ -192,12 +211,38 @@ private struct EnergyScreen: View {
         }
     }
 
+    // MARK: - Period
+
+    private var periodTitle: String {
+        guard let d = EnergyView.date(period.start) else { return period.start }
+        if kind == .month { return d.formatted(.dateTime.month(.wide).year()) }
+        let day = d.formatted(.dateTime.day().month(.abbreviated))
+        return String(localized: "Week of \(day)")
+    }
+
+    private var periodStepper: some View {
+        HStack {
+            Button { period = period.previous } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Previous period")
+            Spacer()
+            Text(periodTitle)
+                .font(StrandFont.headline)
+                .foregroundStyle(StrandPalette.textPrimary)
+            Spacer()
+            Button { period = period.next } label: { Image(systemName: "chevron.right") }
+                .disabled(!canStepForward)
+                .accessibilityLabel("Next period")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(StrandPalette.accent)
+    }
+
     // MARK: - Outcome
 
     private var outcomeCard: some View {
         StrandCard {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Last \(range.rawValue) days")
+                Text(periodTitle)
                     .font(StrandFont.subhead)
                     .foregroundStyle(StrandPalette.textSecondary)
                 if summary.countedDays > 0 {
@@ -209,7 +254,12 @@ private struct EnergyScreen: View {
                                               : String(localized: "Estimated fat lost"))
                         .font(StrandFont.headline)
                         .foregroundStyle(color)
-                    Text("\(EnergyView.signed(summary.netKcal)) kcal net · \(summary.countedDays) of \(pastDayCount) days logged")
+                    HStack(alignment: .top, spacing: 18) {
+                        EnergyView.stat(String(localized: "Eaten"), summary.eatenKcal, EnergyView.intakeColor)
+                        EnergyView.stat(String(localized: "Burned"), summary.burnedKcal, EnergyView.burnedColor)
+                        EnergyView.stat(String(localized: "Net"), summary.netKcal, color, signed: true)
+                    }
+                    Text("\(summary.countedDays) of \(pastDayCount) days logged")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textSecondary)
                     if summary.lowCoverageDays > 0 {
@@ -233,18 +283,26 @@ private struct EnergyScreen: View {
 
     // MARK: - Data
 
-    /// Loads the full window once; range changes only re-slice it.
-    private func reload() async {
+    /// Loads from the earlier of the selected period's start and the 90-day window; stepping to a period
+    /// already loaded only re-slices.
+    private func reload(force: Bool = true) async {
         let now = Date()
         today = Repository.dayString(now)
-        let from = Repository.dayString(now.addingTimeInterval(-Double(Self.windowDays - 1) * 86_400))
-        allDays = await repo.energyDays(from: from, to: today, lookback: Self.windowDays + 1, profile: profile)
+        let windowStart = Repository.dayString(now.addingTimeInterval(-Double(Self.windowDays - 1) * 86_400))
+        let from = min(period.start, windowStart)
+        if force || loadedFrom.isEmpty || from < loadedFrom {
+            let lookback = (EnergyView.date(from).flatMap { Calendar.current.dateComponents([.day], from: $0, to: now).day } ?? Self.windowDays) + 2
+            allDays = await repo.energyDays(from: from, to: today, lookback: lookback, profile: profile)
+            loadedFrom = from
+        }
         updateSummary()
         loaded = true
     }
 
     private func updateSummary() {
-        summary = EnergyBalance.summary(days, bmrPerDay: Calories.restingKcalPerDay(profile: profile), excluding: today)
+        let started = allDays.first { $0.intake != nil }?.day
+        summary = EnergyBalance.summary(days, bmrPerDay: Calories.restingKcalPerDay(profile: profile),
+                                        excluding: today, loggingStarted: started)
     }
 
     /// Fetch fresh data (Apple Health on iOS, then the store), then reload.
@@ -293,16 +351,21 @@ extension Repository {
                                         exportDays: await importedMetricDays(key: "energy_kcal", from: from, to: to))
     }
 
-    /// Netto: the last 7 and 30 days' net energy through the SAME read and `EnergyBalance.summary` the Energy
-    /// screen's W and M ranges use (today left out, low-coverage days excluded, unlogged days count as 0 eaten), so the
-    /// Today tiles and that screen cannot disagree.
+    /// Netto: this calendar week's (Monday on) and this calendar month's net energy through the SAME read and
+    /// `EnergyBalance.summary` the Energy screen's current Weeks / Months period uses (today left out, low-coverage
+    /// days excluded, unlogged days count as 0 eaten), so the Today tiles and that screen cannot disagree.
     func energyPeriodSummaries(profile: UserProfile) async -> (week: EnergySummary, month: EnergySummary) {
         let now = Date(), today = Repository.dayString(now)
-        let all = await energyDays(from: Repository.dayString(now.addingTimeInterval(-29 * 86_400)), to: today,
-                                   lookback: 31, profile: profile)
+        let week = EnergyPeriod(containing: today, kind: .week)!, month = EnergyPeriod(containing: today, kind: .month)!
+        let from = min(week.start, month.start)
+        let lookback = (EnergyView.date(from).flatMap { Calendar.current.dateComponents([.day], from: $0, to: now).day } ?? 40) + 2
+        let all = await energyDays(from: from, to: today, lookback: lookback, profile: profile)
         let bmr = Calories.restingKcalPerDay(profile: profile)
-        return (EnergyBalance.summary(Array(all.suffix(ExploreRange.week.rawValue)), bmrPerDay: bmr, excluding: today),
-                EnergyBalance.summary(Array(all.suffix(ExploreRange.month.rawValue)), bmrPerDay: bmr, excluding: today))
+        let started = all.first { $0.intake != nil }?.day
+        func sum(_ p: EnergyPeriod) -> EnergySummary {
+            EnergyBalance.summary(all.filter { p.contains($0.day) }, bmrPerDay: bmr, excluding: today, loggingStarted: started)
+        }
+        return (sum(week), sum(month))
     }
 }
 
@@ -331,9 +394,9 @@ private struct EnergyCharts: View {
         _scrollX = State(initialValue: Self.initialX(pts, visibleDays))
     }
 
-    /// Open on the most recent window; earlier days are a swipe to the left.
+    /// A period fits its visible domain, so open on its first day.
     private static func initialX(_ points: [Point], _ visibleDays: Int) -> Date {
-        (points.last?.date ?? Date()).addingTimeInterval(-Double(visibleDays - 1) * 86_400)
+        points.first?.date ?? Date()
     }
 
     /// The tapped day, else the latest day with any value.
@@ -404,78 +467,29 @@ private struct EnergyCharts: View {
         }
     }
 
-    /// The values behind the tapped (or latest) day.
+    /// The values behind the tapped (or latest) day. Every row is always laid out so the height never
+    /// changes while scrubbing (the charts below must not move).
     private var readout: some View {
         let day = readoutPoint?.day
+        // Today is compared against the hours it has HAD, not 24: at noon a fully worn strap
+        // would otherwise read "12 of 24 h" and look like a half-missing day.
+        let span = day?.day == today ? elapsedHoursToday() : 24.0
+        let hours = day?.coverageHours.map {
+            String(localized: "\(String(format: "%.1f", min($0, span))) of \(String(format: "%.0f", span)) h recorded")
+        }
         return VStack(alignment: .leading, spacing: 8) {
             Text(readoutPoint.map { $0.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) } ?? "—")
                 .font(StrandFont.headline)
                 .foregroundStyle(StrandPalette.textPrimary)
             HStack(alignment: .top, spacing: 18) {
-                stat(String(localized: "Burned"), day?.burned, EnergyView.burnedColor)
-                stat(String(localized: "Eaten"), day?.intake, EnergyView.intakeColor)
-                stat(String(localized: "Net"), day?.net,
-                     day?.net.map(EnergyView.netColor) ?? StrandPalette.textTertiary, signed: true)
+                EnergyView.stat(String(localized: "Burned"), day?.burned, EnergyView.burnedColor)
+                EnergyView.stat(String(localized: "Eaten"), day?.intake, EnergyView.intakeColor)
+                EnergyView.stat(String(localized: "Net"), day?.net,
+                                day?.net.map(EnergyView.netColor) ?? StrandPalette.textTertiary, signed: true)
             }
-            if let h = day?.coverageHours, let d = day {
-                // Today is compared against the hours it has HAD, not 24: at noon a fully worn strap
-                // would otherwise read "12 of 24 h" and look like a half-missing day.
-                let span = d.day == today ? elapsedHoursToday() : 24.0
-                Text("\(String(format: "%.1f", min(h, span))) of \(String(format: "%.0f", span)) h recorded")
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-            if let n = day?.netto { breakdown(n, total: day?.burned) }
-            if let k = day?.noopKcal {
-                Text("NOOP estimate: \(Int(k.rounded())) kcal")
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-            if let n = day?.netto {
-                ForEach(n.gaps, id: \.start) { g in
-                    Text("Strap history missing \(Self.timeRange(g.start, g.end))")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                }
-                // Sauna questions live on Today only; a confirmed visit shows up as its own activity row.
-            }
-        }
-    }
-
-    /// Resting, Active, Heat removed (if any), Calibration (if any), Total.
-    private func breakdown(_ n: NettoDay, total: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            line(String(localized: "Resting burn"), n.resting)
-            line(String(localized: "Active"), n.active)
-            if n.heatRemoved > 0 { line(String(localized: "Heat removed"), n.heatRemoved) }
-            if n.offset != 0 { line(String(localized: "Calibration"), n.offset, signed: true) }
-            line(String(localized: "Total"), total ?? n.total, strong: true)
-        }
-    }
-
-    private func line(_ label: String, _ v: Double, signed: Bool = false, strong: Bool = false) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(signed ? EnergyView.signed(v) : "\(Int(v.rounded()))")
-        }
-        .font(strong ? StrandFont.subhead : StrandFont.footnote)
-        .foregroundStyle(strong ? StrandPalette.textPrimary : StrandPalette.textSecondary)
-    }
-
-    private static func timeRange(_ a: Int, _ b: Int) -> String {
-        let f = Date.FormatStyle().hour().minute()
-        return "\(Date(timeIntervalSince1970: Double(a)).formatted(f))–\(Date(timeIntervalSince1970: Double(b)).formatted(f))"
-    }
-
-    private func stat(_ label: String, _ value: Double?, _ color: Color, signed: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label.uppercased())
-                .font(StrandFont.overline)
+            Text(hours ?? "—")
+                .font(StrandFont.footnote)
                 .foregroundStyle(StrandPalette.textTertiary)
-            Text(value.map { signed ? EnergyView.signed($0) : "\(Int($0.rounded()))" } ?? "—")
-                .font(StrandFont.number(20))
-                .foregroundStyle(value == nil ? StrandPalette.textTertiary : color)
         }
     }
 }

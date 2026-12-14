@@ -91,11 +91,11 @@ final class LiveBannerSlotsTests: XCTestCase {
 
     func testPeriodNetsCarryTheirSignAndUnit() {
         var v = LiveBannerValues()
-        v.net7dText = "−0.12"
-        v.net30dText = "+0.05"
-        XCTAssertEqual(slot(.netEnergy7d, v).tint, .positive)
-        XCTAssertEqual(slot(.netEnergy30d, v).tint, .critical)
-        XCTAssertTrue(slot(.netEnergy7d, v).label.hasSuffix("−0.12 kg"))
+        v.netWeekText = "−0.12"
+        v.netMonthText = "+0.05"
+        XCTAssertEqual(slot(.netEnergyWeek, v).tint, .positive)
+        XCTAssertEqual(slot(.netEnergyMonth, v).tint, .critical)
+        XCTAssertTrue(slot(.netEnergyWeek, v).label.hasSuffix("−0.12 kg"))
     }
 
     func testBuildFollowsTheMetricOrderWithStableIds() {

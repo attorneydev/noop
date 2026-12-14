@@ -1561,7 +1561,7 @@ struct LiquidTodayView: View {
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
                   nil, caption: cap, opensEnergy: true, deferred: true)   // no bar: a net has no natural 0–100 scale
         case .netEnergyWeek, .netEnergyMonth:
-            // Netto: body-mass change over the last 7 / 30 days from the Energy screen's own summary (today left
+            // Netto: body-mass change over this calendar week (Monday on) / month from the Energy screen's own summary (today left
             // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
             let sum = (metric == .netEnergyWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
             let kg = sum?.kg

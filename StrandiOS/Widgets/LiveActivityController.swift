@@ -122,7 +122,7 @@ final class LiveActivityController {
         logPushCountIfDue(at: Date())
         let connected = model.live.connected
         let layout = LiveBannerPrefs.slots()
-        loadSlowIfDue(model, needsPeriods: layout.metrics.contains { $0 == .netEnergy7d || $0 == .netEnergy30d })
+        loadSlowIfDue(model, needsPeriods: layout.metrics.contains { $0 == .netEnergyWeek || $0 == .netEnergyMonth })
         let d = UserDefaults.standard
         let imperial = UnitSystem(rawValue: d.string(forKey: UnitPrefs.systemKey) ?? "") == .imperial
         dropSlowOnANewDay()
@@ -131,8 +131,8 @@ final class LiveActivityController {
             bpm: connected ? (model.bpm ?? model.live.heartRate) : nil,
             effort: v?.effort, charge: v?.charge, rest: v?.rest, steps: v?.steps, calories: v?.calories,
             netKcal: v?.netKcal, hrv: v?.hrv, restingHr: v?.restingHr, respiratory: v?.respiratory,
-            net7dText: TodayValues.periodText(periods?.week, imperial: imperial),
-            net30dText: TodayValues.periodText(periods?.month, imperial: imperial),
+            netWeekText: TodayValues.periodText(periods?.week, imperial: imperial),
+            netMonthText: TodayValues.periodText(periods?.month, imperial: imperial),
             effortScale: UnitPrefs.resolveEffortScale(d.string(forKey: UnitPrefs.effortScaleKey) ?? ""),
             netPeriodUnit: UnitFormatter.massUnit(imperial ? .imperial : .metric))
         let slots = LiveBannerSlots.build(values: values, metrics: layout.metrics).map {

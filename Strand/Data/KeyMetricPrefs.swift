@@ -56,8 +56,8 @@ enum KeyMetric: String, CaseIterable, Identifiable {
         // reuses its translation key rather than adding a new "Skin Temperature" one for this tile.
         case .skinTemp:    return String(localized: "Skin Temp")
         case .netEnergy:   return String(localized: "Net Energy")
-        case .netEnergyWeek:  return String(localized: "Net Energy 7 days")
-        case .netEnergyMonth: return String(localized: "Net Energy 30 days")
+        case .netEnergyWeek:  return String(localized: "Net Energy this week")
+        case .netEnergyMonth: return String(localized: "Net Energy this month")
         }
     }
 
