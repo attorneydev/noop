@@ -81,9 +81,11 @@ public enum NettoBurn {
     ///   - offsetPerDay: user calibration in kcal/day, scaled by `spanSeconds / 86 400`.
     ///   - confirmedHeat: spans the user confirmed as sauna/heat; active inside them becomes `heatRemoved`.
     ///   - dismissedHeat: spans the user said were not heat; they are never listed as candidates again.
+    ///   - openEnded: today. A missing run at the end of the span is "not synced yet" (or not happened yet: the
+    ///     span is floored to an hour just after midnight), not "strap off", so only gaps with data after them count.
     public static func day(dayStart: Int, spanSeconds: Int, windows: [NettoWindow], bmrPerDay: Double,
                            offsetPerDay: Double, confirmedHeat: [NettoSpan],
-                           dismissedHeat: [NettoSpan] = []) -> NettoDay? {
+                           dismissedHeat: [NettoSpan] = [], openEnded: Bool = false) -> NettoDay? {
         let dayEnd = dayStart + spanSeconds
         var active = 0.0, removed = 0.0
         var hrSlots = Set<Int>()
@@ -117,6 +119,7 @@ public enum NettoBurn {
             let missing = slot <= last && !hrSlots.contains(slot)
             if missing { if runStart == nil { runStart = slot } }
             else if let rs = runStart {
+                if openEnded && slot > last { break }
                 let s = max(dayStart, rs * windowSeconds), e = min(dayEnd, slot * windowSeconds)
                 if e - s >= gapMinSeconds { gaps.append(NettoSpan(start: s, end: e)) }
                 runStart = nil

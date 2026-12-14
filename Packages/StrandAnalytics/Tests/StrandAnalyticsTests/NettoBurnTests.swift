@@ -76,6 +76,17 @@ final class NettoBurnTests: XCTestCase {
         XCTAssertEqual(tail.gaps, [NettoSpan(start: day0 + 300, end: day0 + 900)])
     }
 
+    func testTodayIgnoresTheUnsyncedTailButKeepsClosedGaps() {
+        // 00:13 with the span floored to 1 h: slots after the newest data are the future, not "strap off".
+        let ws = [w(0, hr: 70), w(1, hr: 70), w(2, hr: 70)]
+        let today = NettoBurn.day(dayStart: day0, spanSeconds: 3600, windows: ws, bmrPerDay: bmr,
+                                  offsetPerDay: 0, confirmedHeat: [], openEnded: true)!
+        XCTAssertEqual(today.gaps, [])
+        let closed = NettoBurn.day(dayStart: day0, spanSeconds: 3600, windows: [w(0, hr: 70), w(4, hr: 70)],
+                                   bmrPerDay: bmr, offsetPerDay: 0, confirmedHeat: [], openEnded: true)!
+        XCTAssertEqual(closed.gaps, [NettoSpan(start: day0 + 300, end: day0 + 1200)])
+    }
+
     func testOffsetScalesWithSpan() {
         let past = full([w(0, hr: 70)], offset: -240)!
         XCTAssertEqual(past.offset, -240, accuracy: 1e-9)

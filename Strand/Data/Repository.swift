@@ -1314,7 +1314,8 @@ final class Repository: ObservableObject {
             // Today spans only the hours elapsed (floored at 1 h so a readout never rests on ~0 at midnight).
             let span = key == today ? max(3600, min(hi - lo, Int(now.timeIntervalSince1970) - lo)) : hi - lo
             if let d = NettoBurn.day(dayStart: lo, spanSeconds: span, windows: windows, bmrPerDay: bmr,
-                                     offsetPerDay: offset, confirmedHeat: confirmed, dismissedHeat: dismissed) {
+                                     offsetPerDay: offset, confirmedHeat: confirmed, dismissedHeat: dismissed,
+                                     openEnded: key == today) {
                 out[key] = d
             }
             cursor = next
