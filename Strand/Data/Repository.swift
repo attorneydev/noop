@@ -3706,6 +3706,9 @@ final class Repository: ObservableObject {
         let r = HRZones.zoneRestingHR(nightly: nightly, asOfDay: asOfDay) ?? StrainScorer.defaultRestingHR
         let set = HRZones.reserveZones(maxHR: m.maxHR, restingHR: r, customLowerBounds: custom)
         zoneSetCache[cacheKey] = (set, Date())
+        #if DEBUG
+        print("netto.zones asOf=\(asOfDay) r=\(r) m=\(m.maxHR) \(m.source) nights=\(nightly.count) peaks=\(peaks.count) lowers=\(set.zones.map(\.lower))")
+        #endif
         return set
     }
 

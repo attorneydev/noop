@@ -208,9 +208,12 @@ public enum HRZones {
         guard maxHR - restingHR >= 20 else {
             return zones(maxHR: maxHR, source: "tanaka", customLowerBounds: customLowerBounds)
         }
+        if let custom = customLowerBounds.flatMap(validCustomLowerBounds) {
+            return zones(maxHR: maxHR, source: "custom", customLowerBounds: custom)
+        }
         let lowers = reserveEdges.map { (restingHR + $0 * (maxHR - restingHR)).rounded(.down) }
-        return zones(maxHR: maxHR, source: "reserve",
-                     customLowerBounds: customLowerBounds.flatMap(validCustomLowerBounds) ?? lowers)
+        let built = zones(maxHR: maxHR, customLowerBounds: lowers)
+        return HRZoneSet(zones: built.zones, maxHR: maxHR, source: "reserve")
     }
 
     /// "yyyy-MM-dd" shifted by whole days (UTC calendar, so no DST drift); nil if unparseable.
