@@ -1721,7 +1721,7 @@ struct LiquidTodayView: View {
             }
             .foregroundStyle(StrandPalette.onTint)
             .frame(width: 84, height: 36)
-            .background(RoundedRectangle(cornerRadius: NoopMetrics.compactRadius, style: .continuous).fill(tint))
+            .background(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius, style: .continuous).fill(tint))
             .accessibilityHidden(true)
             Text(verbatim: title.uppercased())
                 .font(StrandFont.overline.weight(.bold)).tracking(1.6).foregroundStyle(StrandPalette.textPrimary)
