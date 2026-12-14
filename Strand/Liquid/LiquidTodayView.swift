@@ -1555,10 +1555,13 @@ struct LiquidTodayView: View {
             // detail source, so the number, its sparkline and the chart it opens all agree.
             // Netto: its own series (`energy_kcal`) is a different quantity from the Netto total, so no sparkline.
             let kcal = caloriesCount
-            var lines: [TileLine] = []
+            let lines: [TileLine] = {
+                var lines: [TileLine] = []
             if kcal == nil { lines.append(TileLine(text: emptyTileLine)) }
             else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
             if let y = netEnergyPrev?.burned { lines.append(TileLine(text: previousDayLine("\(Int(y.rounded())) kcal"))) }
+                return lines
+            }()
             ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(kcal), "kcal", StrandPalette.metricAmber,
                   nil, key: "energy_kcal", detailMetric: caloriesDetailMetric, lines: lines,
                   opensEnergy: true, deferred: true, showsSpark: false)   // Netto: tap opens the Energy (burned vs eaten) screen
@@ -1567,10 +1570,13 @@ struct LiquidTodayView: View {
             // `repo.energyDays` row the Energy screen reads. Today shows only once a Netto burn (or an export
             // total) exists: before that the stored estimate can be 0, and "0 kcal" would read as a real answer.
             let net = netTodayDay?.net   // no food logged counts as 0 eaten (EnergyDay.net)
-            var lines: [TileLine] = []
+            let lines: [TileLine] = {
+                var lines: [TileLine] = []
             if net == nil { lines.append(TileLine(text: emptyTileLine)) }
             else if selectedDayOffset == 0 { lines.append(TileLine(text: String(localized: "so far"))) }
             if let y = netEnergyPrev?.net { lines.append(TileLine(text: previousDayLine(Self.signedKcal(y) + " kcal"))) }
+                return lines
+            }()
             ktile(metric.title, icon: keyMetricIcon(metric),
                   net.map(Self.signedKcal) ?? "—", "kcal", StrandPalette.metricAmber,
                   nil, lines: lines, valueColor: net.flatMap(Self.netColor),
@@ -1582,7 +1588,8 @@ struct LiquidTodayView: View {
             let imperial = unitSystem == .imperial, massUnit = UnitFormatter.massUnit(unitSystem)
             let sum = (isWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
             let last = (isWeek ? netPeriod?.lastWeek : netPeriod?.lastMonth).flatMap { $0.countedDays > 0 ? $0 : nil }
-            var lines: [TileLine] = []
+            let lines: [TileLine] = {
+                var lines: [TileLine] = []
             if let sum {
                 lines.append(TileLine(text: sum.countedDays == 1 ? String(localized: "\(sum.countedDays) day · so far")
                                                                  : String(localized: "\(sum.countedDays) days · so far")))
@@ -1591,6 +1598,8 @@ struct LiquidTodayView: View {
                 let v = "\(t) \(massUnit)"
                 lines.append(TileLine(text: isWeek ? String(localized: "Last week \(v)") : String(localized: "Last month \(v)")))
             }
+                return lines
+            }()
             ktile(metric.title, icon: keyMetricIcon(metric),
                   TodayValues.periodText(sum, imperial: imperial) ?? "—", massUnit, StrandPalette.metricAmber,
                   nil,   // no bar: an arbitrary 1 kg / 4 kg full-scale meant nothing
@@ -1599,7 +1608,8 @@ struct LiquidTodayView: View {
         case .vo2max:
             // Netto: the same banked `vo2max_est` + method the Health hero and "Your Cards" read
             // (`Repository.latestVO2max`), with the one shared "±SEE · method" subtitle under a 4-week trend.
-            var lines: [TileLine] = []
+            let lines: [TileLine] = {
+                var lines: [TileLine] = []
             if let v = vo2max {
                 if let prior = vo2maxPrior {
                     let d = v - prior
@@ -1612,6 +1622,8 @@ struct LiquidTodayView: View {
                 }
                 lines.append(TileLine(text: vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex)))
             }
+                return lines
+            }()
             ktile(metric.title, icon: keyMetricIcon(metric), intText(vo2max),
                   "", StrandPalette.chargeColor, nil, key: "vo2max_est", lines: lines, showsSpark: false)
         case .skinTemp:
