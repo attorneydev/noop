@@ -125,10 +125,10 @@ final class NettoScreenshotTests: XCTestCase {
     func testChargeDetail() {
         let day = env["NETTO_DAY"] ?? "2026-12-13"
         let app = launch(["-nettoDay", day])
-        let ring = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
+        let ring = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
         _ = ring.waitForExistence(timeout: 10)
         shot("charge-0-today-hero")
-        ring.tap()
+        if ring.exists { ring.tap() } else { app.staticTexts["CHARGE"].firstMatch.tap() }
         Thread.sleep(forTimeInterval: 4)
         shot("charge-1-\(day)")
         app.swipeUp()
