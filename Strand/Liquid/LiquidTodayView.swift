@@ -61,7 +61,8 @@ struct LiquidTodayView: View {
     @State private var heroProviderByMetric: [String: ScoreInputProvider] = [:]
     @State private var stress: Double?             // StressModel(...).score, 0–3
     @State private var fitnessAge: Double?         // exploreSeries("fitness_age").last
-    @State private var vo2max: Double?             // exploreSeries("vo2max_est").last (#1391)
+    @State private var vo2max: Double?             // Repository.latestVO2max (#1391)
+    @State private var vo2maxEstimator: Vo2MaxEstimator?
     @State private var vitality: Double?           // exploreSeries("vitality").last
     // Queue 11a: day-keyed "spo2_candidate" metricSeries (WHOOP `spo2_candidate_82` or Oura
     // ceiling@100 `0x6F`, device-conditional — see `IntelligenceEngine`). Empty when the
@@ -1113,7 +1114,8 @@ struct LiquidTodayView: View {
                          ?? unitText(fitnessAge, card.unit),
                      tint: StrandPalette.chargeColor, frac: 0.5)
         case .vo2max:
-            cardLink(.metric("vo2max_est"), title: card.title, sub: card.subtitle,
+            cardLink(.metric("vo2max_est"), title: card.title,
+                     sub: vo2max == nil ? card.subtitle : vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex),
                      value: unitText(vo2max, card.unit), tint: StrandPalette.chargeColor, frac: 0.5)
         case .vitality:
             cardLink(.metric("vitality"), title: card.title, sub: card.subtitle,
@@ -1573,6 +1575,12 @@ struct LiquidTodayView: View {
                   nil,   // no bar: an arbitrary 1 kg / 4 kg full-scale meant nothing
                   caption: sum.flatMap { s in kcal.map { k in let t = "\(k) kcal"; return String(localized: "\(s.countedDays) days · \(t)") } },
                   opensEnergy: true, deferred: true)
+        case .vo2max:
+            // Netto: the same banked `vo2max_est` + method the Health hero and "Your Cards" read
+            // (`Repository.latestVO2max`), with the one shared "±SEE · method" subtitle.
+            ktile(metric.title, icon: keyMetricIcon(metric), intText(vo2max),
+                  "", StrandPalette.chargeColor, nil, key: "vo2max_est",
+                  caption: vo2max == nil ? nil : vo2MaxSubtitle(vo2maxEstimator, sex: profile.sex))
         case .skinTemp:
             // Added 2026-08-24 (queue 11c follow-up): first Key Metrics appearance for Skin Temp — was
             // already a "Your Cards" tile (`DashboardCard.skinTemp`), never a Key Metrics one. Same
@@ -1603,6 +1611,7 @@ struct LiquidTodayView: View {
         case .calories: return "flame.fill"
         case .skinTemp: return "thermometer.medium"
         case .netEnergy, .netEnergyWeek, .netEnergyMonth: return "plusminus.circle.fill"
+        case .vo2max: return "lungs.fill"
         }
     }
 
@@ -2041,7 +2050,7 @@ struct LiquidTodayView: View {
         async let restA = repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
         async let stressA = repo.series(key: "stress", source: "my-whoop")
         async let fitA = repo.exploreSeries(key: "fitness_age", source: "my-whoop")
-        async let vo2A = repo.exploreSeries(key: "vo2max_est", source: "my-whoop")
+        async let vo2A = repo.latestVO2max()
         async let vitA = repo.exploreSeries(key: "vitality", source: "my-whoop")
         async let stepsA = repo.exploreSeries(key: "steps_est", source: "my-whoop")
         // Queue 11a: SpO₂ candidate fallback (see `spo2CandidateByDay`'s declaration).
@@ -2130,7 +2139,8 @@ struct LiquidTodayView: View {
             StressModel(days: daysSnapshot, stored: storedStress)?.score
         }.value
         let nFitnessAge = (await fitA).last?.value   // history-wide latest banked (not day-scoped)
-        let nVo2max = (await vo2A).last?.value        // #1391: latest banked VO₂max estimate
+        let nVo2 = await vo2A                         // #1391: latest banked VO₂max estimate + its method
+        let nVo2max = nVo2?.value
         let nVitality = (await vitA).last?.value
         // Steps is a DAILY metric, so key it to the SELECTED day (like restScore above), not the history-wide
         // latest. Without this, swiping to a past day with no strap step count showed today's estimate (the
@@ -2244,6 +2254,7 @@ struct LiquidTodayView: View {
         stress = nStress
         fitnessAge = nFitnessAge
         vo2max = nVo2max
+        vo2maxEstimator = nVo2?.estimator
         vitality = nVitality
         stepsEst = nStepsEst
         importedStepsDay = nImportedStepsDay

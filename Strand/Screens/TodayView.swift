@@ -4154,6 +4154,11 @@ struct TodayView: View {
                 sparkline: sparks["skin_temp"],
                 sparkColor: StrandPalette.metricAmber
             )
+        case .vo2max:
+            // shortcut: the classic Today keeps the banked value without the method subtitle (it has no
+            // estimator state); Liquid Today, the default, shows "±SEE · method". Same `vo2max_est` series.
+            StatTile(label: "VO₂ Max", value: vo2maxToday.map { "\(Int($0.rounded()))" } ?? "—",
+                     caption: String(localized: "Estimate"), accent: StrandPalette.chargeColor)
         case .netEnergy, .netEnergyWeek, .netEnergyMonth:
             // shortcut: the classic Today has no Net Energy value (Liquid Today is the default and shows
             // it); add a load here if the classic layout is ever used.

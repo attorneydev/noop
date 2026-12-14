@@ -36,6 +36,8 @@ enum KeyMetric: String, CaseIterable, Identifiable {
     /// Netto: net energy over the last 7 / 30 days, the Energy screen's own summary. Opt-in, fork-only (no Android twin).
     case netEnergyWeek = "netEnergy7d"
     case netEnergyMonth = "netEnergy30d"
+    /// Netto: the newest `vo2max_est` (Apple, Nes or Uth) with its "±SEE · method" subtitle. Fork-only (no Android twin).
+    case vo2max
 
     var id: String { rawValue }
 
@@ -58,13 +60,14 @@ enum KeyMetric: String, CaseIterable, Identifiable {
         case .netEnergy:   return String(localized: "Net Energy")
         case .netEnergyWeek:  return String(localized: "Net Energy this week")
         case .netEnergyMonth: return String(localized: "Net Energy this month")
+        case .vo2max:      return String(localized: "VO₂ Max")
         }
     }
 
     /// The original, hard-coded grid order — the default when the user hasn't customised the layout.
     static let defaultOrder: [KeyMetric] = [
         .charge, .effort, .rest, .hrv, .restingHr,
-        .bloodOxygen, .respiratory, .steps, .weight, .calories,
+        .bloodOxygen, .respiratory, .steps, .weight, .calories, .vo2max,
     ]
 }
 

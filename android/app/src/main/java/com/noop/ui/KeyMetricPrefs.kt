@@ -36,6 +36,8 @@ enum class KeyMetric(val raw: String, @StringRes val titleRes: Int) {
     // DashboardCard.SKIN_TEMP's own title resource rather than adding a new one. New case, NOT added
     // to defaultOrder below, so an existing user's saved layout (and a fresh install's default) is
     // byte-identical to before; only opts in via the layout editor.
+    // Netto's fork-only tiles (netEnergy, netEnergy7d, netEnergy30d, vo2max) have no Android twin on
+    // purpose; Swift `KeyMetric.vo2max` ("vo2max") is one of them. An unknown token is dropped on read.
     SKIN_TEMP("skinTemp", R.string.today_card_skin_temp);
 
     companion object {

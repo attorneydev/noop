@@ -6,10 +6,21 @@ enum NettoPrefsMigration {
     static let flagKey = "netto.prefsMigration.v1"
     /// v2: the 7- and 30-day net-energy tiles (kg) join the list, right after Net Energy.
     static let flagKeyV2 = "netto.prefsMigration.v2"
+    /// v3: the VO₂ Max tile joins the saved list (appended; a fresh install already has it in the defaults).
+    static let flagKeyV3 = "netto.prefsMigration.v3"
 
     static func runOnce(_ d: UserDefaults = .standard) {
         runV1(d)
         runV2(d)
+        runV3(d)
+    }
+
+    private static func runV3(_ d: UserDefaults) {
+        guard !d.bool(forKey: flagKeyV3) else { return }
+        var metrics = KeyMetricPrefs.decodeEnabled(d.string(forKey: KeyMetricPrefs.layoutKey) ?? "")
+        if !metrics.contains(.vo2max) { metrics.append(.vo2max) }
+        d.set(KeyMetricPrefs.encode(metrics), forKey: KeyMetricPrefs.layoutKey)
+        d.set(true, forKey: flagKeyV3)
     }
 
     private static func runV2(_ d: UserDefaults) {

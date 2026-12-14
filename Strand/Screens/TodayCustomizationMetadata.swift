@@ -51,6 +51,7 @@ extension KeyMetric {
         // Same glyph the sibling "Your Cards" tile (`DashboardCard.skinTemp`) already uses.
         case .skinTemp: return "thermometer.medium"
         case .netEnergy, .netEnergyWeek, .netEnergyMonth: return "plusminus.circle.fill"
+        case .vo2max: return "lungs"
         }
     }
 
@@ -61,6 +62,7 @@ extension KeyMetric {
         case .rest, .hrv: return StrandPalette.metricPurple
         case .restingHr: return StrandPalette.metricRose
         case .bloodOxygen, .steps: return StrandPalette.metricCyan
+        case .vo2max: return StrandPalette.chargeColor
         case .respiratory, .weight: return StrandPalette.accent
         case .calories, .skinTemp, .netEnergy, .netEnergyWeek, .netEnergyMonth: return StrandPalette.metricAmber
         }
