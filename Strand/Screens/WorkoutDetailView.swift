@@ -58,6 +58,8 @@ struct WorkoutDetailView: View {
     @State private var zoneBelowSeconds: Double = 0
     /// True when the zones bar came from imported WHOOP percentages (vs derived from raw strap HR).
     @State private var zonesFromImport = false
+    /// Netto: the personal zone set the split was binned with (as of the workout's day); its BPM edges label the rows.
+    @State private var shownZoneSet: HRZoneSet?
     @State private var loaded = false
     /// #516: computed from the recorded workout-end + post-workout HR window. nil when the workout was
     /// not intense enough or the strap did not record enough post-workout coverage.
@@ -190,7 +192,7 @@ struct WorkoutDetailView: View {
         }.prefix(10)
         var shares: [[Double]] = []
         for o in others {
-            guard let z = await repo.workoutZoneMinutes(from: o.startTs, to: o.endTs, zoneSet: profile.hrZoneSet,
+            guard let z = await repo.workoutZoneMinutes(from: o.startTs, to: o.endTs, zoneSet: shownZoneSet ?? profile.hrZoneSet,
                                                         source: o.source), z.count == 5 else { continue }
             let t = z.reduce(0, +)
             if t > 0 { shares.append(z.map { $0 / t }) }
@@ -288,6 +290,7 @@ struct WorkoutDetailView: View {
             self.zoneMinutes = minutes
             self.zoneBelowSeconds = below
             self.zonesFromImport = fromImport
+            self.shownZoneSet = zoneSet
             self.heartRateRecovery = hrr
             self.steps = stepReadout
             self.loaded = true
@@ -750,7 +753,7 @@ struct WorkoutDetailView: View {
             // Seconds per zone, index 0 = Zone 0 (below Zone 1) … 5 = Zone 5.
             let secs = [zoneBelowSeconds] + z.map { $0 * 60 }
             let total = max(secs.reduce(0, +), 0.001)
-            let zones = profile.hrZoneSet.zones
+            let zones = (shownZoneSet ?? profile.hrZoneSet).zones
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 SectionHeader("HR Zones")
                 NoopCard(tint: StrandPalette.effortColor) {
