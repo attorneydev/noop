@@ -125,8 +125,9 @@ struct WorkoutDetailView: View {
             routeCard
         }
         #if os(iOS)
-        // The close X and Edit sit in the header row itself (no bar, no inset), so the page starts under the grabber.
+        // No bar and no close button: the grabber means swipe down to close; Edit sits in the header row.
         .toolbar(.hidden, for: .navigationBar)
+        .presentationDragIndicator(.visible)
         #else
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -410,7 +411,6 @@ struct WorkoutDetailView: View {
                     .foregroundStyle(StrandPalette.textSecondary)
                     .frame(width: 36, height: 44)
             }
-            NoopSheetCloseButton { dismiss() }
             #endif
         }
         .padding(.top, 4)

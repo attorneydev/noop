@@ -26,16 +26,13 @@ public struct NoopSheetCloseButton: View {
 }
 
 private struct NoopSheetCloseModifier: ViewModifier {
-    @Environment(\.dismiss) private var dismiss
     let hidesNavigationBar: Bool
 
     func body(content: Content) -> some View {
+        // Netto: no close control at all — the visible grabber says "swipe down to close", and the
+        // page starts right under it.
         content
-            // A top inset (not an overlay) so the first row never slides under the X.
-            .safeAreaInset(edge: .top, alignment: .trailing, spacing: 0) {
-                NoopSheetCloseButton { dismiss() }
-                    .padding(.trailing, NoopMetrics.screenHPadding - 7)
-            }
+            .presentationDragIndicator(.visible)
             .modifier(HideNavBar(hidden: hidesNavigationBar))
     }
 }
