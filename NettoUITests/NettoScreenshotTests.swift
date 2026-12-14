@@ -128,7 +128,8 @@ final class NettoScreenshotTests: XCTestCase {
         let ring = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Charge,'")).firstMatch
         _ = ring.waitForExistence(timeout: 10)
         shot("charge-0-today-hero")
-        if ring.exists { ring.tap() } else { app.staticTexts["CHARGE"].firstMatch.tap() }
+        // The ring sits at the centre of the hero card, 20% down: tap by coordinate (the gauge hit-tests oddly in XCUI).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.204)).tap()
         Thread.sleep(forTimeInterval: 4)
         shot("charge-1-\(day)")
         app.swipeUp()
