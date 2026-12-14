@@ -1349,8 +1349,8 @@ struct LiquidTodayView: View {
         // PER-FIELD, today-first carry: each vital reads today's own value, else falls back to the prior
         // day that recorded THAT vital (#1842 — `vitalsDay` is the freshest row with ANY of the three, so it
         // blanks one the row lacks). Coalesce ONCE so the number and its fill fraction agree.
-        let hrv = displayDay?.avgHrv ?? hrvDay?.avgHrv
-        let rhr = (displayDay?.restingHr ?? restingHrDay?.restingHr).map(Double.init)
+        let hrv = TodayValues.hrv(day: displayDay, carry: hrvDay)
+        let rhr = TodayValues.restingHr(day: displayDay, carry: restingHrDay)
         let resp = displayDay?.respRateBpm ?? vitalsDay?.respRateBpm
         return card {
             VStack(alignment: .leading, spacing: 12) {
@@ -1440,8 +1440,8 @@ struct LiquidTodayView: View {
         // HRV / Rest HR (+ Blood Oxygen / Respiratory) tiles share the recovery vitals' per-field
         // today-first carry so they don't blank at the rollover while Recovery/Strain/Rest stay strictly
         // today's own (they are scored surfaces).
-        let hrv = displayDay?.avgHrv ?? hrvDay?.avgHrv
-        let rhr = (displayDay?.restingHr ?? restingHrDay?.restingHr).map(Double.init)
+        let hrv = TodayValues.hrv(day: displayDay, carry: hrvDay)
+        let rhr = TodayValues.restingHr(day: displayDay, carry: restingHrDay)
         return VStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 // The label names the window the DETAILED tiles graph, so it is only honest while they
@@ -1521,7 +1521,7 @@ struct LiquidTodayView: View {
             ktile(String(localized: "Blood Oxygen"), icon: keyMetricIcon(metric), intText(spo2), "%", StrandPalette.metricCyan, fracOver(spo2, 100), key: spo2CandidateValue != nil ? "spo2_candidate" : "spo2",
                   caption: spo2CandidateValue != nil ? String(localized: "strap estimate (unverified)") : nil)
         case .respiratory:
-            let resp = displayDay?.respRateBpm ?? vitalsDay?.respRateBpm ?? respDay?.respRateBpm
+            let resp = TodayValues.respiratory(day: displayDay, vitals: vitalsDay, carry: respDay)
             ktile(String(localized: "Respiratory"), icon: keyMetricIcon(metric), resp.map { String(format: "%.1f", locale: AppLanguage.activeLocale, $0) } ?? "—", "rpm", StrandPalette.accent, fracOver(resp, 24), key: "resp_rate")
         case .steps:
             ktile(String(localized: "Steps"), icon: keyMetricIcon(metric), stepsText, "", StrandPalette.chargeColor,
@@ -1543,7 +1543,7 @@ struct LiquidTodayView: View {
                 d.intake == nil ? String(localized: "No food logged") : (selectedDayOffset == 0 ? String(localized: "so far") : "")
             }.flatMap { $0.isEmpty ? nil : $0 }
             ktile(String(localized: "Net Energy"), icon: keyMetricIcon(metric),
-                  net.map { n in n > 0 ? "+\(Int(n.rounded()))" : "\(Int(n.rounded()))" } ?? "—", "kcal",
+                  net.map(TodayValues.netEnergyText) ?? "—", "kcal",
                   net.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
                   nil, caption: cap, opensEnergy: true, deferred: true)   // no bar: a net has no natural 0–100 scale
         case .netEnergyWeek, .netEnergyMonth:
@@ -1551,10 +1551,9 @@ struct LiquidTodayView: View {
             // out, incomplete-intake days excluded), in the user's weight unit. Caption: counted days + kcal total.
             let sum = (metric == .netEnergyWeek ? netPeriod?.week : netPeriod?.month).flatMap { $0.countedDays > 0 ? $0 : nil }
             let kg = sum?.kg
-            let shown = kg.map { unitSystem == .imperial ? UnitFormatter.kgToPounds($0) : $0 }
             let kcal = sum.map { s -> String in let n = Int(s.netKcal.rounded()); return n > 0 ? "+\(n)" : "\(n)" }
             ktile(metric.title, icon: keyMetricIcon(metric),
-                  shown.map { v in (v > 0 ? "+" : v < 0 ? "−" : "") + String(format: "%.2f", abs(v)) } ?? "—",
+                  TodayValues.periodText(sum, imperial: unitSystem == .imperial) ?? "—",
                   UnitFormatter.massUnit(unitSystem),
                   kg.map { $0 > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive } ?? StrandPalette.metricAmber,
                   nil,   // no bar: an arbitrary 1 kg / 4 kg full-scale meant nothing
@@ -2367,7 +2366,7 @@ struct LiquidTodayView: View {
     // Measured strap count ?: imported Apple Health count ?: motion estimate — the same precedence the
     // detail routing follows below, so the tapped-through source always matches the number shown (#377).
     private var stepCount: Double? {
-        displayDay?.steps.map(Double.init) ?? importedStepsDay.map(Double.init) ?? stepsEst
+        TodayValues.steps(day: displayDay, imported: importedStepsDay, estimate: stepsEst)
     }
 
     private var stepsDetailMetric: MetricDescriptor? {
@@ -2383,7 +2382,7 @@ struct LiquidTodayView: View {
     // tile, card and the detail it taps to. Mirrors the steps precedence above.
     // Netto: the Netto burn first, so this tile and Net Energy (0 eaten − burned) always show the same burn.
     private var caloriesCount: Double? {
-        netEnergyDay?.burned ?? importedActiveKcalDay ?? displayDay?.activeKcalEst
+        TodayValues.calories(netBurned: netEnergyDay?.burned, imported: importedActiveKcalDay, onDevice: displayDay?.activeKcalEst)
     }
 
     private var caloriesDetailMetric: MetricDescriptor? {
@@ -2435,10 +2434,7 @@ struct LiquidTodayView: View {
     }
 
     private var stepsText: String {
-        guard let s = stepCount else { return "–" }
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f.string(from: NSNumber(value: Int(s))) ?? "\(Int(s))"
+        TodayValues.stepsText(stepCount)
     }
 
     // °C / °F for the Skin Temp card, resolved exactly the way the other six screens that show a
