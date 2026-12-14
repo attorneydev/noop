@@ -35,6 +35,11 @@ struct SettingsLiveFlags: Equatable {
 /// Thin shell: observes `LiveState` and hands the screen only the flags it uses.
 struct SettingsView: View {
     @EnvironmentObject var live: LiveState
+    /// Observed here (cheap shell) so the heavy screen below can be skipped via `.equatable()`
+    /// when AppModel publishes something Settings does not display.
+    @EnvironmentObject var model: AppModel
+    /// Observed so `model.zoneSet`'s profile fallback below stays fresh after a profile edit.
+    @EnvironmentObject var profile: ProfileStore
 
     var body: some View {
         SettingsScreen(flags: SettingsLiveFlags(
@@ -43,15 +48,26 @@ struct SettingsView: View {
             pairingHint: live.pairingHint, renameStatus: live.renameStatus,
             connectionStatusLabel: live.connectionStatusLabel,
             connectionStatusIsActive: live.connectionStatusIsActive,
-            connectionStatusIsIdle: live.connectionStatusIsIdle), live: live)
+            connectionStatusIsIdle: live.connectionStatusIsIdle), live: live, model: model,
+            zoneMaxHR: Int(model.zoneSet.maxHR), zoneSource: model.zoneSet.source)
+            .equatable()
     }
 }
 
-private struct SettingsScreen: View {
+private struct SettingsScreen: View, Equatable {
     let flags: SettingsLiveFlags
     /// Not observed: only used for the log export actions, which read it at tap time.
     let live: LiveState
-    @EnvironmentObject var model: AppModel
+    /// Not observed (a plain reference): AppModel republishes for reasons Settings never shows, and each
+    /// republish used to re-evaluate this whole body. Only the values below are displayed from it.
+    let model: AppModel
+    let zoneMaxHR: Int
+    let zoneSource: String
+
+    static func == (a: SettingsScreen, b: SettingsScreen) -> Bool {
+        a.flags == b.flags && a.live === b.live && a.model === b.model
+            && a.zoneMaxHR == b.zoneMaxHR && a.zoneSource == b.zoneSource
+    }
     @EnvironmentObject var profile: ProfileStore
 
     /// Profile-photo picker selection (PhotosUI). Cleared back to nil once the bytes are loaded.
@@ -480,7 +496,7 @@ private struct SettingsScreen: View {
                         hrMaxField
                         Text(profile.hrMaxOverride > 0
                              ? "Manual override"
-                             : "Auto · \(Int(model.zoneSet.maxHR)) bpm (\(model.zoneSet.source == "reserve" ? "zones from resting HR" : "Tanaka"))")
+                             : "Auto · \(zoneMaxHR) bpm (\(zoneSource == "reserve" ? "zones from resting HR" : "Tanaka"))")
                             .task { await model.refreshZoneSet() }
                             .font(StrandFont.footnote)
                             .foregroundStyle(profile.hrMaxOverride > 0
@@ -1606,7 +1622,7 @@ private struct SettingsScreen: View {
             VStack(alignment: .leading, spacing: NoopMetrics.rowSpacing) {
                 liveNotificationSwitch("Live heart rate", isOn: $liveActivityEnabled,
                                        detail: "While the strap is connected.")
-                LiveBannerLayoutRow()
+                LiveBannerLayoutRow(isEnabled: liveActivityEnabled)
                 rowDivider
                 liveNotificationSwitch("Lift Log session", isOn: $liftLiveActivityEnabled,
                                        detail: "Your set, rest and heart rate, and the Lock Screen light-up on a double-tap.")
