@@ -523,6 +523,27 @@ struct LiquidTodayView: View {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
         }
+        #if DEBUG
+        // Simulator screenshot hooks: `-nettoDay YYYY-MM-DD` shows that day; `-nettoOpenWorkoutStart <unix s>`
+        // opens the detail of the row starting then, once the day's workouts have loaded.
+        .onAppear {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            guard let key = UserDefaults.standard.string(forKey: "nettoDay"), let day = f.date(from: key) else { return }
+            let cal = Calendar.current
+            // Offsets count from the logical today (rolls at 04:00).
+            let today = Date().addingTimeInterval(-Double(Repository.logicalDayRolloverHour) * 3600)
+            selectedDayOffset = max(0, cal.dateComponents([.day], from: cal.startOfDay(for: day),
+                                                          to: cal.startOfDay(for: today)).day ?? 0)
+        }
+        .onChange(of: workouts) { rows in
+            let ts = UserDefaults.standard.integer(forKey: "nettoOpenWorkoutStart")
+            guard ts > 0, workoutDetail == nil, let row = rows.first(where: { $0.startTs == ts }) else { return }
+            UserDefaults.standard.removeObject(forKey: "nettoOpenWorkoutStart")
+            workoutDetail = WorkoutDetailTarget(row: row)
+        }
+        #endif
         .sheet(item: $workoutDetail) { target in
             NavigationStack { WorkoutDetailView(row: target.row).environmentObject(repo) }
                 #if os(iOS)
