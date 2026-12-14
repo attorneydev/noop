@@ -1102,7 +1102,7 @@ struct LiquidTodayView: View {
             // the Steps card — was a "–" placeholder wired to the imported-only detail.
             // Netto: the Calories card opens the Energy (burned vs eaten) screen instead.
             cardLink(.energy, title: card.title, sub: card.subtitle,
-                     value: intText(caloriesCount), tint: StrandPalette.metricAmber, frac: fracOver(caloriesCount, 800))
+                     value: intText(caloriesCount), tint: StrandPalette.metricAmber, frac: fracOver(caloriesCount, 2500))
         case .sleep:
             cardLink(.sleep, title: card.title, sub: card.subtitle,
                      value: sleepText, tint: StrandPalette.restColor, frac: fracOver(displayDay?.totalSleepMin, 480))
@@ -1461,7 +1461,7 @@ struct LiquidTodayView: View {
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
             ktile(String(localized: "Calories"), icon: keyMetricIcon(metric), intText(caloriesCount), "kcal", StrandPalette.metricAmber,
-                  fracOver(caloriesCount, 800), key: "energy_kcal", detailMetric: caloriesDetailMetric,
+                  fracOver(caloriesCount, 2500), key: "energy_kcal", detailMetric: caloriesDetailMetric,
                   opensEnergy: true)   // Netto: tap opens the Energy (burned vs eaten) screen
         case .netEnergy:
             // Netto: eaten − burned so far for the selected day; deficit green, surplus red. Same
@@ -2282,8 +2282,9 @@ struct LiquidTodayView: View {
     // #616: calories resolved IMPORTED-FIRST (the day's imported Apple active energy — the figure these
     // surfaces already showed — else NOOP's on-device HR estimate `activeKcalEst`) — one number across the
     // tile, card and the detail it taps to. Mirrors the steps precedence above.
+    // Netto: the Netto burn first, so this tile and Net Energy (0 eaten − burned) always show the same burn.
     private var caloriesCount: Double? {
-        importedActiveKcalDay ?? displayDay?.activeKcalEst
+        netEnergyDay?.burned ?? importedActiveKcalDay ?? displayDay?.activeKcalEst
     }
 
     private var caloriesDetailMetric: MetricDescriptor? {
