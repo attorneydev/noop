@@ -484,6 +484,14 @@ struct LiquidTodayView: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         #endif
         .onPreferenceChange(PullOffsetKey.self) { handlePull($0) }
+        #if os(iOS)
+        // Netto: the system pull-to-refresh fires reliably; the hand-rolled release detection above missed pulls.
+        .refreshable {
+            guard !refreshing else { return }
+            refreshing = true
+            await runPullRefresh()
+        }
+        #endif
         // The sky is a FIXED full-bleed backdrop drawn behind the scroll content, edge-to-edge under the
         // status bar. A ScrollView background does not scroll with the content, so pulling down never
         // moves the sky (the exact behaviour the scaffold uses on the classic Today).
@@ -627,11 +635,13 @@ struct LiquidTodayView: View {
             refreshArmed = true
             pullHaptic &+= 1
         }
+        #if !os(iOS)
         if refreshArmed, pullY < 6 {
             refreshArmed = false
             refreshing = true
             Task { await runPullRefresh() }
         }
+        #endif
     }
 
     /// The pull pipeline: each step sets the status line, then awaits the real work. Which steps run comes
@@ -678,9 +688,12 @@ struct LiquidTodayView: View {
             refreshing = false
             refreshStatus = TodayRefreshPlan.doneMessage(time: time, notes: notes)
         }
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        // A pull started inside the 2 s owns the line now; only clear our own.
-        if !refreshing { withAnimation(.easeOut(duration: 0.25)) { refreshStatus = nil } }
+        // Detached so iOS's refresh spinner ends with the work, not 2 s later.
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            // A pull started inside the 2 s owns the line now; only clear our own.
+            if !refreshing { withAnimation(.easeOut(duration: 0.25)) { refreshStatus = nil } }
+        }
     }
 
     // MARK: - Scene (sky title + controls + hero)
