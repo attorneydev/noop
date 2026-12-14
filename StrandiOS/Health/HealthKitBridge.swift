@@ -168,6 +168,9 @@ final class HealthKitBridge: ObservableObject {
     /// UserDefaults flag gating the one-time 365-day `dietaryEnergyConsumed` backfill (Netto Energy screen).
     private static let intakeBackfilledKey = "applehealth.intake365.backfilled"
 
+    /// UserDefaults flag gating the one-time 365-day `vo2Max` backfill (Netto: history WHOOP wrote to Health).
+    private static let vo2max365BackfilledKey = "applehealth.vo2max365.backfilled"
+
     /// UserDefaults key gating the one-time 90-day hourly-step backfill (see the hourly collection
     /// below). Set once the first hourly-step HealthKit query actually returns rows; every later
     /// `sync()` only walks the same window the daily collectors already use.
@@ -580,6 +583,16 @@ final class HealthKitBridge: ObservableObject {
                 deepIntake[day] = v
             }
         }
+        // Same one-time deep read for VO2 max, written as `vo2max` metricSeries rows only (never appleDaily).
+        let vo2Backfilled = UserDefaults.standard.bool(forKey: Self.vo2max365BackfilledKey)
+        var deepVo2: [String: Double] = [:]
+        if !vo2Backfilled, let deepStart = cal.date(byAdding: .day, value: -365, to: cal.startOfDay(for: end)) {
+            _ = await collect(.vo2Max, unit: HKUnit(from: "ml/kg*min"), start: deepStart, end: start, op: .discreteAverage) { day, v in
+                deepVo2[day] = v
+            }
+            // HealthKit cannot report a read denial, so this says only what was observed.
+            if deepVo2.isEmpty { NSLog("Apple Health VO2 max: 0 samples in 365 days (no data or read not allowed)") }
+        }
         let vo2MaxRead = await collect(.vo2Max, unit: HKUnit(from: "ml/kg*min"), start: start, end: end, op: .discreteAverage) { day, v in
             var a = agg(day); a.vo2max = v; byDay[day] = a
         }
@@ -689,6 +702,7 @@ final class HealthKitBridge: ObservableObject {
             // Netto: intake for the Energy screen, the same key the nutrition CSV import uses.
             + byDay.compactMap { day, a in a.dietaryKcal.map { MetricPoint(day: day, key: "calories_in", value: $0) } }
             + deepIntake.map { MetricPoint(day: $0.key, key: "calories_in", value: $0.value) }
+            + deepVo2.map { MetricPoint(day: $0.key, key: "vo2max", value: $0.value) }
 
         // Workouts the user logged in Apple Health (Apple Watch rings, gym apps, etc.). macOS already
         // imports these from a static Health export and Android reads them from Health Connect; iOS now
@@ -708,6 +722,7 @@ final class HealthKitBridge: ObservableObject {
             // Same rule as the hourly-step backfill: only non-empty counts, so a denied-then-granted
             // read (HealthKit returns empty, not an error) or a failed read retries next sync.
             if !intakeBackfilled, !deepIntake.isEmpty { UserDefaults.standard.set(true, forKey: Self.intakeBackfilledKey) }
+            if !vo2Backfilled, !deepVo2.isEmpty { UserDefaults.standard.set(true, forKey: Self.vo2max365BackfilledKey) }
             if !workoutRows.isEmpty { try await store.upsertWorkouts(workoutRows, deviceId: appleDeviceId) }
             // Imported water (#949) goes to the hydration source, not apple-health, because the hydration
             // screen is what reads it. Every day in the window is written — including the ones with no
