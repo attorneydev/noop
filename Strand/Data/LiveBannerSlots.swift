@@ -147,7 +147,7 @@ enum LiveBannerSlots {
         case .steps: return make(stepsText(v.steps), .cyan, say: v.steps.map { TodayValues.stepsText($0) })
         case .netEnergy:
             let text = v.netKcal.map(TodayValues.netEnergyText) ?? none
-            return make(text, tint(netKcal: v.netKcal), say: v.netKcal.map { "\(text) kcal" })
+            return make(text, tint(netKcal: v.netKcal), say: v.netKcal.map { _ in "\(text) kcal" })
         case .calories: return make(int(v.calories), .amber)
         case .hrv: return make(int(v.hrv), .cyan)
         case .restingHr: return make(int(v.restingHr), .rose)
