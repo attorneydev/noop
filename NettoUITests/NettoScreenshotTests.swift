@@ -126,12 +126,12 @@ final class NettoScreenshotTests: XCTestCase {
         app.tabBars.buttons["More"].tap()
         Thread.sleep(forTimeInterval: 2)
         shot("banner-nav-0")
-        for (i, name) in ["App", "Automations"].enumerated() {
-            let b = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
-            if b.waitForExistence(timeout: 5) { b.tap() }
-            Thread.sleep(forTimeInterval: 2)
-            shot("banner-nav-\(i + 1)")
-        }
+        let auto = app.staticTexts["Automations"].firstMatch
+        for _ in 0..<8 where !(auto.exists && auto.isHittable) { app.swipeUp(); Thread.sleep(forTimeInterval: 0.5) }
+        shot("banner-nav-1")
+        auto.tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("banner-nav-2")
         let row = app.staticTexts["Customize live heart rate"].firstMatch
         if !row.waitForExistence(timeout: 5) { app.swipeUp() }
         row.tap()
