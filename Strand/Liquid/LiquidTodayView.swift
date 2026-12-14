@@ -647,7 +647,7 @@ struct LiquidTodayView: View {
 
     /// The pull pipeline: each step sets the status line, then awaits the real work. Which steps run comes
     /// from `TodayRefreshPlan`. The strap step only REQUESTS an offload (`syncNow()` is internally gated and
-    /// fire-and-forget); the header sync chip owns its progress.
+    /// fire-and-forget); the catch-up line owns its progress.
     /// Catch-up edge from `LiquidCatchUpLine`. On the falling edge the Today skip guards are dropped and both
     /// loads re-run, so the tiles read what the offload (and the app's own post-offload re-score, which also
     /// bumps `refreshSeq`) just wrote. `catchingUp` clears only after that reload.
@@ -2696,10 +2696,8 @@ private struct LiquidCatchUpLine: View {
 /// It used to ALSO hold itself up for the whole of `live.backfilling`, because `ble.syncNow()` kicks off a
 /// BLE history offload that far outlives the local `refreshing` flag (which flips false ~350ms after the
 /// pull releases), and at the time the only other feedback was the easy-to-miss header `SyncStatusChip`.
-/// `LiquidBatteryButton` is now that feedback — an ambient, always-on-screen signal that carries a live
+/// `LiquidCatchUpLine` is now that feedback — an ambient line under the header that carries a live
 /// chunk count — so the long tail belongs there and the vessel hands off to it instead of shadowing it.
-/// Two surfaces reporting one signal is what this replaces: a 64pt banner AND a morphing header, both
-/// running their own 60Hz clock (`LiquidVessel` has one too) for the same multi-hour offload.
 ///
 /// No longer reads LiveState at all, so it is no longer an isolated leaf — there is nothing left to
 /// isolate it from.
@@ -2788,9 +2786,8 @@ private extension View {
     }
 }
 
-/// Gap between the round Today-header controls. iOS tightens it so the sync capsule has room to expand
-/// on a phone-width header without crowding the day title; macOS has the window width to spare, so it
-/// opens the cluster up instead of paying for space it does not need.
+/// Gap between the round Today-header controls. iOS tightens it so the cluster fits a phone-width
+/// header without crowding the day title; macOS has the window width to spare, so it opens the cluster up.
 #if os(iOS)
 private let headerClusterSpacing = NoopMetrics.space1
 #else
@@ -3223,35 +3220,10 @@ extension LiquidTodayView {
 }
 
 /// Active-device battery ring: the strap's charge under an active strap, the ring's own under an active
-/// ring. At sync start it briefly expands within the trailing control row, then settles into an in-place
-/// spinner; the layered header keeps either state from moving the Today content. Tap → Devices.
+/// ring. Battery only; sync status belongs to `LiquidCatchUpLine`. Tap → Devices.
 private struct LiquidBatteryButton: View {
     @EnvironmentObject var live: LiveState
     @EnvironmentObject var router: NavRouter
-
-    /// Debounced by `debouncedSyncSignal` below, so a per-chunk `backfilling` gap cannot flash the
-    /// indicator back to the battery reading in the middle of one logical sync.
-    @State private var syncing = false
-    #if DEBUG
-    /// Driven only by the `--demo-sync` harness; ignored entirely when that flag is absent.
-    @State private var demoSyncing = false
-    /// Synthetic chunk tally for the harness, so the expanded read-out is exercised without a strap.
-    /// Kept local rather than written into LiveState — a demo aid must not touch real collector state.
-    @State private var demoChunks = 0
-    #endif
-
-    /// The raw, confirmed "strap history is syncing" signal.
-    ///
-    /// Pull-to-refresh is not evidence of an offload: `syncNow()` can still decline after its
-    /// connected/bonded gate when the connection handshake or backing store is not ready. A successful
-    /// `beginBackfill()` publishes `live.backfilling` synchronously, so that state is both prompt and the
-    /// only honest source for the header and its VoiceOver label.
-    private var syncingRaw: Bool {
-        #if DEBUG
-        if DemoSyncHarness.active { return demoSyncing }
-        #endif
-        return live.backfilling
-    }
 
     private var batteryDisplay: LiquidTodayView.StrapBatteryDisplay {
         #if DEBUG
@@ -3301,84 +3273,16 @@ private struct LiquidBatteryButton: View {
             Button { router.openDevices() } label: {
                 ChargeSyncIndicator(
                     batteryState: indicatorState,
-                    syncing: syncing,
-                    chunks: syncChunks
+                    syncing: false
                 )
             }
             .nativeLiquidGlassSyncButton()
             .accessibilityLabel(batteryAccessibility)
-            .debouncedSyncSignal(syncingRaw, into: $syncing)
-            // DEBUG-gated at the CALL SITE too, not just in the body: in Release the harness must cost
-            // literally nothing, rather than an async task created and immediately returned per appearance.
-            #if DEBUG
-            .task { await runDemoSyncCycleIfNeeded() }
-            #endif
         }
-    }
-
-    /// DEBUG `--demo-sync` only: loop the syncing signal so the charge→sync morph plays in both
-    /// directions without a strap. Returns immediately in Release and whenever the flag is absent, and
-    /// `.task` cancels it on disappear.
-    private func runDemoSyncCycleIfNeeded() async {
-        #if DEBUG
-        guard DemoSyncHarness.active else { return }
-        while !Task.isCancelled {
-            try? await Task.sleep(
-                nanoseconds: UInt64(DemoSyncHarness.idleSeconds * 1_000_000_000)
-            )
-            guard !Task.isCancelled else { return }
-            demoChunks = 0
-            demoSyncing = true
-            // Tick the tally the way an offload does, so the expanded label is watched changing rather
-            // than appearing once and holding.
-            for tick in 1...DemoSyncHarness.chunkTicks {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(DemoSyncHarness.chunkIntervalSeconds * 1_000_000_000)
-                )
-                guard !Task.isCancelled else { return }
-                demoChunks = tick
-            }
-            demoSyncing = false
-        }
-        #endif
-    }
-
-    /// Chunks acked this session, shown inside the spinner where the battery percentage sits. The
-    /// expanded label stays "Syncing" — this is the numeric read-out, not the caption.
-    private var syncChunks: Int {
-        #if DEBUG
-        if DemoSyncHarness.active { return demoChunks }
-        #endif
-        return live.syncChunksThisSession
     }
 
     /// Never "Strap battery" alone for a no-reading state — that was indistinguishable from a real one.
     private var batteryAccessibility: String {
-        if syncing {
-            // `syncChunks` is a COUNT, not an index, so it reads "3 chunks" — the phrasing the Android
-            // twin and `SyncStatusChip` already use. Reusing that exact key also means this read-out
-            // inherits its existing translations rather than adding an untranslated variant.
-            //
-            // The SAME accessor the ring draws from, not `live.syncChunksThisSession` directly: in
-            // Release the two are identical, but under `--demo-sync` reading LiveState here would have
-            // VoiceOver announcing a real count while the ring showed the synthetic one — i.e. the
-            // harness could not be used to check the read-out it exists to exercise.
-            let n = syncChunks
-            guard n > 0 else { return String(localized: "Syncing strap history") }
-            // #689/#815: the connect-time ring backlog, when the strap reported one. Zero is dropped by
-            // `SyncChipState.resolve`, and dropped here for the same reason: "0 pages behind" beside a
-            // running sync contradicts itself. Both counts inflect — the phrase is built from its own
-            // entry and joined through a template, so "1 chunk" and "1 page" read correctly and the
-            // joining punctuation stays inside the translated template rather than being concatenated.
-            let behind = live.pagesBehindAtConnect
-                .flatMap { $0 > 0 ? $0 : nil }
-                .map { String(localized: "\($0) pages behind at connect") }
-            if let behind {
-                return String(localized: "Syncing strap history, \(n) chunks, \(behind)")
-            }
-            return String(localized: "Syncing strap history, \(n) chunks")
-        }
-
         switch batteryDisplay {
         case .notActiveDevice:
             return ""          // not drawn; the label is unreachable and must not claim anything
@@ -3426,8 +3330,7 @@ private extension View {
         }
     }
 
-    /// Exact-bounds glass for the charge-to-sync morph. The same Capsule stretches only while its label
-    /// expands. Not `nativeLiquidGlassButtonChrome(capsule:)`: `.buttonBorderShape(.capsule)` applies the
+    /// Exact-bounds glass for the battery control. Not `nativeLiquidGlassButtonChrome(capsule:)`: `.buttonBorderShape(.capsule)` applies the
     /// system's capsule metrics, which pad wider than tall and render the compact 36-point state as a
     /// pill — hence the manual, equal padding here, which keeps it circular.
     ///
