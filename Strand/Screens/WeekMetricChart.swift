@@ -105,6 +105,7 @@ struct WeekMetricChart: View {
                 }
             }
         }
+        .chartXScale(domain: points.map(\.dayKey))   // every day keeps its column, data or not
         .chartYScale(domain: domain)
         .chartYAxis(.hidden)
         .chartXAxis {

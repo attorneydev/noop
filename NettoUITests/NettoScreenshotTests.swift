@@ -152,10 +152,14 @@ final class NettoScreenshotTests: XCTestCase {
         _ = app.staticTexts["Charge"].waitForExistence(timeout: 10)
         Thread.sleep(forTimeInterval: 4)
         shot("charge-1-\(day)")
-        app.swipeUp()
+        let page = app.scrollViews.firstMatch
+        page.swipeUp(velocity: .slow)
         Thread.sleep(forTimeInterval: 1)
         shot("charge-1b-scrolled")
-        app.swipeDown()
+        page.swipeUp(velocity: .slow); page.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1)
+        shot("charge-1c-bottom")
+        page.swipeDown(velocity: .fast); page.swipeDown(velocity: .fast); page.swipeDown(velocity: .fast)
         let prev = app.buttons["Previous day"]
         for n in 2...3 {
             prev.tap()
