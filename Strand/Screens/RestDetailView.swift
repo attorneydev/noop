@@ -252,7 +252,7 @@ private struct RestFactorRow: View {
     let factor: RestFactor
     let points: Int
 
-    private var maxPts: Int { Int(factor.maxPoints.rounded()) }
+    private var maxPts: Int { Int((factor.weight * 100).rounded()) }   // consistency shows its real 10; "best possible" carries the 95
     private var scored: Bool { factor.kind != .consistency }
 
     private var valueLine: String {
