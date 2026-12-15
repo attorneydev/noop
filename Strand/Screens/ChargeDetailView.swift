@@ -110,7 +110,8 @@ struct ChargeDetailView: View {
     @State private var loaded = false
     @State private var detailMetric: MetricDescriptor?
     /// The 7 days ending on the selected day: day key and that day's own computed row (nil = no data).
-    @State private var week: [(day: String, row: DailyMetric?)] = []
+    /// `row` is the day's own NOOP row; `merged` the app-wide merged row, so imported WHOOP days still chart.
+    @State private var week: [(day: String, row: DailyMetric?, merged: DailyMetric?)] = []
 
     init(dayOffset: Int) { _offset = State(initialValue: dayOffset) }
 
@@ -155,10 +156,10 @@ struct ChargeDetailView: View {
         own = row
         stored = pts.first { $0.day == day }
         previous = pts.first { $0.day == prevDay }?.value
-        var rows: [(day: String, row: DailyMetric?)] = []
+        var rows: [(day: String, row: DailyMetric?, merged: DailyMetric?)] = []
         for n in stride(from: offset + 6, through: offset, by: -1) {
             let k = key(offsetBack: n)
-            rows.append((k, n == offset ? row : await repo.computedDailyRow(day: k)))
+            rows.append((k, n == offset ? row : await repo.computedDailyRow(day: k), repo.days.first { $0.day == k }))
         }
         week = rows
         loaded = true
@@ -174,6 +175,12 @@ struct ChargeDetailView: View {
         case .noScore: kinds = []
         }
         return [.hrv, .restingHR, .respiration, .sleepQuality, .skinTemp].filter(kinds.contains)
+    }
+
+    /// The day's own row when it exists (the selected day then equals its factor row); otherwise the merged row,
+    /// except skin temp, which imports store as absolute °C rather than a deviation.
+    private static func chartValue(_ k: ChargeFactorKind, own: DailyMetric?, merged: DailyMetric?) -> Double? {
+        value(k, own) ?? (k == .skinTemp ? nil : value(k, merged))
     }
 
     private static func value(_ k: ChargeFactorKind, _ r: DailyMetric?) -> Double? {
@@ -204,7 +211,7 @@ struct ChargeDetailView: View {
             let detail = MetricCatalog.all.first { $0.key == Self.catalogKey(k) }
             WeekMetricChart(title: ChargeFactorRowText.label(k) + (u.isEmpty ? "" : " (\(u))"),
                             format: { ChargeFactorRowText.number($0, k) },
-                            points: week.map { .init(dayKey: $0.day, value: Self.value(k, $0.row)) },
+                            points: week.map { .init(dayKey: $0.day, value: Self.chartValue(k, own: $0.row, merged: $0.merged)) },
                             selectedDayKey: sel, tint: StrandPalette.chargeColor,
                             onTap: detail.map { m in { detailMetric = m } })
         }
