@@ -167,4 +167,23 @@ final class NettoScreenshotTests: XCTestCase {
             shot("charge-\(n)-back-\(n - 1)")
         }
     }
+    /// Rest page on NETTO_DAY (default 2026-12-13): top, then scrolled.
+    func testRestDetail() { detail("Rest", hook: "-nettoOpenRest", day: env["NETTO_DAY"] ?? "2026-12-13", name: "rest") }
+
+    /// Effort page on NETTO_DAY (default 2026-12-12): top, then scrolled.
+    func testEffortDetail() { detail("Effort", hook: "-nettoOpenEffort", day: env["NETTO_DAY"] ?? "2026-12-12", name: "effort") }
+
+    private func detail(_ title: String, hook: String, day: String, name: String) {
+        let app = launch(["-nettoDay", day, hook, "1"])
+        _ = app.staticTexts[title].waitForExistence(timeout: 10)
+        Thread.sleep(forTimeInterval: 8)
+        shot("\(name)-1-\(day)")
+        let page = app.scrollViews.firstMatch
+        page.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1)
+        shot("\(name)-2-scrolled")
+        page.swipeUp(velocity: .slow); page.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1)
+        shot("\(name)-3-bottom")
+    }
 }

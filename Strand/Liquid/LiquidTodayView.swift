@@ -88,6 +88,8 @@ struct LiquidTodayView: View {
     @State private var workoutDetail: WorkoutDetailTarget?
     #if DEBUG
     @State private var openChargeDebug = false
+    @State private var openRestDebug = false
+    @State private var openEffortDebug = false
     #endif
     private struct WorkoutDetailTarget: Identifiable {
         let row: WorkoutRow
@@ -540,8 +542,19 @@ struct LiquidTodayView: View {
                 UserDefaults.standard.removeObject(forKey: "nettoOpenCharge")
                 DispatchQueue.main.async { openChargeDebug = true }
             }
+            // Same for the Rest and Effort pages.
+            if UserDefaults.standard.integer(forKey: "nettoOpenRest") == 1 {
+                UserDefaults.standard.removeObject(forKey: "nettoOpenRest")
+                DispatchQueue.main.async { openRestDebug = true }
+            }
+            if UserDefaults.standard.integer(forKey: "nettoOpenEffort") == 1 {
+                UserDefaults.standard.removeObject(forKey: "nettoOpenEffort")
+                DispatchQueue.main.async { openEffortDebug = true }
+            }
         }
         .navigationDestination(isPresented: $openChargeDebug) { ChargeDetailView(dayOffset: selectedDayOffset) }
+        .navigationDestination(isPresented: $openRestDebug) { RestDetailView(dayOffset: selectedDayOffset) }
+        .navigationDestination(isPresented: $openEffortDebug) { EffortDetailView(dayOffset: selectedDayOffset) }
         .onChange(of: workouts) { rows in
             let ts = UserDefaults.standard.integer(forKey: "nettoOpenWorkoutStart")
             guard ts > 0, workoutDetail == nil, let row = rows.first(where: { $0.startTs == ts }) else { return }
@@ -749,7 +762,7 @@ struct LiquidTodayView: View {
         HStack(alignment: .top, spacing: 4) {
             HeroScoreCell(label: String(localized: "Rest"), score: restScore, tint: StrandPalette.restColor,
                           animated: dataLoaded, onGuide: { guideSection = .rest },
-                          detailRoute: .metric(HeroRingMetric.rest))
+                          detailRoute: .rest(dayOffset: selectedDayOffset))
             // #543 carry: an unscored today shows the last scored night's REAL Charge (labelled as prior by
             // the state pill) rather than an empty vessel, matching the classic Today, the widget/watch/Live
             // Activity (`Repository.widgetAnchor`) and Android. Effort deliberately does NOT carry — it is
@@ -768,7 +781,7 @@ struct LiquidTodayView: View {
                           onGuide: { guideSection = .effort },
                           maxValue: effortScale == .whoop ? 21 : 100,
                           decimals: effortScale == .whoop ? 1 : 0,
-                          detailRoute: .metric(HeroRingMetric.effort))
+                          detailRoute: .effort(dayOffset: selectedDayOffset))
         }
         .padding(.vertical, NoopMetrics.space3)
         .padding(.horizontal, NoopMetrics.space3)
@@ -1442,10 +1455,12 @@ struct LiquidTodayView: View {
             // axis while this read 38. `effortText` is the same shared formatter the ring and the workout
             // rows use, so all three now agree by construction.
             ktile(String(localized: "Strain"), icon: keyMetricIcon(metric), "", "", StrandPalette.effortColor, nil, key: HeroRingMetric.effort,
-                  meter: TileMeter(value: effortStrain(displayDay), format: { effortText($0) }))
+                  meter: TileMeter(value: effortStrain(displayDay), format: { effortText($0) }),
+                  opensRoute: .effort(dayOffset: selectedDayOffset))
         case .rest:
             ktile(String(localized: "Rest"), icon: keyMetricIcon(metric), "", "", StrandPalette.restColor, nil, key: HeroRingMetric.rest,
-                  meter: TileMeter(value: restScore, format: { String(Int($0.rounded())) }))
+                  meter: TileMeter(value: restScore, format: { String(Int($0.rounded())) }),
+                  opensRoute: .rest(dayOffset: selectedDayOffset))
         case .hrv:
             ktile("HRV", icon: keyMetricIcon(metric), intText(hrv), "ms", StrandPalette.metricCyan, nil, key: "hrv")
         case .restingHr:
@@ -1642,7 +1657,7 @@ struct LiquidTodayView: View {
     private func ktile(_ label: String, icon: String, _ value: String, _ unit: String, _ tint: Color, _ frac: Double?,
                        key: String? = nil, detailMetric: MetricDescriptor? = nil, caption: String? = nil,
                        meter: TileMeter? = nil, lines: [TileLine] = [], valueColor: Color? = nil,
-                       opensEnergy: Bool = false, opensCharge: Bool = false, deferred: Bool = false, strapDependent: Bool = true,
+                       opensEnergy: Bool = false, opensCharge: Bool = false, opensRoute: TabRoute? = nil, deferred: Bool = false, strapDependent: Bool = true,
                        showsSpark: Bool = true) -> some View {
         let updating = refreshing || (strapDependent && catchingUp) || (deferred ? loadingDeferred : loadingMain)
         let displayValue = Self.tileDisplayValue(value, unit: unit)
@@ -1739,6 +1754,9 @@ struct LiquidTodayView: View {
                     .buttonStyle(.plain)
             } else if opensCharge {
                 NavigationLink(value: TabRoute.charge(dayOffset: selectedDayOffset)) { tile }
+                    .buttonStyle(.plain)
+            } else if let opensRoute {
+                NavigationLink(value: opensRoute) { tile }
                     .buttonStyle(.plain)
             } else if let metric = detailMetric ?? key.flatMap({ key in
                 MetricCatalog.all.first(where: { $0.key == key })

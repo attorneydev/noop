@@ -39,6 +39,9 @@ enum TabRoute: Hashable {
     case energy
     /// Netto: why Charge is what it is, opened on the day `dayOffset` days back (0 = today).
     case charge(dayOffset: Int)
+    /// Netto: why Rest / Effort is what it is, on the day `dayOffset` days back.
+    case rest(dayOffset: Int)
+    case effort(dayOffset: Int)
 }
 
 extension View {
@@ -77,6 +80,8 @@ extension View {
             case .coupled: CoupledView()
             case .energy: EnergyView()
             case .charge(let offset): ChargeDetailView(dayOffset: offset)
+            case .rest(let offset): RestDetailView(dayOffset: offset)
+            case .effort(let offset): EffortDetailView(dayOffset: offset)
             }
         }
     }
