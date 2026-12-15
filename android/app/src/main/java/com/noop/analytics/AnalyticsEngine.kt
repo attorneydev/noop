@@ -1289,8 +1289,9 @@ object AnalyticsEngine {
      * #1169 SHADOW METRIC: the primary-session MEAN resting HR — window each detected sleep session's HR
      * samples to `[start, end)` and delegate to the #1174-defined [PrimarySessionRestingHR.meanHR] (that
      * definition is UNCHANGED). IntelligenceEngine stores the result beside the shipped nightly HR FLOOR
-     * (`daily.restingHr`) as "rhr_primary_session" — instrumentation only, never shown, never scored — so
-     * the mean-vs-floor comparison #1169 asks for can be evaluated from exports without a headline switch.
+     * (`daily.restingHr`) as "rhr_primary_session". Not the daily headline RHR and not shown as its own
+     * metric; on iOS it feeds the VO₂max resting-HR input (the 28-day sleep-mean median), so the
+     * mean-vs-floor comparison #1169 asks for can be evaluated from exports without a headline switch.
      * Byte-parity twin of the Swift `primarySessionRestingHR`.
      */
     internal fun primarySessionRestingHR(

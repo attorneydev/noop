@@ -13,7 +13,9 @@ import Foundation
 /// ## Shadow metric after #2522
 /// #2358 temporarily wired this mean into the daily headline while selecting the primary session to
 /// avoid the nap problem. #2522 keeps that session selection but takes its existing five-minute floor.
-/// This mean remains in `rhr_primary_session` for comparison and does not feed scoring.
+/// This mean remains in `rhr_primary_session` for comparison. It does not feed the daily headline score,
+/// but it feeds the VO₂max resting-HR input on iOS (the 28-day sleep-mean median); Android's VO₂max
+/// input pipeline does not yet read this series.
 ///
 /// What that means for the evidence below: the MAE figures are from ONE participant over five nights against
 /// a pre-declared split, which is the holdout the issue says is not yet large enough. #2284 proposes

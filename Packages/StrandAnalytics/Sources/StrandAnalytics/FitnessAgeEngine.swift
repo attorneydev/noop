@@ -75,9 +75,11 @@ public enum FitnessAgeEngine {
         }
     }
 
-    /// Apple samples older than this many days are ignored (the watch estimate is stale).
+    /// Apple samples older than this many days are ignored (the Apple Health sample is stale).
     public static let appleVO2maxMaxAgeDays = 90
-    /// SEE for the Uth HR-ratio and the Apple estimates (ml/kg/min).
+    /// Nominal placeholder SEE (ml/kg/min) for the Uth HR-ratio and Apple sample methods — not a
+    /// study-derived SEE and not a validation figure. The UI hides it for Apple and only rounds this
+    /// placeholder into the Uth presentation band.
     public static let seeUthApple = 4.7
 
     /// SEE for a method id: Nes depends on sex, `apple` and `uth` do not. Unknown ids use the Uth value.

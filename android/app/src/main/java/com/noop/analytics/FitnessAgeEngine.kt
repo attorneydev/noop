@@ -54,8 +54,11 @@ object FitnessAgeEngine {
     /** One VO₂max readout: value, SEE (ml/kg/min) and method id ("apple", "nes" or "uth"). */
     data class Vo2maxEstimate(val value: Double, val see: Double, val method: String)
 
-    /** Apple samples older than this many days are ignored. */
+    /** Apple Health samples older than this many days are ignored. */
     const val appleVO2maxMaxAgeDays = 90
+    /** Nominal placeholder SEE (ml/kg/min) for the Uth HR-ratio and Apple sample methods — not a
+     *  study-derived SEE and not a validation figure; the UI hides it for Apple and only rounds this
+     *  placeholder into the Uth presentation band on Swift (Android does not display it). */
     const val seeUthApple = 4.7
 
     /** SEE for a method id: Nes depends on sex, "apple" and "uth" do not. */

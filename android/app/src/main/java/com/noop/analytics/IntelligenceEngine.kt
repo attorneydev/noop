@@ -1454,9 +1454,10 @@ object IntelligenceEngine {
                     spo2CandidateByDay[res.daily.day] = it
                 }
             }
-            // #1169 SHADOW METRIC (instrumentation only): the primary-session MEAN resting HR, recorded
-            // beside the shipped nightly HR FLOOR (daily.restingHr = min per session) so the mean-vs-floor
-            // comparison the issue asks for accrues on real devices. NEVER shown and NEVER fed to any score;
+            // #1169 SHADOW METRIC: the primary-session MEAN resting HR, recorded beside the shipped
+            // nightly HR FLOOR (daily.restingHr = min per session) so the mean-vs-floor comparison the
+            // issue asks for accrues on real devices. Not the daily headline RHR/score, and Android's
+            // VO₂max input pipeline does not yet read it (iOS feeds it as the sleep-mean 28-day median);
             // #1174's definition is unchanged. The windowing + delegation lives in the byte-identical,
             // tested AnalyticsEngine.
             val (primaryRhr, primaryRhrCoverage) = AnalyticsEngine.primarySessionRestingHRWithCoverage(res.sleepSessions, hr)
@@ -1719,8 +1720,8 @@ object IntelligenceEngine {
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "hrv_rr_overcount", value = if (oc) 1.0 else 0.0))
             }
             // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
-            // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
-            // scored — for later mean-vs-floor evaluation from exports.
+            // (daily.restingHr) under the "-noop" computed ID. Not the daily headline RHR/score; on iOS
+            // it feeds the VO₂max resting-HR input (the sleep-mean 28-day median).
             primarySessionRHRByDay[daily.day]?.let { v ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "rhr_primary_session", value = v))
             }

@@ -3678,7 +3678,7 @@ final class Repository: ObservableObject {
 
     /// Nightly sleep-mean resting HR by day: the strap's `rhr_primary_session` (second, so it wins) over
     /// the imported WHOOP `rhr`; never the 5-min-floor `dailyMetric.restingHr`. Shared by the zone
-    /// resolver and the VO₂max Uth input so both read the same nightly values.
+    /// resolver and the VO₂max RHR input so both read the same nightly values.
     func sleepMeanRHRByDay(from: String, to: String) async -> [String: Double] {
         guard let store = await ensureStore() else { return [:] }
         var byDay: [String: Double] = [:]

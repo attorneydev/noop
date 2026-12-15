@@ -31,4 +31,10 @@ final class Vo2MaxTrendProvenanceTests: XCTestCase {
             "\(String(localized: "On-device")) · \(String(localized: "Unknown"))"
         )
     }
+
+    func testAppleEstimatorDisplaysAsAppleHealth() {
+        let health = String(localized: "Apple Health")
+        XCTAssertEqual(vo2MaxEstimatorDisplayName(.apple), health)
+        XCTAssertEqual(vo2MaxSubtitle(.apple, sex: "male"), health)
+    }
 }

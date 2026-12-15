@@ -157,7 +157,7 @@ private object CompareCatalog {
         CompareMetric("energy_kcal", "Calories", "Heart", "kcal", "my-whoop", 0),
         CompareMetric("vo2max", "VO₂ Max", "Heart", "", "apple-health", 1),
         CompareMetric("fitness_age", "Fitness Age", "Heart", "yrs", "my-whoop", 0),
-        CompareMetric("vo2max_est", "VO₂ Max (estimated)", "Heart", "", "my-whoop", 1),
+        CompareMetric("vo2max_est", "VO₂ Max (Netto)", "Heart", "", "my-whoop", 1),
         CompareMetric("vitality", "Vitality", "Heart", "", "my-whoop", 0),
         CompareMetric("body_age", "Body Age", "Heart", "yrs", "my-whoop", 0),
         // Charge (was Recovery)

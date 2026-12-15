@@ -77,6 +77,79 @@ final class Vo2maxFallbackTests: XCTestCase {
         XCTAssertEqual(r.rows.first { $0.key == "vo2max_est" }?.value ?? 0, 15.3 * 190 / 66, accuracy: 1e-9)
     }
 
+    // MARK: - One-definition VO₂max RHR median
+
+    func testVo2RhrSleepMeanWinsWithoutFloorLeakingIn() {
+        let sleepMean: [String: Double] = [
+            "2026-08-01": 60, "2026-08-02": 62, "2026-08-03": 64, "2026-08-04": 66,
+        ]
+        let floor: [String: Double] = [
+            "2026-08-01": 50, "2026-08-02": 51, "2026-08-03": 52, "2026-08-04": 53,
+            "2026-08-05": 54, "2026-08-06": 55, "2026-08-07": 56,
+        ]
+        XCTAssertEqual(
+            IntelligenceEngine.vo2RhrMedian(sleepMeanByDay: sleepMean, floorByDay: floor) ?? -1,
+            63.0, accuracy: 1e-9)
+    }
+
+    func testVo2RhrFallsBackToFloorUnderFourSleepMeanNights() {
+        let sleepMean: [String: Double] = ["2026-08-01": 70, "2026-08-02": 72, "2026-08-03": 74]
+        let floor: [String: Double] = [
+            "2026-08-01": 55, "2026-08-02": 57, "2026-08-03": 59, "2026-08-04": 61,
+        ]
+        XCTAssertEqual(
+            IntelligenceEngine.vo2RhrMedian(sleepMeanByDay: sleepMean, floorByDay: floor) ?? -1,
+            58.0, accuracy: 1e-9)
+    }
+
+    func testVo2RhrDropsImplausibleValuesBeforeCounting() {
+        // Three plausible sleep-mean nights plus two implausible readings is still under four, so the
+        // floor is tried; three plausible floor nights plus one implausible reading leaves nil.
+        let sleepMean: [String: Double] = ["a": 70, "b": 72, "c": 74, "d": 20, "e": 140]
+        let shortFloor: [String: Double] = ["a": 55, "b": 57, "c": 59, "d": 10]
+        XCTAssertNil(IntelligenceEngine.vo2RhrMedian(sleepMeanByDay: sleepMean, floorByDay: shortFloor))
+
+        // Four plausible floor nights survive the implausible ones and set the median alone.
+        let floor: [String: Double] = ["a": 55, "b": 57, "c": 59, "d": 61, "e": 20, "f": 150]
+        XCTAssertEqual(
+            IntelligenceEngine.vo2RhrMedian(sleepMeanByDay: sleepMean, floorByDay: floor) ?? -1,
+            58.0, accuracy: 1e-9)
+    }
+
+    // MARK: - Shared RHR input + HRmax override bounds
+
+    func testNesUsesTheSameRhrInputAsUth() {
+        let r = rowsAndMethod(waist: 90, .init(rhr: 66, hrmax: 190))
+        XCTAssertEqual(r.method, .nes)
+        let paIndex = FitnessAgeEngine.physicalActivityIndexFromStrain(activeDaysPerWeek: 7, meanActiveStrain: 50)
+        let expected = FitnessAgeEngine.estimateVO2max(
+            age: 40, sex: "male", waistCm: 90, restingHR: 66, paIndex: paIndex)
+        let fallback = FitnessAgeEngine.estimateVO2max(
+            age: 40, sex: "male", waistCm: 90, restingHR: 60, paIndex: paIndex)
+        XCTAssertEqual(r.rows.first { $0.key == "vo2max_est" }?.value ?? 0, expected, accuracy: 1e-9)
+        XCTAssertNotEqual(expected, fallback)
+    }
+
+    func testOutOfRangeHrmaxOverrideIsIgnoredAndFallsBackToTanaka() {
+        XCTAssertNil(IntelligenceEngine.validVo2HRmax(300.0))
+        XCTAssertNil(IntelligenceEngine.validVo2HRmax(119.9))
+        XCTAssertEqual(IntelligenceEngine.validVo2HRmax(120.0), 120.0)
+        XCTAssertEqual(IntelligenceEngine.validVo2HRmax(230.0), 230.0)
+
+        let tanaka = 15.3 * StrainScorer.tanakaHRmax(age: 40) / 60
+        for hrmax in [80.0, 300.0] {
+            let r = rowsAndMethod(waist: 0, .init(rhr: 60, hrmax: hrmax))
+            XCTAssertEqual(r.method, .uth)
+            XCTAssertEqual(r.rows.first { $0.key == "vo2max_est" }?.value ?? 0, tanaka, accuracy: 1e-9)
+        }
+        let high = rowsAndMethod(waist: 0, .init(rhr: 60, hrmax: 230))
+        XCTAssertEqual(high.rows.first { $0.key == "vo2max_est" }?.value ?? 0,
+                       15.3 * 230 / 60, accuracy: 1e-9)
+        let low = rowsAndMethod(waist: 0, .init(rhr: 60, hrmax: 120))
+        XCTAssertEqual(low.rows.first { $0.key == "vo2max_est" }?.value ?? 0,
+                       15.3 * 120 / 60, accuracy: 1e-9)
+    }
+
     func testFreshAppleSampleWinsAndStaleOneDoesNot() {
         let fresh = rowsAndMethod(waist: 90, .init(appleValue: 48.2, appleAgeDays: 30))
         XCTAssertEqual(fresh.method, .apple)
