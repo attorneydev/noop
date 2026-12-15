@@ -258,7 +258,7 @@ struct EffortDetailView: View {
         }
     }
 
-    private func card<C: View>(title: String, @ViewBuilder _ rows: () -> C) -> some View {
+    private func card<C: View>(title: String, @ViewBuilder _ rows: @escaping () -> C) -> some View {
         NoopCard(padding: 18, tint: StrandPalette.effortColor) {
             VStack(alignment: .leading, spacing: NoopMetrics.rowSpacing) {
                 Text(title).strandOverline()
