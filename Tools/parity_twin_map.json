@@ -18,17 +18,17 @@
     ]
   },
   "authority": {
-    "files": {"count": 516, "sha256": "2ef06517f341148b098e52ff2377b987fba2b43613422d4862e3f8055d70f1d9"},
-    "functions": {"count": 4607, "sha256": "ee533684e9cde712a49eb44b8e871af06cd31c31f4619a8a9c6deadcc821f77f"},
-    "properties": {"count": 507, "sha256": "81a9452b5e2e6efebd0b7768c1c9ec297d8bebd3d76ed93ed312197ff27be421"},
+    "files": {"count": 518, "sha256": "8d85143a0271b20257169bf2e8001374f8a8a049a7f4e87a20b63164b5c6d455"},
+    "functions": {"count": 4611, "sha256": "0578bcbc5d2b90c2a57ea7e460d1045006d8e2b1431becd5a5358ab21e2c0f3c"},
+    "properties": {"count": 509, "sha256": "7a399e0cc9e7899a45962714735fb148cbaf46a4b5c34a578014afda1ca66104"},
     "constants": {"count": 2066, "sha256": "d9f7f733c46a0cb60460cbe92b4f601d5cc17e91e53b7caea3b7e62811a596ed"},
     "file_pairs": {"count": 81, "sha256": "3c94824ccff843da495a212a973d89ce61e536b6795dbee2d0e496a7e7a498f0"},
     "function_pairs": {"count": 238, "sha256": "62681716d701dbd647daf6676dbbf32b6ae1e19f8a5b7ce177824619a61700bd"},
     "property_pairs": {"count": 167, "sha256": "a6877b76b4ad9d4f6705421de0df1e17a06881c47b1d693a5cdb4161067ae8dd"},
     "constant_pairs": {"count": 722, "sha256": "17c5cadbb8b48273d44798f5109ba3a78894563fc7ea7769ee5d95a87e3f6a61"},
-    "unpaired_files": {"count": 376, "sha256": "e5922a0743bbaa0b8b9383b240186a74b0c2ad13915079038b2e5e2ed3d132ba"},
-    "unpaired_functions": {"count": 4144, "sha256": "a0c0e60c723a8e3f5c877d2d1b9f382a32aa218dce3bef1d8a0e1f7552db8241"},
-    "unpaired_properties": {"count": 173, "sha256": "7370fb6d8cbb9ebf57424037bcd0380d98a52882eeff4e7fb1087423fa86c319"},
+    "unpaired_files": {"count": 378, "sha256": "4e1cf01ec26d95542e3da082bf8e72f3472f8c1d68677236b610de3c5f1fba1f"},
+    "unpaired_functions": {"count": 4148, "sha256": "4e656c2d7ea3afc6f179c43928b8dbaec6ca5421703ec9b71b43230cc8ff12bb"},
+    "unpaired_properties": {"count": 175, "sha256": "47102b58f471a9cef0e28fced374f47442a048a961b86f98520b2d402ee9f058"},
     "unpaired_constants": {"count": 622, "sha256": "331f8aa78d94d3326a1382b18467a6dc565a189d4dd43732d64efaf4e00bb339"}
   }
 }
