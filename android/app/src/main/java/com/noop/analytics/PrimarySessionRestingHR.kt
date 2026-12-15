@@ -1,8 +1,8 @@
 package com.noop.analytics
 
 /**
- * #1169: a shadow resting-HR definition — the arithmetic MEAN of valid HR samples in the longest
- * (primary) sleep session, rather than the five-minute floor `AnalyticsEngine` ships today.
+ * #1169: the primary-session resting-HR definition — the arithmetic MEAN of valid HR samples in the
+ * longest (primary) sleep session, rather than the five-minute floor `AnalyticsEngine` ships today.
  *
  * ## Why (issue #1169, artemc)
  * The original daily RHR took the minimum floor across sessions, letting a short low-HR nap replace
@@ -11,14 +11,16 @@ package com.noop.analytics
  * split, no fitted offset) found the primary-session sample mean tracked both far better: rounded MAE vs the
  * official target 6.0->2.0 (dev) / 7.5->0.8 (holdout).
  *
- * ## Shadow metric after #2522
+ * ## Metric after #2522
  * #2358 temporarily wired this mean into the daily headline while selecting the primary session to
  * avoid the nap problem. #2522 keeps that session selection but takes its existing five-minute floor.
- * This mean remains in `rhr_primary_session` for comparison and does not feed scoring.
+ * This mean remains in `rhr_primary_session`; on iOS it feeds the VO₂max resolver's RHR input
+ * (sleep-mean median, not the headline Fitness Age score), and it stays available for the mean-vs-floor
+ * comparison.
  *
  * What that means for the evidence below: the MAE figures are from ONE participant over five nights
  * against a pre-declared split, which is the holdout the issue says is not yet large enough. #2284
- * proposes changing a session's `restingHR` definition separately; this shadow comparison does not enact it.
+ * proposes changing a session's `restingHR` definition separately; this separate definition does not enact it.
  *
  * ## Definition
  * - **Primary session**: the LONGEST by duration; ties resolve to the FIRST. A nap never replaces the night.
@@ -59,11 +61,11 @@ object PrimarySessionRestingHR {
     }
 
     /** #1169 coverage INPUTS for the same primary session [meanHR] averages: its valid-sample count and its
-     *  duration. The fixed [minValidSamples] gate is cadence-blind, so the accruing shadow dataset needs to
+     *  duration. The fixed [minValidSamples] gate is cadence-blind, so the accruing comparison dataset needs to
      *  weight/filter each night by how well-covered it was — but this records the RAW inputs, not a derived
      *  coverage fraction, so the later multi-participant holdout can pick its own coverage definition. Same
-     *  longest-session selection + gate as [meanHR] (null in lockstep with it). Pure + unwired. Twin of the
-     *  Swift `PrimarySessionRestingHR.Coverage` / `coverage`. */
+     *  longest-session selection + gate as [meanHR] (null in lockstep with it). Pure; coverage itself is not
+     *  yet fed to the VO₂max RHR input. Twin of the Swift `PrimarySessionRestingHR.Coverage` / `coverage`. */
     data class Coverage(val validSamples: Int, val durationSec: Double)
 
     fun coverage(

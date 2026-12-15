@@ -56,9 +56,14 @@ object FitnessAgeEngine {
 
     /** Apple samples older than this many days are ignored. */
     const val appleVO2maxMaxAgeDays = 90
+
+    /** Nominal placeholder SEE (ml/kg/min) carried beside the Uth HR-ratio and Apple estimates. It is
+     *  NOT a study-derived standard error for either method: an Apple sample never displays a SEE
+     *  band, and the Uth subtitle shows this placeholder rounded to a whole number. */
     const val seeUthApple = 4.7
 
-    /** SEE for a method id: Nes depends on sex, "apple" and "uth" do not. */
+    /** SEE for a method id: Nes depends on sex; "apple"/"uth" and unknown ids return the nominal
+     *  placeholder above. */
     fun vo2maxSEE(method: String, sex: String): Double =
         if (method == "nes") (if (isFemale(sex)) seeWomen else seeMen) else seeUthApple
 

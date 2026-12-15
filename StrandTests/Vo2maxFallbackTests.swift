@@ -84,4 +84,58 @@ final class Vo2maxFallbackTests: XCTestCase {
         XCTAssertEqual(IntelligenceEngine.vo2MaxProvenance(points: fresh.rows, waistCm: 90, method: fresh.method).first?.sourceId, "apple")
         XCTAssertEqual(rowsAndMethod(waist: 90, .init(appleValue: 48.2, appleAgeDays: 91)).method, .nes)
     }
+
+    // MARK: - One-definition VO₂max RHR median
+
+    func testVo2RHRMedianPrefersSleepMeanWithoutFloorLeakage() {
+        let sleepMean = ["d1": 55.0, "d2": 60.0, "d3": 65.0, "d4": 70.0]
+        // All floor nights are plausible and would pull the median down if the two definitions mixed.
+        let floor = ["d1": 35.0, "d2": 36.0, "d3": 37.0, "d4": 38.0]
+        XCTAssertEqual(IntelligenceEngine.vo2RHRMedian(sleepMeanByDay: sleepMean, floorByDay: floor), 62.5)
+    }
+
+    func testVo2RHRMedianFallsBackToFloorUnderFourSleepMeanNights() {
+        let sleepMean = ["d1": 55.0, "d2": 60.0, "d3": 65.0]
+        let floor = ["d1": 50.0, "d2": 54.0, "d3": 58.0, "d4": 62.0]
+        XCTAssertEqual(IntelligenceEngine.vo2RHRMedian(sleepMeanByDay: sleepMean, floorByDay: floor), 56.0)
+    }
+
+    func testVo2RHRMedianDropsImplausibleValuesBeforeCounting() {
+        // Only two plausible sleep-mean nights; the out-of-range nights must not make it look like 4.
+        let sleepMean = ["d1": 55.0, "d2": 60.0, "d3": 34.0, "d4": 101.0]
+        let floor = ["d1": 50.0, "d2": 54.0, "d3": 58.0, "d4": 62.0, "d5": 180.0]
+        XCTAssertEqual(IntelligenceEngine.vo2RHRMedian(sleepMeanByDay: sleepMean, floorByDay: floor), 56.0)
+
+        // Implausible values are excluded from the median itself, not just the count.
+        let floorWithOutlier = ["d1": 35.0, "d2": 54.0, "d3": 58.0, "d4": 62.0, "d5": 250.0]
+        XCTAssertEqual(IntelligenceEngine.vo2RHRMedian(sleepMeanByDay: [:], floorByDay: floorWithOutlier), 56.0)
+
+        // Neither definition reaches 4 plausible nights -> nil, never a mixed median.
+        XCTAssertNil(IntelligenceEngine.vo2RHRMedian(sleepMeanByDay: sleepMean,
+                                                       floorByDay: ["d1": 34.0, "d2": 50.0, "d3": 101.0]))
+    }
+
+    func testVO2HRmaxOverrideRangeFallsBackToTanaka() {
+        XCTAssertNil(IntelligenceEngine.validVO2HRmaxOverride(nil))
+        XCTAssertNil(IntelligenceEngine.validVO2HRmaxOverride(119.0))
+        XCTAssertEqual(IntelligenceEngine.validVO2HRmaxOverride(120.0), 120.0)
+        XCTAssertEqual(IntelligenceEngine.validVO2HRmaxOverride(230.0), 230.0)
+        XCTAssertNil(IntelligenceEngine.validVO2HRmaxOverride(231.0))
+
+        let invalidOverride = rowsAndMethod(waist: 0, .init(rhr: 66, hrmax: 250))
+        let expected = 15.3 * StrainScorer.estimateHRmax([], age: 40).0 / 66
+        XCTAssertEqual(invalidOverride.method, .uth)
+        XCTAssertEqual(invalidOverride.rows.first { $0.key == "vo2max_est" }?.value ?? 0, expected, accuracy: 1e-9)
+    }
+
+    func testNesAndUthReceiveTheSameRHRInput() {
+        let uth = rowsAndMethod(waist: 0, .init(rhr: 66, hrmax: 190))
+        let nes = rowsAndMethod(waist: 90, .init(rhr: 66, hrmax: 190))
+        let paIndex = FitnessAgeEngine.physicalActivityIndexFromStrain(activeDaysPerWeek: 7, meanActiveStrain: 50)
+        let expectedNes = FitnessAgeEngine.estimateVO2max(
+            age: 40, sex: "male", waistCm: 90, restingHR: 66, paIndex: paIndex)
+        XCTAssertEqual(uth.method, .uth)
+        XCTAssertEqual(nes.method, .nes)
+        XCTAssertEqual(nes.rows.first { $0.key == "vo2max_est" }?.value ?? 0, expectedNes, accuracy: 1e-9)
+    }
 }

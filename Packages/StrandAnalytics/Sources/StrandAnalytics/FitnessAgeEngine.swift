@@ -77,10 +77,13 @@ public enum FitnessAgeEngine {
 
     /// Apple samples older than this many days are ignored (the watch estimate is stale).
     public static let appleVO2maxMaxAgeDays = 90
-    /// SEE for the Uth HR-ratio and the Apple estimates (ml/kg/min).
+    /// Nominal placeholder SEE (ml/kg/min) carried beside the Uth HR-ratio and Apple estimates. It is
+    /// NOT a study-derived standard error for either method: an Apple sample never displays a SEE
+    /// band, and the Uth subtitle shows this placeholder rounded to a whole number.
     public static let seeUthApple = 4.7
 
-    /// SEE for a method id: Nes depends on sex, `apple` and `uth` do not. Unknown ids use the Uth value.
+    /// SEE for a method id: Nes depends on sex; apple/uth return the nominal placeholder above.
+    /// Unknown ids use the placeholder too.
     public static func vo2maxSEE(method: String, sex: String) -> Double {
         method == "nes" ? (isFemale(sex) ? seeWomen : seeMen) : seeUthApple
     }

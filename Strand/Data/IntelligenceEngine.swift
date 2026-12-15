@@ -239,14 +239,14 @@ final class IntelligenceEngine: ObservableObject {
         /// Persisted to metricSeries as "hrv_rr_overcount" (1/0) in pass 2 so the HRV card can flag the
         /// reading "unverified" until the de-dup fix lands. Same verdict the always-on `hrv diag` logs.
         let hrvOverCounted: Bool?
-        /// #1169 SHADOW METRIC: the primary-session MEAN resting HR (PrimarySessionRestingHR, #1174) for this
-        /// day, computed off the main actor beside the shipped nightly HR FLOOR (`daily.restingHr`). nil when
-        /// no session clears the coverage gate. Written to metricSeries as "rhr_primary_session" in pass 2 —
-        /// instrumentation only, never shown and never fed to any score.
+        /// #1169: the primary-session MEAN resting HR (PrimarySessionRestingHR, #1174) for this day,
+        /// computed off the main actor beside the shipped nightly HR FLOOR (`daily.restingHr`). nil when
+        /// no session clears the coverage gate. Written to metricSeries as "rhr_primary_session" in pass 2
+        /// and consumed by the VO₂max RHR input (sleep-mean median, never the headline Fitness Age score).
         let primarySessionRHR: Double?
-        /// #1169 coverage inputs for the shadow mean above (valid-sample count + primary-session duration),
-        /// written as "rhr_primary_session_valid_samples" / "rhr_primary_session_duration_s" in pass 2. nil
-        /// in lockstep with `primarySessionRHR`.
+        /// #1169 coverage inputs for the primary-session mean above (valid-sample count + primary-session
+        /// duration), written as "rhr_primary_session_valid_samples" / "rhr_primary_session_duration_s"
+        /// in pass 2. nil in lockstep with `primarySessionRHR`.
         let primarySessionRHRCoverage: PrimarySessionRestingHR.Coverage?
     }
 
@@ -313,7 +313,7 @@ final class IntelligenceEngine: ObservableObject {
     // active strap's live data at read time.
 
     /// Median of a list (0 when empty) , used to denoise the 7-day resting-HR for Fitness Age.
-    static func medianOf(_ xs: [Double]) -> Double {
+    nonisolated static func medianOf(_ xs: [Double]) -> Double {
         guard !xs.isEmpty else { return 0 }
         let s = xs.sorted(); let n = s.count
         return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2
@@ -582,8 +582,9 @@ final class IntelligenceEngine: ObservableObject {
     }
 
     /// Netto: extra VO₂max inputs (all optional; nil = the plain fitness-age inputs, as before). `rhr` is the
-    /// median sleep-mean RHR for the Uth branch, `hrmax` the override-or-Tanaka max HR, `apple*` the newest
-    /// Apple Health sample and its age in days.
+    /// same RHR median for the Nes/Uth branches (sleep-mean if ≥4 plausible nights, else floor if
+    /// ≥4 plausible nights, never mixed), `hrmax` the validated override (else nil so the resolver falls
+    /// back to Tanaka), `apple*` the newest Apple Health sample and its age in days.
     struct Vo2Inputs {
         var rhr: Double?
         var hrmax: Double?
@@ -591,21 +592,54 @@ final class IntelligenceEngine: ObservableObject {
         var appleAgeDays: Int?
     }
 
-    /// The Uth/Apple inputs for a pass ending `newestDay`: 28-day median of the nightly sleep-mean RHR
-    /// (`rhr_primary_session`, per-night fallback to `dailyMetric.restingHr`; nil under 4 nights), the
-    /// user's max-HR override or Tanaka, and the newest Apple `vo2max` sample.
+    /// Plausible nightly resting-HR range (bpm) for the VO₂max RHR input.
+    nonisolated static let vo2PlausibleRHR: ClosedRange<Double> = 35...100
+    /// Minimum plausible nights needed before a nightly definition can supply the VO₂max RHR median.
+    nonisolated static let vo2MinRHRNights = 4
+    /// Valid user max-HR override range (bpm); values outside it are ignored in favour of Tanaka.
+    nonisolated static let vo2HRmaxOverrideRange: ClosedRange<Double> = 120...230
+
+    /// Choose ONE nightly RHR definition for the VO₂max 28-day median: the sleep-mean values when they
+    /// cover at least 4 plausible nights (35...100 bpm), else the five-minute-floor values when they cover
+    /// at least 4 plausible nights, else nil. Plausibility is applied before counting, and the two
+    /// definitions are never mixed. Pure + `nonisolated` so it is unit-tested directly.
+    nonisolated static func vo2RHRMedian(sleepMeanByDay: [String: Double],
+                                         floorByDay: [String: Double]) -> Double? {
+        func plausibleMedian(_ byDay: [String: Double]) -> Double? {
+            let values = byDay.values.filter { $0.isFinite && Self.vo2PlausibleRHR.contains($0) }
+            guard values.count >= Self.vo2MinRHRNights else { return nil }
+            return Self.medianOf(values)
+        }
+        return plausibleMedian(sleepMeanByDay) ?? plausibleMedian(floorByDay)
+    }
+
+    /// Accept a user max-HR override only inside 120...230 bpm; outside it return nil so the VO₂max
+    /// resolver falls back to the age-predicted Tanaka value.
+    nonisolated static func validVO2HRmaxOverride(_ override: Double?) -> Double? {
+        guard let h = override, vo2HRmaxOverrideRange.contains(h) else { return nil }
+        return h
+    }
+
+    /// The Uth/Apple inputs for a pass ending `newestDay`: the one-definition 28-day RHR median
+    /// (`rhr_primary_session` sleep-mean when ≥4 plausible nights, else `dailyMetric.restingHr` floor
+    /// when ≥4 plausible nights, else nil; definitions never mixed), the validated user max-HR override
+    /// (else nil so the resolver falls back to Tanaka), and the newest Apple `vo2max` sample.
     func vo2Inputs(newestDay: String) async -> Vo2Inputs {
         var inputs = Vo2Inputs()
-        inputs.hrmax = profile.effortHRmax
+        inputs.hrmax = Self.validVO2HRmaxOverride(profile.effortHRmax)
         if let end = Repository.dayDate(newestDay) {
             let from = Repository.dayString(end.addingTimeInterval(-27 * 86_400))
-            let sleepMean = await repo.sleepMeanRHRByDay(from: from, to: newestDay)
-            var byDay: [String: Double] = [:]
-            for d in await repo.dailyMetrics(fromDay: from, toDay: newestDay) {
-                if let r = d.restingHr { byDay[d.day] = Double(r) }
+            var sleepMeanByDay: [String: Double] = [:]
+            for (day, v) in await repo.sleepMeanRHRByDay(from: from, to: newestDay)
+                where day >= from && day <= newestDay {
+                sleepMeanByDay[day] = v
             }
-            for (day, v) in sleepMean where day >= from && day <= newestDay { byDay[day] = v }
-            if byDay.count >= 4 { inputs.rhr = Self.medianOf(Array(byDay.values)) }
+            var floorByDay: [String: Double] = [:]
+            for d in await repo.dailyMetrics(fromDay: from, toDay: newestDay)
+                where d.day >= from && d.day <= newestDay {
+                if let r = d.restingHr { floorByDay[d.day] = Double(r) }
+            }
+            inputs.rhr = Self.vo2RHRMedian(sleepMeanByDay: sleepMeanByDay, floorByDay: floorByDay)
         }
         if let apple = await repo.newestAppleVO2max(asOfDay: newestDay) {
             inputs.appleValue = apple.value; inputs.appleAgeDays = apple.ageDays
@@ -635,16 +669,19 @@ final class IntelligenceEngine: ObservableObject {
                 waistCm: waist) else { return ([], nil) }
         var rows = [MetricPoint(day: satKey, key: "fitness_age", value: res.fitnessAge)]
         // #1391: offer a VO₂max even without a waist, through the shared resolver (fresh Apple sample, else
-        // Nes with a waist, else Uth 15.3·HRmax/RHR). Netto: the Uth RHR is the sleep-mean median (the
-        // 5-min floor runs 6–7 bpm low and would inflate it) and HRmax honours the user's override; Nes keeps
-        // the fitness-age RHR it was fitted on. Persisted under "vo2max_est" with the method as provenance.
+        // Nes with a waist, else Uth 15.3·HRmax/RHR). Netto: both Nes and Uth receive the SAME RHR input —
+        // the one-definition median from `vo2Inputs`, falling back to the fitness-age median only when that
+        // is nil — and HRmax honours a plausible user override (outside 120...230 falls back to Tanaka).
+        // Persisted under "vo2max_est" with the method as provenance.
+        let rhr = inputs.rhr ?? medianOf(rhrs)
         let est = FitnessAgeEngine.resolveVO2max(
             age: Double(age), sex: sex,
-            restingHR: waist != nil ? medianOf(rhrs) : (inputs.rhr ?? medianOf(rhrs)),
+            restingHR: rhr,
             paIndex: FitnessAgeEngine.physicalActivityIndexFromStrain(
                 activeDaysPerWeek: strains.count, meanActiveStrain: meanStrain),
             waistCm: waist,
-            hrmax: inputs.hrmax ?? StrainScorer.estimateHRmax([], age: Double(age)).0,
+            hrmax: Self.validVO2HRmaxOverride(inputs.hrmax)
+                ?? StrainScorer.estimateHRmax([], age: Double(age)).0,
             appleVO2max: inputs.appleValue, appleAgeDays: inputs.appleAgeDays)
         if let e = est { rows.append(MetricPoint(day: satKey, key: "vo2max_est", value: e.value)) }
         return (rows, est.flatMap { Vo2MaxEstimator(rawValue: $0.method) })
@@ -1868,10 +1905,10 @@ final class IntelligenceEngine: ObservableObject {
                         }
                     }
                 }
-                // #1169 SHADOW METRIC (instrumentation only): the primary-session MEAN resting HR, recorded
-                // beside the shipped nightly HR FLOOR (daily.restingHr = min per session) so the mean-vs-floor
-                // comparison the issue asks for accrues on real devices. NEVER shown and NEVER fed to any
-                // score; #1174's definition is unchanged — this only records its per-night output. The
+                // #1169: the primary-session MEAN resting HR, recorded beside the shipped nightly HR
+                // FLOOR (daily.restingHr = min per session) so the mean-vs-floor comparison accrues on
+                // real devices. It feeds the VO₂max RHR input (not the headline Fitness Age score);
+                // #1174's definition is unchanged — this only records its per-night output. The
                 // windowing + delegation lives in the byte-identical, tested `AnalyticsEngine`.
                 let (primarySessionRHR, primarySessionRHRCoverage) =
                     AnalyticsEngine.primarySessionRestingHRWithCoverage(sessions: res.sleepSessions, hr: hr)
@@ -1973,7 +2010,7 @@ final class IntelligenceEngine: ObservableObject {
         // #1118: per-day HRV over-count flag, carried from pass 1 for metricSeries persistence. nil (absent)
         // for a night with no in-sleep R-R; otherwise true/false, so a re-score always overwrites the row.
         var hrvOverCountByDay: [String: Bool] = [:]
-        // #1169: primary-session mean RHR shadow metric per day, carried from pass 1 for metricSeries persistence.
+        // #1169: primary-session mean RHR per day, carried from pass 1 for metricSeries persistence.
         var primarySessionRHRByDay: [String: Double] = [:]
         // #1169: its coverage inputs (valid-sample count + primary-session duration), same lifetime as the mean.
         var primarySessionRHRCoverageByDay: [String: PrimarySessionRestingHR.Coverage] = [:]
@@ -1998,7 +2035,7 @@ final class IntelligenceEngine: ObservableObject {
             if let oc = scan.hrvOverCounted {
                 hrvOverCountByDay[res.daily.day] = oc
             }
-            // #1169: carry the primary-session mean RHR shadow metric into pass 2 for persistence.
+            // #1169: carry the primary-session mean RHR into pass 2 for metricSeries persistence.
             if let v = scan.primarySessionRHR {
                 primarySessionRHRByDay[res.daily.day] = v
             }
@@ -2379,9 +2416,9 @@ final class IntelligenceEngine: ObservableObject {
             if let oc = hrvOverCountByDay[daily.day] {
                 restPoints.append(MetricPoint(day: daily.day, key: "hrv_rr_overcount", value: oc ? 1.0 : 0.0))
             }
-            // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
-            // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
-            // scored — so the mean-vs-floor comparison the issue needs can be evaluated from exports later.
+            // #1169: the primary-session mean RHR, stored beside the shipped floor (daily.restingHr)
+            // under the "-noop" computed ID. Feeds the VO₂max RHR input (not the headline Fitness Age
+            // score) and stays exportable for the mean-vs-floor comparison.
             if let v = primarySessionRHRByDay[daily.day] {
                 restPoints.append(MetricPoint(day: daily.day, key: "rhr_primary_session", value: v))
             }

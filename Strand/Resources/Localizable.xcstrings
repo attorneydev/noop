@@ -174788,60 +174788,60 @@
         }
       }
     },
-    "VO₂ Max (estimated)": {
+    "VO₂ Max (Netto)": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂max (geschätzt)"
+            "value": "VO₂max (Netto)"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max (estimado)"
+            "value": "VO₂ Máx (Netto)"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max (estimé)"
+            "value": "VO₂ max (Netto)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max (stimato)"
+            "value": "VO₂ max (Netto)"
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Máx (estimado)"
+            "value": "VO₂ Máx (Netto)"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max (оценка)"
+            "value": "VO₂ макс. (Netto)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大摄氧量（估算）"
+            "value": "最大摄氧量（Netto）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max（估算）"
+            "value": "最大攝氧量（Netto）"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "VO₂ Max (szacunkowo)"
+            "value": "VO₂maks (Netto)"
           }
         }
       }

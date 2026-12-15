@@ -752,7 +752,7 @@ object IntelligenceEngine {
         // #1118: per-day HRV over-count flag, carried for metricSeries persistence. Absent for a night with
         // no in-sleep R-R (no HRV to caveat); otherwise true/false, so a re-score always overwrites the row.
         val hrvOverCountByDay = LinkedHashMap<String, Boolean>()
-        // #1169: primary-session mean RHR shadow metric per day, carried from pass 1 for persistence.
+        // #1169: primary-session mean RHR per day, carried from pass 1 for metricSeries persistence.
         val primarySessionRHRByDay = LinkedHashMap<String, Double>()
         // #1169: its coverage inputs (valid-sample count + primary-session duration), same lifetime as the mean.
         val primarySessionRHRCoverageByDay = LinkedHashMap<String, PrimarySessionRestingHR.Coverage>()
@@ -1454,11 +1454,11 @@ object IntelligenceEngine {
                     spo2CandidateByDay[res.daily.day] = it
                 }
             }
-            // #1169 SHADOW METRIC (instrumentation only): the primary-session MEAN resting HR, recorded
-            // beside the shipped nightly HR FLOOR (daily.restingHr = min per session) so the mean-vs-floor
-            // comparison the issue asks for accrues on real devices. NEVER shown and NEVER fed to any score;
-            // #1174's definition is unchanged. The windowing + delegation lives in the byte-identical,
-            // tested AnalyticsEngine.
+            // #1169: the primary-session MEAN resting HR, recorded beside the shipped nightly HR FLOOR
+            // (daily.restingHr = min per session) so the mean-vs-floor comparison accrues on real
+            // devices. On iOS it feeds the VO₂max resolver's RHR input (not the headline Fitness Age
+            // score); Android's resolver still reads the gate-day floor median. #1174's definition is
+            // unchanged. The windowing + delegation lives in the byte-identical, tested AnalyticsEngine.
             val (primaryRhr, primaryRhrCoverage) = AnalyticsEngine.primarySessionRestingHRWithCoverage(res.sleepSessions, hr)
             primaryRhr?.let { primarySessionRHRByDay[res.daily.day] = it }
             primaryRhrCoverage?.let { primarySessionRHRCoverageByDay[res.daily.day] = it }
@@ -1718,9 +1718,9 @@ object IntelligenceEngine {
             hrvOverCountByDay[daily.day]?.let { oc ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "hrv_rr_overcount", value = if (oc) 1.0 else 0.0))
             }
-            // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
-            // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
-            // scored — for later mean-vs-floor evaluation from exports.
+            // #1169: the primary-session mean RHR, stored beside the shipped floor (daily.restingHr)
+            // under the "-noop" computed ID. On iOS it feeds the VO₂max resolver's RHR input (not the
+            // headline Fitness Age score); it stays exportable for the mean-vs-floor comparison.
             primarySessionRHRByDay[daily.day]?.let { v ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "rhr_primary_session", value = v))
             }
