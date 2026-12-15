@@ -242,7 +242,7 @@ final class IntelligenceEngine: ObservableObject {
         /// #1169 SHADOW METRIC: the primary-session MEAN resting HR (PrimarySessionRestingHR, #1174) for this
         /// day, computed off the main actor beside the shipped nightly HR FLOOR (`daily.restingHr`). nil when
         /// no session clears the coverage gate. Written to metricSeries as "rhr_primary_session" in pass 2 —
-        /// instrumentation only, never shown and never fed to any score.
+        /// it feeds the VO₂max resting-HR input (`vo2RestingHR`) but never the headline score.
         let primarySessionRHR: Double?
         /// #1169 coverage inputs for the shadow mean above (valid-sample count + primary-session duration),
         /// written as "rhr_primary_session_valid_samples" / "rhr_primary_session_duration_s" in pass 2. nil
@@ -582,7 +582,7 @@ final class IntelligenceEngine: ObservableObject {
     }
 
     /// Netto: extra VO₂max inputs (all optional; nil = the plain fitness-age inputs, as before). `rhr` is the
-    /// median sleep-mean RHR for the Uth branch, `hrmax` the override-or-Tanaka max HR, `apple*` the newest
+    /// median resting HR (`vo2RestingHR`) for the Nes/Uth branches, `hrmax` the override-or-Tanaka max HR, `apple*` the newest
     /// Apple Health sample and its age in days.
     struct Vo2Inputs {
         var rhr: Double?
@@ -591,21 +591,30 @@ final class IntelligenceEngine: ObservableObject {
         var appleAgeDays: Int?
     }
 
-    /// The Uth/Apple inputs for a pass ending `newestDay`: 28-day median of the nightly sleep-mean RHR
-    /// (`rhr_primary_session`, per-night fallback to `dailyMetric.restingHr`; nil under 4 nights), the
-    /// user's max-HR override or Tanaka, and the newest Apple `vo2max` sample.
+    /// One-definition resting-HR median for the VO₂max inputs: the sleep-mean nights if at least 4 are
+    /// plausible (35...100 bpm), else the 5-min-floor nights if at least 4 are, else nil. Never mixes the
+    /// two definitions (the floor runs 6–7 bpm lower, so a mixed median drifts as the mix changes).
+    static func vo2RestingHR(sleepMean: [Double], floor: [Double]) -> Double? {
+        for xs in [sleepMean, floor] {
+            let ok = xs.filter { (35.0...100.0).contains($0) }
+            if ok.count >= 4 { return medianOf(ok) }
+        }
+        return nil
+    }
+
+    /// The VO₂max inputs for a pass ending `newestDay`: 28-day median resting HR (`vo2RestingHR`), the
+    /// user's max-HR override when it is within 120...230 bpm (else nil, so the resolver uses Tanaka), and
+    /// the newest Apple `vo2max` sample.
     func vo2Inputs(newestDay: String) async -> Vo2Inputs {
         var inputs = Vo2Inputs()
-        inputs.hrmax = profile.effortHRmax
+        if (120...230).contains(profile.hrMaxOverride) { inputs.hrmax = Double(profile.hrMaxOverride) }
         if let end = Repository.dayDate(newestDay) {
             let from = Repository.dayString(end.addingTimeInterval(-27 * 86_400))
             let sleepMean = await repo.sleepMeanRHRByDay(from: from, to: newestDay)
-            var byDay: [String: Double] = [:]
-            for d in await repo.dailyMetrics(fromDay: from, toDay: newestDay) {
-                if let r = d.restingHr { byDay[d.day] = Double(r) }
-            }
-            for (day, v) in sleepMean where day >= from && day <= newestDay { byDay[day] = v }
-            if byDay.count >= 4 { inputs.rhr = Self.medianOf(Array(byDay.values)) }
+            let floor = await repo.dailyMetrics(fromDay: from, toDay: newestDay).compactMap { $0.restingHr }
+            inputs.rhr = Self.vo2RestingHR(
+                sleepMean: sleepMean.filter { $0.key >= from && $0.key <= newestDay }.map(\.value),
+                floor: floor.map(Double.init))
         }
         if let apple = await repo.newestAppleVO2max(asOfDay: newestDay) {
             inputs.appleValue = apple.value; inputs.appleAgeDays = apple.ageDays
@@ -635,12 +644,11 @@ final class IntelligenceEngine: ObservableObject {
                 waistCm: waist) else { return ([], nil) }
         var rows = [MetricPoint(day: satKey, key: "fitness_age", value: res.fitnessAge)]
         // #1391: offer a VO₂max even without a waist, through the shared resolver (fresh Apple sample, else
-        // Nes with a waist, else Uth 15.3·HRmax/RHR). Netto: the Uth RHR is the sleep-mean median (the
-        // 5-min floor runs 6–7 bpm low and would inflate it) and HRmax honours the user's override; Nes keeps
-        // the fitness-age RHR it was fitted on. Persisted under "vo2max_est" with the method as provenance.
+        // Nes with a waist, else Uth 15.3·HRmax/RHR). Netto: Nes and Uth share one RHR, the one-definition
+        // median from `vo2RestingHR` (the fitness-age median only when that is nil); HRmax honours the user's override. Persisted under "vo2max_est" with the method as provenance.
         let est = FitnessAgeEngine.resolveVO2max(
             age: Double(age), sex: sex,
-            restingHR: waist != nil ? medianOf(rhrs) : (inputs.rhr ?? medianOf(rhrs)),
+            restingHR: inputs.rhr ?? medianOf(rhrs),
             paIndex: FitnessAgeEngine.physicalActivityIndexFromStrain(
                 activeDaysPerWeek: strains.count, meanActiveStrain: meanStrain),
             waistCm: waist,

@@ -14,7 +14,7 @@ package com.noop.analytics
  * ## Shadow metric after #2522
  * #2358 temporarily wired this mean into the daily headline while selecting the primary session to
  * avoid the nap problem. #2522 keeps that session selection but takes its existing five-minute floor.
- * This mean remains in `rhr_primary_session` for comparison and does not feed scoring.
+ * This mean remains in `rhr_primary_session` for comparison; it does not feed the headline score (Netto uses it as the VO₂max resting-HR input).
  *
  * What that means for the evidence below: the MAE figures are from ONE participant over five nights
  * against a pre-declared split, which is the holdout the issue says is not yet large enough. #2284
