@@ -145,7 +145,7 @@ struct EffortDetailView: View {
             .points.first { $0.day == day }
         let rows = await repo.workoutRows()
         let w = window(day: day, markers: markers)
-        let picked = rows.filter { w.map { w in $0.endTs >= w.lowerBound && $0.startTs <= w.upperBound } ?? false }
+        let picked = rows.filter { r in w.map { r.endTs >= $0.lowerBound && r.startTs <= $0.upperBound } ?? false }
             .sorted { $0.startTs < $1.startTs }
         let e = await explain(day: day, markers: markers, blocks: picked.map { (start: $0.startTs, end: $0.endTs) })
         ex = e
