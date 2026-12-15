@@ -141,7 +141,9 @@ struct ChargeDetailView: View {
                 }
             }
         }
-        .navigationDestination(item: $detailMetric) { MetricDetailView(metric: $0) }
+        .navigationDestination(isPresented: Binding(get: { detailMetric != nil }, set: { if !$0 { detailMetric = nil } })) {
+            if let m = detailMetric { MetricDetailView(metric: m) }
+        }
         .task(id: "\(offset)-\(repo.refreshSeq)") { await load() }
     }
 
