@@ -38,14 +38,15 @@ final class IntelligenceEngine: ObservableObject {
     @Published var results: [Computed] = []      // newest first
     @Published var computing = false
     @Published var note: String?
+    /// Monotonic generation of persisted scoring passes; bumped only when a pass completes and persists.
+    @Published private(set) var scoringGeneration = 0
 
     /// #899-A re-arm: a `force: true` recompute (a post-backfill rescore AppModel kicks off after a sync)
     /// that arrives while an idle-tick pass already holds the `computing` lock would otherwise be SILENTLY
     /// dropped, so a freshly-synced night intermittently never gets re-scored until the next cycle and Today
-    /// falls back to the last scored day. Instead the dropped force sets this flag; the in-flight pass's
-    /// `defer` re-invokes `analyzeRecent(force: true)` ONCE when it clears. A single re-arm (the flag is
-    /// cleared BEFORE the re-invoke) bounds it to one extra pass , no recompute storm.
-    private var pendingForcedRescore = false
+    /// falls back to the last scored day. Instead the gate queues one follow-up, which runs while
+    /// `computing` stays true, and analyzes waiters settle after the follow-up completes too.
+    private var scoringGate = ScoringRequestGate()
     /// Uptime the pass holding `computing` started at, and how many days it covers; nil when none is running.
     private var runningPassStart: UInt64?
     private var runningPassDays = 0
@@ -822,17 +823,15 @@ final class IntelligenceEngine: ObservableObject {
                        onPersisted: (() -> Void)? = nil) async {
         // #899-A: a concurrent pass already holds the lock. A NON-forced idle tick is safe to drop (the
         // in-flight pass already covers the same window). But a FORCED call is a real update path (a
-        // post-backfill rescore after a sync) , dropping it would leave a freshly-synced night unscored
-        // until the next cycle. Re-arm instead: flag it so the running pass's `defer` re-invokes once.
-        guard !computing else {
-            if force {
-                // Said once per running pass, not per trigger: a pass that holds the lock for hours otherwise
-                // turns every post-offload re-score into a silent no-op, and the log shows syncs but no scores.
-                if !pendingForcedRescore, let started = runningPassStart {
-                    let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
-                    diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
-                }
-                pendingForcedRescore = true
+        // post-backfill rescore after a sync) , queue one follow-up instead of dropping it.
+        let wasPending = scoringGate.pendingForcedRescore
+        let owned = scoringGate.begin(force: force)
+        guard owned else {
+            // Said once per running pass, not per trigger: a pass that holds the lock for hours otherwise
+            // turns every post-offload re-score into a silent no-op, and the log shows syncs but no scores.
+            if force, !wasPending, let started = runningPassStart {
+                let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
+                diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
             }
             return
         }
@@ -840,26 +839,126 @@ final class IntelligenceEngine: ObservableObject {
         // Even a pass that exits through a gate must release the claim and honor a forced
         // trigger queued while that gate was suspended.
         computing = true
-        runningPassStart = DispatchTime.now().uptimeNanoseconds
-        runningPassDays = maxDays
-        defer {
-            computing = false
-            runningPassStart = nil
-            if pendingForcedRescore {
-                pendingForcedRescore = false
+        _ = await runScoringPassChain(maxDays: maxDays, force: force,
+                                      skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
+                                      preserveUnscoredHistory: preserveUnscoredHistory,
+                                      onPersisted: onPersisted)
+    }
+
+    /// Wait for scoring to really settle: joins an in-flight pass, waits for a queued follow-up, and
+    /// reports whether a pass persisted (and its generation), found nothing changed, was deferred, or failed.
+    func analyzeRecentAndWait(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false,
+                              triggerLabel: String? = nil, preserveUnscoredHistory: Bool = false,
+                              onPersisted: (() -> Void)? = nil) async -> ScoringOutcome {
+        if scoringGate.computing {
+            return await joinScoringRequest(force: force)
+        }
+        let runResult = await RescoreBackgroundScheduler.runReporting(
+            owesOnDefer: force,
+            passInProgress: scoringGate.computing,
+            log: { [weak self] line in self?.diagnosticSink?(line, nil) }
+        ) {
+            await self.analyzeRecentAndWaitOnce(
+                maxDays: maxDays, force: force, skipIfUnchanged: skipIfUnchanged,
+                triggerLabel: triggerLabel, preserveUnscoredHistory: preserveUnscoredHistory,
+                onPersisted: onPersisted)
+        }
+        if let outcome = ScoringRequestGate.outcomeWhenNotStarted(runResult) { return outcome }
+        if case let .ran(outcome) = runResult { return outcome }
+        return .failed
+    }
+
+    /// Runs the pass chain for a caller the scheduler allowed to start; joins if another pass got there first.
+    private func analyzeRecentAndWaitOnce(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
+                                          triggerLabel: String?, preserveUnscoredHistory: Bool,
+                                          onPersisted: (() -> Void)?) async -> ScoringOutcome {
+        let wasPending = scoringGate.pendingForcedRescore
+        let owned = scoringGate.begin(force: force)
+        guard owned else {
+            if force, !wasPending, let started = runningPassStart {
+                let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
+                diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
+            }
+            return await awaitScoringSettlement()
+        }
+        computing = true
+        return await runScoringPassChain(maxDays: maxDays, force: force,
+                                         skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
+                                         preserveUnscoredHistory: preserveUnscoredHistory,
+                                         onPersisted: onPersisted)
+    }
+
+    /// Join an in-flight pass (queuing its follow-up when forced) and wait until the chain settles.
+    private func joinScoringRequest(force: Bool) async -> ScoringOutcome {
+        let wasPending = scoringGate.pendingForcedRescore
+        if force {
+            if !wasPending, let started = runningPassStart {
+                let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
+                diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
+            }
+            scoringGate.queueFollowUp()
+        }
+        return await awaitScoringSettlement()
+    }
+
+    private func awaitScoringSettlement() async -> ScoringOutcome {
+        await withCheckedContinuation { (continuation: CheckedContinuation<ScoringOutcome, Never>) in
+            scoringGate.addWaiter { outcome in continuation.resume(returning: outcome) }
+        }
+    }
+
+    /// Run one pass and any queued follow-up without dropping `computing` between them.
+    private func runScoringPassChain(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
+                                     triggerLabel: String?, preserveUnscoredHistory: Bool,
+                                     onPersisted: (() -> Void)?) async -> ScoringOutcome {
+        var passMaxDays = maxDays
+        var passForce = force
+        var passSkipIfUnchanged = skipIfUnchanged
+        var passTriggerLabel = triggerLabel
+        var passPreserveUnscoredHistory = preserveUnscoredHistory
+        var passOnPersisted = onPersisted
+        while true {
+            runningPassStart = DispatchTime.now().uptimeNanoseconds
+            runningPassDays = passMaxDays
+            let result = await analyzeRecentPass(maxDays: passMaxDays, force: passForce,
+                                                 skipIfUnchanged: passSkipIfUnchanged,
+                                                 triggerLabel: passTriggerLabel,
+                                                 preserveUnscoredHistory: passPreserveUnscoredHistory,
+                                                 onPersisted: passOnPersisted)
+            let completion = scoringGate.completePass(result)
+            if scoringGeneration != scoringGate.generation { scoringGeneration = scoringGate.generation }
+            switch completion {
+            case .runFollowUp:
                 // A forced update queued during the upgrade repair owes a normal recent pass,
-                // not another full-history repair (#2606). Its completion belongs to this pass.
-                let followUpDays = preserveUnscoredHistory ? 21 : maxDays
-                Task {
-                    await self.analyzeRecent(maxDays: followUpDays, force: true)
-                }
+                // not another full-history repair (#2606).
+                let followUpDays = passPreserveUnscoredHistory ? 21 : passMaxDays
+                passMaxDays = followUpDays
+                passForce = true
+                passSkipIfUnchanged = false
+                passTriggerLabel = nil
+                passPreserveUnscoredHistory = false
+                passOnPersisted = nil
+            case let .settled(outcome):
+                computing = false
+                runningPassStart = nil
+                runningPassDays = 0
+                return outcome
             }
         }
-        guard let store = await repo.storeHandle() else { note = String(localized: "No on-device store yet."); return }
+    }
+
+    /// One scoring pass body; locking, joins and follow-up queueing live in `ScoringRequestGate`.
+    private func analyzeRecentPass(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
+                                   triggerLabel: String?, preserveUnscoredHistory: Bool,
+                                   onPersisted: (() -> Void)?) async -> ScoringRequestGate.PassResult {
+        guard let store = await repo.storeHandle() else {
+            note = String(localized: "No on-device store yet.")
+            return .failed
+        }
         guard let hrvCfg = Baselines.metricCfg["hrv"],
               let rhrCfg = Baselines.metricCfg["resting_hr"],
               let respCfg = Baselines.metricCfg["resp"],
-              let skinCfg = Baselines.metricCfg["skin_temp"] else { return }
+              let skinCfg = Baselines.metricCfg["skin_temp"] else { return .failed }
 
         // #836 (idle-tick gate): re-scoring a 21-day window re-reads ~21×54 h of raw data and re-runs
         // analyzeDay over it. After a big Apple Health import (a reporter's: 2.1 M rows, ~190 k HR/day) that
@@ -883,7 +982,7 @@ final class IntelligenceEngine: ObservableObject {
         // construction, not by the reader checking for an `await`. Twin of the Android AppViewModel hoist.
         let storedWatermark = UserDefaults.standard.string(forKey: Self.analyzeWatermarkKey)
         if !force, !wmKey.isEmpty, storedWatermark == wmKey {
-            return
+            return .unchanged
         }
         // #1196/#1146: a FORCED post-offload pass can opt into the same fingerprint gate. An empty/duplicate
         // offload (fingerprint already == the watermark the last successful run advanced) has no new raw data to
@@ -899,7 +998,7 @@ final class IntelligenceEngine: ObservableObject {
             // else's name is the same wrong-caller trail #1538 lost three nights to.
             let skipped = triggerLabel ?? "post-offload"
             diagnosticSink?("re-score: trigger=\(skipped) newData=no — skipped (nothing changed since last run)", nil)
-            return
+            return .unchanged
         }
         // Attribute the re-score that is ABOUT TO RUN. `trigger=post-offload` was previously logged only on
         // the SKIP path above, so a post-offload pass that actually RAN was labelled `forced` — in the strap
@@ -2639,7 +2738,7 @@ final class IntelligenceEngine: ObservableObject {
             }
         } catch {
             diagnosticSink?("re-score: daily persistence failed; history repair remains pending", nil)
-            return
+            return .failed
         }
 
         // Now evict only the STALE computed rows in the window , those a prior (e.g. UTC-keyed) run left
@@ -2941,7 +3040,7 @@ final class IntelligenceEngine: ObservableObject {
             }
         } catch {
             diagnosticSink?("re-score: sleep persistence failed; history repair remains pending", nil)
-            return
+            return .failed
         }
         // ── Persist per-epoch motion (H8) beside each kept session's stagesJSON ──────────────────────────
         // The sleepSession rows exist now (just upserted), so the targeted motion UPDATE lands. Persist ONLY
@@ -3044,7 +3143,7 @@ final class IntelligenceEngine: ObservableObject {
             // matching the Android one-re-pass bound; the budget restores once a pass heals nothing.
             if !healRearmedThisCycle {
                 healRearmedThisCycle = true
-                pendingForcedRescore = true
+                scoringGate.queueFollowUp()
             }
         } else {
             healRearmedThisCycle = false
@@ -3112,6 +3211,7 @@ final class IntelligenceEngine: ObservableObject {
         // New-data debt does not invalidate the repair writes that just succeeded (#2606).
         // Cancellation and persistence failures still leave the repair flags unset.
         if !Task.isCancelled { onPersisted?() }
+        return .scored
     }
 
     /// UserDefaults key for the #836 idle-tick gate: the complete raw-analysis fingerprint the last completed

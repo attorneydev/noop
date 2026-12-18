@@ -4,6 +4,16 @@ import BackgroundTasks
 import UIKit
 #endif
 
+/// What `RescoreBackgroundScheduler.run` did with the requested work.
+enum RescoreRunResult<Value> {
+    /// The work ran and returned its value.
+    case ran(Value)
+    /// Work was moved to a background task and recorded as owed.
+    case deferred
+    /// A background backstop tick that owed nothing was skipped.
+    case skipped
+}
+
 /// Runs a backgrounded re-score somewhere it can actually finish, and records honestly when one did not.
 ///
 /// See `RescoreBackgroundPolicy` for the problem (#1538) and the decision rules. This is the plumbing:
@@ -186,6 +196,18 @@ enum RescoreBackgroundScheduler {
                     passInProgress: Bool = false,
                     log: @escaping (String) -> Void,
                     work: () async -> Void) async {
+        _ = await runReporting(isBackground: isBackground, owesOnDefer: owesOnDefer,
+                               passInProgress: passInProgress, log: log, work: work)
+    }
+
+    /// Like `run`, but returns what happened and any value `work` produced, so a caller can wait for
+    /// the outcome and report `.deferred` when work was moved to a background task.
+    @discardableResult
+    static func runReporting<Value>(isBackground: Bool? = nil,
+                                     owesOnDefer: Bool = true,
+                                     passInProgress: Bool = false,
+                                     log: @escaping (String) -> Void,
+                                     work: () async -> Value) async -> RescoreRunResult<Value> {
         let decision = RescoreBackgroundPolicy.decide(
             isBackground: isBackground ?? isBackgrounded,
             isRealUpdate: owesOnDefer,
@@ -200,7 +222,7 @@ enum RescoreBackgroundScheduler {
                 // plainly in the log, because "deferred" would promise a background task that is not
                 // coming.
                 log("re-score: backstop tick skipped while backgrounded — \(reason)")
-                return
+                return .skipped
             }
             // Record the debt BEFORE scheduling. Without this the background task wakes, finds nothing
             // marked owed, and returns having done nothing — the deferral would silently drop the work
@@ -208,8 +230,10 @@ enum RescoreBackgroundScheduler {
             markRescoreOwed()
             log("re-score: deferred to a background task — \(reason)")
             schedule()
+            return .deferred
         case .run:
-            await withAssertion(log: log, work: work)
+            let value = await withAssertion(log: log, work: work)
+            return .ran(value)
         }
     }
 
@@ -257,7 +281,8 @@ enum RescoreBackgroundScheduler {
     /// Hold an execution assertion for the duration of `work` so a SHORT pass is not suspended halfway.
     /// A long one still outlives the grant; the assertion's expiry handler is where that becomes visible
     /// in the log and where the work is escalated, rather than the process simply vanishing.
-    private static func withAssertion(log: @escaping (String) -> Void, work: () async -> Void) async {
+    private static func withAssertion<Value>(log: @escaping (String) -> Void,
+                                             work: () async -> Value) async -> Value {
         #if os(iOS)
         let assertion = BackgroundAssertion()
         let taskID = UIApplication.shared.beginBackgroundTask(withName: "noop.rescore") {
@@ -274,12 +299,13 @@ enum RescoreBackgroundScheduler {
             }
         }
         assertion.store(taskID)
-        await work()
+        let value = await work()
         // Idempotent under the box's lock, so the expiry path and this one cannot double-end the task —
         // which UIKit treats as a programmer error — and cannot leak it either.
         assertion.end()
+        return value
         #else
-        await work()
+        return await work()
         #endif
     }
 
