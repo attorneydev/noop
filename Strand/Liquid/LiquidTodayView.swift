@@ -23,11 +23,21 @@ struct LiquidTodayView: View {
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var router: NavRouter
     @EnvironmentObject var profile: ProfileStore
-    // For the pull-to-sync gesture (#334): a pull kicks a manual strap history offload via ble.syncNow().
-    // Observe BLEManager, NOT AppModel — AppModel @Publishes `bpm` on the ~1 Hz HR tick, so observing it
-    // would re-render all of Today every second (the exact churn the LiveState leaves isolate). BLEManager
-    // only publishes connect/discovery state, never HR. Injected at the app roots beside .environmentObject(model).
+    // For the pull-to-sync gesture (#334) and connection state: BLEManager only publishes connect/discovery
+    // state, never per-second HR. On iOS the refresh coordinator is injected directly; macOS has no
+    // coordinator environment injection, so it reads it from AppModel (whose 1 Hz bpm is not @Published).
     @EnvironmentObject var ble: BLEManager
+    #if os(iOS)
+    /// The app's one refresh pipeline; injected at the iOS app root.
+    @EnvironmentObject private var refreshCoordinator: RefreshCoordinator
+    #else
+    /// macOS injects AppModel (not the coordinator directly); the coordinator is read from it and mirrored
+    /// below so its phase/generation still drive this view.
+    @EnvironmentObject private var appModel: AppModel
+    @State private var mirroredRefreshPhase: RefreshCoordinator.Phase = .idle
+    @State private var mirroredSettledGeneration = 0
+    private var refreshCoordinator: RefreshCoordinator { appModel.refreshCoordinator }
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Low Power Mode — and the in-app "Reduce motion in NOOP" toggle — pose the sky still too, the
     /// behaviour the comment on the sky branch below has always described. Neither has a SwiftUI
@@ -191,16 +201,30 @@ struct LiquidTodayView: View {
     // the system spinner). Driven by the scroll's top overscroll offset.
     @State private var pullY: CGFloat = 0
     @State private var refreshArmed = false
-    @State private var refreshing = false
-    /// The line under the header: the step actually being awaited, then the "Done" line for ~2 s.
-    @State private var refreshStatus: String?
-    /// True only while `load()` / `loadDeferred()` are actually reading; drive the tiles' tiny updating glyph.
+    /// True only while the current `load()` / `loadDeferred()` are actually reading; drive the tiles' tiny updating glyph.
     @State private var loadingMain = false
     @State private var loadingDeferred = false
-    /// True while the strap's history offload is catching up (debounced across chunk gaps by the leaf).
-    @State private var catchingUp = false
+    /// Owner ids keep a superseded loader from clearing a newer run's loading flag.
+    @State private var loadingMainRun = 0
+    @State private var loadingDeferredRun = 0
     @State private var pullHaptic = 0
     private let pullThreshold: CGFloat = 80
+
+    private var refreshPhase: RefreshCoordinator.Phase {
+        #if os(iOS)
+        refreshCoordinator.phase
+        #else
+        mirroredRefreshPhase
+        #endif
+    }
+
+    private var settledGeneration: Int {
+        #if os(iOS)
+        refreshCoordinator.settledGeneration
+        #else
+        mirroredSettledGeneration
+        #endif
+    }
 
     /// Measured width of the trailing header-control cluster, feeding the day title's fade mask. Seeded
     /// with the design-system default so the first frame is not laid out against a reserve of zero.
@@ -287,11 +311,12 @@ struct LiquidTodayView: View {
     }
 
     /// The inputs `load()` depends on; doubles as the `.task(id:)` so the skip guard and the trigger cannot drift.
+    /// It keys on the coordinator's settled generation, not `refreshSeq`, so mid-run publications do not reload.
     private var loadKey: String {
-        "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)"
+        "\(settledGeneration)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)"
     }
     private var deferredLoadKey: String {
-        "\(launchSettled)-\(repo.refreshSeq)-\(repo.energyIntakeSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
+        "\(launchSettled)-\(settledGeneration)-\(repo.energyIntakeSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
     }
 
     /// The actual O(days) resolution. Offset 0 prefers live repo.today; past offsets look up. Run ONCE
@@ -391,7 +416,7 @@ struct LiquidTodayView: View {
 
                 liquidRefreshIndicator   // grows in the revealed space; a vessel filling with the pull
 
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     scene
                     // The strain/illness early-warning banner, dropped in the liquid Home rewrite. Liquid is
                     // the DEFAULT Today on both platforms (RootTabView.swift's liquidTodayEnabled = true,
@@ -468,13 +493,13 @@ struct LiquidTodayView: View {
         #endif
         .onPreferenceChange(PullOffsetKey.self) { handlePull($0) }
         #if os(iOS)
-        // Netto: the system pull-to-refresh fires reliably; the hand-rolled release detection above missed pulls.
+        // Awaited so the system spinner lasts exactly as long as the coordinated work.
         .refreshable {
-            guard !refreshing else { return }
-            refreshing = true
-            // Return at once so the system spinner retracts; our status line carries the progress (one spinner).
-            Task { await runPullRefresh() }
+            _ = await refreshCoordinator.refresh(reason: .pull)
         }
+        #else
+        .onReceive(refreshCoordinator.$phase) { mirroredRefreshPhase = $0 }
+        .onReceive(refreshCoordinator.$settledGeneration) { mirroredSettledGeneration = $0 }
         #endif
         // The sky is a FIXED full-bleed backdrop drawn behind the scroll content, edge-to-edge under the
         // status bar. A ScrollView background does not scroll with the content, so pulling down never
@@ -615,13 +640,11 @@ struct LiquidTodayView: View {
 
     static let pullSpace = "liqTodayScroll"
 
-    /// Reserves the revealed space at the top and shows a vessel that fills with the pull, then sloshes
-    /// while the refresh runs. A plain computed property (not a LiveState-isolated leaf) — it doesn't read
-    /// LiveState itself, so it's cheap to re-evaluate as part of the main body. It hands the actual
-    /// visibility decision to `LiquidRefreshIndicator` below, which DOES own LiveState.
+    /// Reserves the revealed space at the top and shows a vessel that fills with the pull. A plain
+    /// computed property — it doesn't read LiveState itself, so it's cheap to re-evaluate as part of the
+    /// main body. Progress and the result live in `TodayRefreshStatusLine`.
     private var liquidRefreshIndicator: some View {
-        LiquidRefreshIndicator(pullY: pullY, pullThreshold: pullThreshold, refreshing: refreshing,
-                               status: refreshStatus, liquidHeart: liquidHeart)
+        LiquidRefreshIndicator(pullY: pullY, pullThreshold: pullThreshold, liquidHeart: liquidHeart)
     }
 
     /// Arm the refresh once the pull passes the threshold; FIRE it when the finger releases (the pull
@@ -631,7 +654,10 @@ struct LiquidTodayView: View {
         // Normal upward scrolling keeps reporting negative offsets. Avoid invalidating the whole
         // dashboard for every such frame when the visible pull indicator is already at zero.
         if nextPullY != pullY { pullY = nextPullY }
-        guard !refreshing else { return }
+        if refreshPhase != .idle {
+            if refreshArmed { refreshArmed = false }
+            return
+        }
         // The arm is no longer gated on `historyReady`: a pull recalculates and reloads even with no strap
         // (the strap step is simply skipped and the result line says so), so the gesture is always available.
         if pullY >= pullThreshold, !refreshArmed {
@@ -641,62 +667,9 @@ struct LiquidTodayView: View {
         #if !os(iOS)
         if refreshArmed, pullY < 6 {
             refreshArmed = false
-            refreshing = true
-            Task { await runPullRefresh() }
+            Task { _ = await refreshCoordinator.refresh(reason: .pull) }
         }
         #endif
-    }
-
-    /// The pull pipeline: each step sets the status line, then awaits the real work. Which steps run comes
-    /// from `TodayRefreshPlan`. The strap step only REQUESTS an offload (`syncNow()` is internally gated and
-    /// fire-and-forget); the catch-up line owns its progress.
-    /// Catch-up edge from `LiquidCatchUpLine`. On the falling edge the Today skip guards are dropped and both
-    /// loads re-run, so the tiles read what the offload (and the app's own post-offload re-score, which also
-    /// bumps `refreshSeq`) just wrote. `catchingUp` clears only after that reload.
-    private func catchUpChanged(_ active: Bool) async {
-        if active { catchingUp = true; return }
-        loadStamp.invalidate()
-        deferredStamp.invalidate()
-        await load()
-        await loadDeferred()
-        catchingUp = false
-    }
-
-    private func runPullRefresh() async {
-        var notes: [String] = []
-        let strapReady = ble.state.historyReady
-        let steps = TodayRefreshPlan.steps(strapReady: strapReady, healthAuthorized: repo.appleHealthAuthorized())
-        if !strapReady { notes.append(TodayRefreshPlan.strapSkippedNote) }
-        for step in steps {
-            refreshStatus = TodayRefreshPlan.message(for: step)
-            switch step {
-            case .strapRequest:
-                ble.syncNow()
-            case .appleHealth:
-                if await repo.appleHealthSync?() != true { notes.append(TodayRefreshPlan.healthFailedNote) }
-            case .recalculate:
-                await repo.recomputeAnalytics?()
-                await repo.refresh()
-            case .energy:
-                // Drop the Today skip guards and the zone cache so both loads really re-read.
-                loadStamp.invalidate()
-                deferredStamp.invalidate()
-                repo.clearZoneCache()
-                await load()
-                await loadDeferred()
-            }
-        }
-        let time = Date().formatted(date: .omitted, time: .shortened)
-        withAnimation(.easeOut(duration: 0.25)) {
-            refreshing = false
-            refreshStatus = TodayRefreshPlan.doneMessage(time: time, notes: notes)
-        }
-        // Detached so iOS's refresh spinner ends with the work, not 2 s later.
-        Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            // A pull started inside the 2 s owns the line now; only clear our own.
-            if !refreshing { withAnimation(.easeOut(duration: 0.25)) { refreshStatus = nil } }
-        }
     }
 
     // MARK: - Scene (sky title + controls + hero)
@@ -741,7 +714,7 @@ struct LiquidTodayView: View {
             LiquidAddButton(size: Self.headerButtonSize)
             LiquidBatteryButton()
         }
-        LiquidCatchUpLine(hidden: refreshStatus != nil) { await catchUpChanged($0) }
+        TodayRefreshStatusLine(coordinator: refreshCoordinator)
         }
         .padding(.bottom, 10)
     }
@@ -1619,7 +1592,9 @@ struct LiquidTodayView: View {
 
     /// What a value-less Netto tile says: still working, or genuinely nothing recorded.
     private var emptyTileLine: String {
-        refreshing || catchingUp || loadingDeferred ? String(localized: "Syncing today…") : String(localized: "No strap data yet")
+        TodayRefreshPlan.phaseMessage(for: refreshPhase) != nil || loadingDeferred
+            ? String(localized: "Syncing today…")
+            : String(localized: "No strap data yet")
     }
 
     private func previousDayLine(_ v: String) -> String {
@@ -1659,7 +1634,8 @@ struct LiquidTodayView: View {
                        meter: TileMeter? = nil, lines: [TileLine] = [], valueColor: Color? = nil,
                        opensEnergy: Bool = false, opensCharge: Bool = false, opensRoute: TabRoute? = nil, deferred: Bool = false, strapDependent: Bool = true,
                        showsSpark: Bool = true) -> some View {
-        let updating = refreshing || (strapDependent && catchingUp) || (deferred ? loadingDeferred : loadingMain)
+        let coordinatedRun = TodayRefreshPlan.phaseMessage(for: refreshPhase) != nil
+        let updating = coordinatedRun || (deferred ? loadingDeferred : loadingMain)
         let displayValue = Self.tileDisplayValue(value, unit: unit)
         let tile = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -2022,9 +1998,19 @@ struct LiquidTodayView: View {
     private func load() async {
         // Same inputs as the task id; an identical key inside 5 minutes means nothing changed, so skip the re-read.
         let key = loadKey
+        let generation = settledGeneration
         if loadStamp.isFresh(key) { return }
+        guard !Task.isCancelled,
+              TodayRefreshPlan.isCurrent(capturedKey: key, currentKey: loadKey,
+                                          capturedGeneration: generation,
+                                          currentGeneration: settledGeneration)
+        else { return }
+        let runID = loadingMainRun + 1
+        loadingMainRun = runID
         loadingMain = true
-        defer { loadingMain = false }
+        defer { if loadingMainRun == runID { loadingMain = false } }
+        let dayWindowDays = TodayRefreshPlan.dayWindowLookbackDays(selectedDayOffset: selectedDayOffset)
+        let seriesDays = TodayRefreshPlan.seriesLookbackDays(selectedDayOffset: selectedDayOffset)
         // Every @State write is held in a local and published in ONE synchronous block at the end, so the
         // awaits above it cannot each flush a separate evaluation of this view's body.
         let nHydrationTotalML: Double?
@@ -2081,7 +2067,8 @@ struct LiquidTodayView: View {
             : Int((cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart).timeIntervalSince1970)
         let nextDayKey = Repository.localDayKey(cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart)
         let cycleMarkers = dayCycleMode == .sleepOnset
-            ? await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey, source: "my-whoop") : []
+            ? await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey, source: "my-whoop",
+                                       days: dayWindowDays) : []
         let from = cycleMarkers.last(where: { $0.day == selectedDayKey }).map { Int($0.value) } ?? calendarFrom
         let toExclusive = cycleMarkers.last(where: { $0.day == nextDayKey }).map { Int($0.value) } ?? calendarTo
         let to = max(from, toExclusive - 1)
@@ -2093,13 +2080,10 @@ struct LiquidTodayView: View {
         // — never a fabricated value. A navigated past day clears it.
         let liveStrainLocal: Double?
         if selectedDayOffset == 0 {
-            // An EXPLICIT limit, not the 8000 default: that default is chart-sized, and this read is
-            // whole-window. `hrSamples` is `ORDER BY ts ASC LIMIT`, so truncation drops the NEWEST rows —
-            // at the ~18k HR rows a real day banks, the default covered roughly the first ten hours and the
-            // live score silently stopped climbing after that. It failed safe (`effectiveEffort` takes the
-            // max, so the stored row simply won) which is why it went unnoticed. 200_000 is what every
-            // other whole-window HR consumer already passes.
-            let todayHr = await repo.hrSamples(from: from, to: to, limit: 200_000)
+            // The whole window is needed for an identical live Effort; the limit is the window's per-second
+            // row ceiling, not the chart-sized 8000 default or the old unbounded 200k.
+            let todayHr = await repo.hrSamples(from: from, to: to,
+                                               limit: TodayRefreshPlan.hrSampleLimit(from: from, to: to))
             // #2460: the manual HR-max override, then Tanaka, exactly as AnalyticsEngine resolves it
             // for the STORED day. These two numbers meet in `effectiveEffort`, which takes the larger,
             // so a live value on the formula's yardstick outvoted an override set because the real
@@ -2118,18 +2102,21 @@ struct LiquidTodayView: View {
             liveStrainLocal = nil
         }
 
-        async let restA = repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
+        // Reads the cards plot are bounded to the selected day + 30-day spark window (or the day window);
+        // latest-value reads (fitness age, vitality, stress, steps fallback) stay full-history so they cannot
+        // change which point is "latest".
+        async let restA = repo.exploreSeries(key: "sleep_performance", source: "my-whoop", days: seriesDays)
         async let stressA = repo.series(key: "stress", source: "my-whoop")
         async let fitA = repo.exploreSeries(key: "fitness_age", source: "my-whoop")
         async let vo2A = repo.latestVO2max()
         async let vitA = repo.exploreSeries(key: "vitality", source: "my-whoop")
         async let stepsA = repo.exploreSeries(key: "steps_est", source: "my-whoop")
         // Queue 11a: SpO₂ candidate fallback (see `spo2CandidateByDay`'s declaration).
-        async let spo2CandA = repo.exploreSeries(key: "spo2_candidate", source: "my-whoop")
+        async let spo2CandA = repo.exploreSeries(key: "spo2_candidate", source: "my-whoop", days: seriesDays)
         async let weightA = repo.series(key: "weight", source: "apple-health", days: 91)
-        async let appleA = repo.appleDailyRows()
+        async let appleA = repo.appleDailyRows(days: seriesDays)
         async let hrA = repo.hrBuckets(from: from, to: to, bucketSeconds: 300)
-        async let wkA = repo.workoutRows()
+        async let wkA = repo.workoutRows(days: dayWindowDays)
         // Ask the same cross-source resolver the Classic Today view uses which source actually won each
         // displayed score. Include the exact carried-Charge day; a fixed relative lookback can miss a
         // legitimately old carried score.
@@ -2302,8 +2289,12 @@ struct LiquidTodayView: View {
             nHostedStressMasked = 0
         }
 
-        // A superseded run (day swiped, seq bumped) must not publish its stale day over the newer one.
-        if Task.isCancelled { return }
+        // A superseded run (day swiped, key or generation changed) must not publish over the newer one.
+        guard !Task.isCancelled,
+              TodayRefreshPlan.isCurrent(capturedKey: key, currentKey: loadKey,
+                                          capturedGeneration: generation,
+                                          currentGeneration: settledGeneration)
+        else { return }
         hydrationTotalML = nHydrationTotalML
         hydrationGoalML = nHydrationGoalML
         cachedDisplayDay = day
@@ -2349,9 +2340,17 @@ struct LiquidTodayView: View {
     private func loadDeferred() async {
         guard launchSettled else { return }
         let key = deferredLoadKey
+        let generation = settledGeneration
         if deferredStamp.isFresh(key) { return }
+        guard !Task.isCancelled,
+              TodayRefreshPlan.isCurrent(capturedKey: key, currentKey: deferredLoadKey,
+                                          capturedGeneration: generation,
+                                          currentGeneration: settledGeneration)
+        else { return }
+        let runID = loadingDeferredRun + 1
+        loadingDeferredRun = runID
         loadingDeferred = true
-        defer { loadingDeferred = false }
+        defer { if loadingDeferredRun == runID { loadingDeferred = false } }
         let prof = profile.userProfile
         let prevKey = Repository.localDayKey(Calendar.current.date(byAdding: .day, value: -1, to: selectedLogicalDay) ?? selectedLogicalDay)
         let twoDays = await repo.energyDays(from: prevKey, to: selectedDayKey, lookback: selectedDayOffset + 3, profile: prof)
@@ -2366,11 +2365,17 @@ struct LiquidTodayView: View {
         // The sleep activity row's bed → wake span: the shown wake day's main-night span, with the learned habitual hint.
         let dayKey = selectedDayKey
         // allSleepSessions (every block, as the Sleep tab reads them), not repo.sleeps: that one keeps a single winner per night and can lack the shown day.
-        let blocks = (await repo.allSleepSessions()).filter {
+        let blocks = (await repo.allSleepSessions(
+            days: TodayRefreshPlan.dayWindowLookbackDays(selectedDayOffset: selectedDayOffset)
+        )).filter {
             Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
         }
         let nSpan = SleepView.mainNightSpan(blocks, habitualMidsleepSec: await repo.habitualMidsleepSec())
-        if Task.isCancelled { return }
+        guard !Task.isCancelled,
+              TodayRefreshPlan.isCurrent(capturedKey: key, currentKey: deferredLoadKey,
+                                          capturedGeneration: generation,
+                                          currentGeneration: settledGeneration)
+        else { return }
         netEnergyDay = nNetEnergyDay
         netEnergyPrev = nNetEnergyPrev
         if let p = nNetPeriod { netPeriod = p }
@@ -2712,19 +2717,19 @@ private struct HeroScoreCell: View {
 
 // MARK: - Scene controls (LiveState-isolated leaves)
 
-/// "Catching up on strap data" line, shown only while a history offload is really running, then
-/// "Up to date · HH:mm" for a few seconds. A LiveState-isolated leaf so Today's body never observes it.
-/// Claims only what LiveState provides: a chunk COUNT, the connect-time page backlog and the newest record the
-/// offload itself has written (`backfillReachedAt`, never live HR). The strap never reveals a total, so no percent. Rides the shared debounce so the gap
-/// between two chunks does not flicker it. An offload that ended in `lastSyncError` shows no "up to date".
-private struct LiquidCatchUpLine: View {
+/// Today's one status line. It follows the coordinator's phase while a run is active, shows a LiveState-only
+/// strap backfill when the coordinator is idle, and briefly shows the run's honest outcome (never "Done"
+/// before the coordinator finishes). LiveState stays isolated in this leaf. Display-only debounce; no reload
+/// is triggered on a falling edge — the settled generation drives the reload.
+private struct TodayRefreshStatusLine: View {
+    @ObservedObject var coordinator: RefreshCoordinator
     @EnvironmentObject var live: LiveState
-    let hidden: Bool
-    let onChange: (Bool) async -> Void
-    @State private var active = false
-    @State private var doneText: String?
+    @State private var backfilling = false
+    @State private var showsOutcome = false
+    @State private var lastPhase: RefreshCoordinator.Phase = .idle
+    @State private var outcomeTask: Task<Void, Never>?
 
-    private var activeText: String {
+    private var backfillText: String {
         let n = live.syncChunksThisSession
         if let up = SyncActivityCopy.catchUp(dataUpTo: live.backfillReachedAt, now: Date()) {
             var t = up.status
@@ -2740,69 +2745,67 @@ private struct LiquidCatchUpLine: View {
         return t
     }
 
+    private var statusText: String? {
+        TodayRefreshPlan.statusText(phase: coordinator.phase,
+                                    lastOutcome: coordinator.lastOutcome,
+                                    strapBackfilling: backfilling,
+                                    showsOutcome: showsOutcome,
+                                    backfillText: backfillText)
+    }
+
     var body: some View {
         Group {
-            if !hidden, active {
+            if let statusText {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(activeText)
+                    if coordinator.phase != .idle || backfilling {
+                        ProgressView().controlSize(.small)
+                    } else if let outcome = coordinator.lastOutcome,
+                              showsOutcome, TodayRefreshPlan.isUpToDate(outcome) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(StrandPalette.liquidHeart)
+                    }
+                    Text(statusText)
                 }
-            } else if !hidden, let doneText {
-                Text(doneText)
+                .transition(.opacity)
             }
         }
         .font(StrandFont.caption)
         .foregroundStyle(StrandPalette.textSecondary)
-        .padding(.vertical, (!hidden && (active || doneText != nil)) ? 6 : 0)
-        .debouncedSyncSignal(live.backfilling, into: $active)
-        .onChangeCompat(of: active) { now in
-            Task {
-                await onChange(now)
-                guard !now, live.lastSyncError == nil else { return }
-                withAnimation { doneText = String(localized: "Up to date · \(Date().formatted(date: .omitted, time: .shortened))") }
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                if !active { withAnimation { doneText = nil } }
+        .padding(.vertical, statusText == nil ? 0 : 6)
+        .debouncedSyncSignal(live.backfilling, into: $backfilling)
+        .onReceive(coordinator.$phase) { newPhase in
+            let wasActive = lastPhase != .idle
+            lastPhase = newPhase
+            if newPhase == .idle {
+                guard wasActive, coordinator.lastOutcome != nil else { return }
+                withAnimation(.easeOut(duration: 0.22)) { showsOutcome = true }
+                outcomeTask?.cancel()
+                outcomeTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.22)) { showsOutcome = false }
+                }
+            } else {
+                outcomeTask?.cancel()
+                withAnimation(.easeOut(duration: 0.22)) { showsOutcome = false }
             }
         }
-        .animation(.easeOut(duration: 0.22), value: active)
+        .onDisappear { outcomeTask?.cancel() }
     }
 }
 
-/// The liquid pull-to-refresh vessel + a "Syncing…" label. A pure gesture affordance: it answers "did my
-/// pull do anything", and nothing else.
-///
-/// It used to ALSO hold itself up for the whole of `live.backfilling`, because `ble.syncNow()` kicks off a
-/// BLE history offload that far outlives the local `refreshing` flag (which flips false ~350ms after the
-/// pull releases), and at the time the only other feedback was the easy-to-miss header `SyncStatusChip`.
-/// `LiquidCatchUpLine` is now that feedback — an ambient line under the header that carries a live
-/// chunk count — so the long tail belongs there and the vessel hands off to it instead of shadowing it.
-///
-/// No longer reads LiveState at all, so it is no longer an isolated leaf — there is nothing left to
-/// isolate it from.
+/// The liquid pull-to-refresh vessel: a pure gesture affordance that fills with the pull. Progress and the
+/// result live in `TodayRefreshStatusLine`.
 private struct LiquidRefreshIndicator: View {
     let pullY: CGFloat
     let pullThreshold: CGFloat
-    let refreshing: Bool
-    let status: String?
     let liquidHeart: Color
 
     private var progress: CGFloat { min(1, max(0, pullY / pullThreshold)) }
 
     var body: some View {
         ZStack {
-            if let status {
-                VStack(spacing: 6) {
-                    if refreshing {
-                        ProgressView().tint(liquidHeart)
-                    } else {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(liquidHeart)
-                    }
-                    Text(status)
-                        .font(StrandFont.caption)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .multilineTextAlignment(.center)
-                }
-            } else if pullY > 2 {
+            if pullY > 2 {
                 LiquidVessel(value: progress, tint: liquidHeart, animated: false)
                     .frame(width: 30, height: 30)
                     .opacity(progress)
@@ -2810,8 +2813,7 @@ private struct LiquidRefreshIndicator: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: status != nil ? 64 : min(pullY, pullThreshold * 1.15))
-        .animation(.easeOut(duration: 0.22), value: status != nil)
+        .frame(height: min(pullY, pullThreshold * 1.15))
     }
 }
 
@@ -3298,7 +3300,7 @@ extension LiquidTodayView {
 }
 
 /// Active-device battery ring: the strap's charge under an active strap, the ring's own under an active
-/// ring. Battery only; sync status belongs to `LiquidCatchUpLine`. Tap → Devices.
+/// ring. Battery only; sync status belongs to `TodayRefreshStatusLine`. Tap → Devices.
 private struct LiquidBatteryButton: View {
     @EnvironmentObject var live: LiveState
     @EnvironmentObject var router: NavRouter
