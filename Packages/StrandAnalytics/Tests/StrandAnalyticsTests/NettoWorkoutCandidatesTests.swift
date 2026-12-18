@@ -123,6 +123,31 @@ final class NettoWorkoutCandidatesTests: XCTestCase {
         let second = NettoWorkoutCandidates.activeKcal(windows: ws, start: t0 + 400, end: t0 + 780, confirmedHeat: heat)
         XCTAssertEqual(first + second, s.active, accuracy: 1e-9)
     }
+
+    func testLiveEnergyStates() {
+        let empty = NettoWorkoutCandidates.energySplit(windows: [], start: t0, end: t0 + 600,
+                                                       bmrPerDay: 1_728)
+        XCTAssertEqual(NettoWorkoutCandidates.liveEnergyState(empty, isHeatSport: false), .waiting)
+        XCTAssertEqual(NettoWorkoutCandidates.liveEnergyState(empty, isHeatSport: true), .heat)
+
+        let moving = NettoWindow(start: t0, meanHR: 130, stillShare: 0.1, skinMax: nil)
+        let hr = NettoWorkoutCandidates.energySplit(windows: [moving], start: t0, end: t0 + 600,
+                                                    bmrPerDay: 1_728)
+        XCTAssertEqual(NettoWorkoutCandidates.liveEnergyState(hr, isHeatSport: false),
+                       .counting(active: Int(hr.active.rounded()), total: Int(hr.total.rounded())))
+        XCTAssertGreaterThan(hr.active, 0)
+
+        let low = NettoWorkoutCandidates.energySplit(
+            windows: [NettoWindow(start: t0, meanHR: 80, stillShare: 0.1, skinMax: nil)],
+            start: t0, end: t0 + 600, bmrPerDay: 1_728)
+        XCTAssertEqual(NettoWorkoutCandidates.liveEnergyState(low, isHeatSport: false),
+                       .counting(active: 0, total: Int(low.total.rounded())))
+        XCTAssertGreaterThan(low.total, 0)
+
+        let stored = NettoWorkoutCandidates.activeKcal(windows: [moving], start: t0, end: t0 + 600)
+        XCTAssertEqual(NettoWorkoutCandidates.liveEnergyState(hr, isHeatSport: false),
+                       .counting(active: Int(stored.rounded()), total: Int(hr.total.rounded())))
+    }
 }
 
 final class NettoHeatVisitsTests: XCTestCase {

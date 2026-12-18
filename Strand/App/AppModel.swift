@@ -1099,7 +1099,9 @@ final class AppModel: ObservableObject {
         }
         w.peakHr = max(w.peakHr, hr)
         w.avgHr = Int((Double(w.samples.map(\.bpm).reduce(0, +)) / Double(w.samples.count)).rounded())
+        let restingHR = repo.today?.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
         w.liveStrain = StrainScorer.strain(w.samples, maxHR: Double(profile.hrMax),
+                                              restingHR: restingHR,
                                               method: PuffinExperiment.effortMethod, sex: profile.sex) ?? 0
         activeWorkout = w
         // Re-snapshot the durable session so a kill keeps the latest accumulated HR window (#529).

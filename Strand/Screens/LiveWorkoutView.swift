@@ -15,13 +15,10 @@ struct LiveWorkoutView: View {
     @EnvironmentObject private var model: AppModel
     // PERF (scroll/recompose): this screen deliberately does NOT observe `LiveState` directly. A connected
     // strap publishes `LiveState` ~1 Hz (HR + each R-R packet, plus sensor frames), and an
-    // `@EnvironmentObject live` here would invalidate the WHOLE body on every tick — the HR hero, effort
-    // gauge, zone rail and stats grid all re-evaluate even though they read from `model` (smoothed bpm +
-    // scorers), not `live`. The only region that genuinely needs `live` is the additive sensor readout
-    // (speed / cadence / power), so it's extracted into the small `SensorRowIfPresent` leaf below that
-    // owns its OWN `@EnvironmentObject live`. A sensor/R-R packet now re-renders just that row, not the
-    // hero. (`model.live` is its own ObservableObject, so the leaf's `live` is the one that sees the
-    // @Published changes — exactly as the parent's direct observation did before.)
+    // `@EnvironmentObject live` here would invalidate the WHOLE body on every tick. The only region that
+    // genuinely needs `live` is the additive sensor readout (speed / cadence / power), so it's extracted
+    // into the small `SensorRowIfPresent` leaf below that owns its OWN `@EnvironmentObject live`. A sensor/
+    // R-R packet now re-renders just that row, not the hero.
     let onClose: () -> Void
 
     /// Effort display scale (#268) — routes the live Effort read-out through the shared helper so it
@@ -39,359 +36,356 @@ struct LiveWorkoutView: View {
     @State private var showEndConfirm = false
     @State private var showDeleteConfirm = false
 
-    private var zoneSet: HRZoneSet { model.zoneSet }
-    private var zone: Int { model.bpm.map { zoneSet.zoneNumber(forBPM: Double($0)) } ?? 0 }
+    private static let bottomControlDiameter: CGFloat = 56
+    private static let dockBarInset: CGFloat = 4
+    private static let dockBarHeight: CGFloat = 64
+    private static let zoneTrackHeight: CGFloat = 40
 
-    var body: some View { LiveBPMScope(bpm: model.liveBPM) { bpmBody } }
-
-    @ViewBuilder private var bpmBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
-                let cards: [AnyView] = [
-                    AnyView(header),
-                    AnyView(timeBlock),
-                    AnyView(heartRateBlock),
-                    AnyView(effortGauge),
-                    AnyView(zoneSection),
-                    AnyView(statsGrid),
-                    // Live GPS distance + pace (#1195) — a self-gating leaf owning its own recorder
-                    // observation, so a GPS fix re-renders only this card. Renders nothing until the first
-                    // accepted fix, so non-GPS / denied sessions leave the stack unchanged.
-                    AnyView(DistancePaceRowIfPresent(recorder: model.gpsRecorder)),
-                ]
-                ForEach(Array(cards.enumerated()), id: \.offset) { index, card in
-                    card.staggeredAppear(index: index)
+    var body: some View {
+        scrollColumn
+            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+            #if os(iOS)
+            .presentationDragIndicator(.visible)
+            #endif
+            // A scenic Effort-tinted backdrop behind the whole in-exercise screen, fading to the base — the
+            // live workout reads as an Effort-world hero, not a flat panel.
+            .background {
+                ScenicHeroBackground(domain: .effort)
+                    .ignoresSafeArea()
+            }
+            // If the workout ended elsewhere (process restart cleared it), close the screen.
+            .onChangeCompat(of: model.activeWorkout == nil) { gone in if gone { onClose() } }
+            // Arm the realtime HR stream while the in-exercise screen is up (#681). On a WHOOP 5/MG live HR
+            // only flows while the puffin realtime stream is armed; previously only the Live tab armed it, so
+            // starting a manual workout straight from Workouts (Live never opened) left `model.bpm == nil` —
+            // captureWorkoutSample bailed on every sample and endWorkout silently discarded the empty
+            // session. Ref-counted in AppModel, so when this sheet sits over an already-armed Live tab the
+            // two balance and neither disarms the other (mirrors Android LiveWorkoutScreen's DisposableEffect
+            // requestRealtimeHr/releaseRealtimeHr). Balanced: one start on appear, one stop on disappear.
+            .onAppear {
+                model.startRealtimeHR()
+                // Hold the display awake for the session only if the user opted in (#703).
+                if keepScreenOn { ScreenIdle.keepAwake(true) }
+            }
+            .onDisappear {
+                model.stopRealtimeHR()
+                // Always release on the way out so the system idle timer resumes. Even if the toggle was
+                // flipped off mid-workout, this clears any hold we placed.
+                ScreenIdle.keepAwake(false)
+            }
+            // Confirm before ending (#517): ending still requires an explicit confirm so a stray tap on the
+            // compact exit control cannot discard the in-progress recording with no way back.
+            .alert("End this workout?",
+                   isPresented: $showEndConfirm) {
+                Button("Cancel", role: .cancel) { }
+                Button("End", role: .destructive) {
+                    model.endWorkout()
+                    onClose()
                 }
-                // Live-observing leaf: renders the sensor row (and its entrance stagger) only when a
-                // standard fitness sensor is feeding metrics, refreshing on its own packets without
-                // re-rendering the HR hero / effort gauge above (scroll-stutter isolation).
-                SensorRowIfPresent()
+            } message: {
+                Text("This stops recording and saves what's captured so far. It can't be resumed.")
             }
-            .screenPadding()
-            .padding(.vertical, NoopMetrics.space6)
-            .padding(.bottom, NoopMetrics.space8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        #if os(iOS)
-        // #697/#horizontal-swipe parity, see ScreenScaffold. This is the full-screen in-exercise
-        // tracker, up for the whole workout, so worth the same defensive fix.
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        #endif
-        // Floating end / elapsed / sport-type controls sit in the bottom safe area so the scroll
-        // content never owns the chrome and the timer can stay screen-centered.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomControlRow
-        }
-        // A scenic Effort-tinted backdrop behind the whole in-exercise screen, fading to the base — the
-        // live workout reads as an Effort-world hero, not a flat panel.
-        .background {
-            ScenicHeroBackground(domain: .effort)
-                .ignoresSafeArea()
-        }
-        // If the workout ended elsewhere (process restart cleared it), close the screen.
-        .onChangeCompat(of: model.activeWorkout == nil) { gone in if gone { onClose() } }
-        // Arm the realtime HR stream while the in-exercise screen is up (#681). On a WHOOP 5/MG live HR
-        // only flows while the puffin realtime stream is armed; previously only the Live tab armed it, so
-        // starting a manual workout straight from Workouts (Live never opened) left `model.bpm == nil` —
-        // captureWorkoutSample bailed on every sample and endWorkout silently discarded the empty
-        // session. Ref-counted in AppModel, so when this sheet sits over an already-armed Live tab the
-        // two balance and neither disarms the other (mirrors Android LiveWorkoutScreen's DisposableEffect
-        // requestRealtimeHr/releaseRealtimeHr). Balanced: one start on appear, one stop on disappear.
-        .onAppear {
-            model.startRealtimeHR()
-            // Hold the display awake for the session only if the user opted in (#703).
-            if keepScreenOn { ScreenIdle.keepAwake(true) }
-        }
-        .onDisappear {
-            model.stopRealtimeHR()
-            // Always release on the way out so the system idle timer resumes. Even if the toggle was
-            // flipped off mid-workout, this clears any hold we placed.
-            ScreenIdle.keepAwake(false)
-        }
-        // Confirm before ending (#517): ending still requires an explicit confirm so a stray tap on the
-        // compact exit control cannot discard the in-progress recording with no way back.
-        .alert("End this workout?",
-               isPresented: $showEndConfirm) {
-            Button("Cancel", role: .cancel) { }
-            Button("End", role: .destructive) {
-                model.endWorkout()
-                onClose()
+            .confirmationDialog("Delete", isPresented: $showDeleteConfirm,
+                                titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    model.discardWorkout()
+                    onClose()
+                }
+                Button("Cancel", role: .cancel) { }
             }
-        } message: {
-            Text("This stops recording and saves what's captured so far. It can't be resumed.")
-        }
-        .confirmationDialog("Delete", isPresented: $showDeleteConfirm,
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                model.discardWorkout()
-                onClose()
+    }
+
+    // MARK: - Scroll column
+
+    private var scrollColumn: some View {
+        LiveBPMScope(bpm: model.liveBPM) {
+            GeometryReader { geo in
+                let zoneSet = model.zoneSet
+                let zone = model.bpm.map { zoneSet.zoneNumber(forBPM: Double($0)) } ?? 0
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: NoopMetrics.space2)
+                        hero(zone: zone, zoneSet: zoneSet)
+                        Spacer(minLength: NoopMetrics.space6)
+                        DistancePaceRowIfPresent(recorder: model.gpsRecorder)
+                        SensorRowIfPresent()
+                        zoneCard(zone: zone, zoneSet: zoneSet)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+                    .screenPadding()
+                }
+                #if os(iOS)
+                .scrollBounceBehavior(.basedOnSize)
+                #endif
             }
-            Button("Cancel", role: .cancel) { }
         }
     }
+
+    // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .center) {
-            HStack(spacing: NoopMetrics.space1) {
-                Circle()
-                    .fill(StrandPalette.metricRose)
-                    .frame(width: 7, height: 7)
-                Group {
-                    if model.activeWorkout?.isPaused == true { Text("Paused") }
-                    else { Text("Recording workout") }
-                }
-                .textCase(.uppercase)
-                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                .foregroundStyle(StrandPalette.metricRose)
+        let workout = model.activeWorkout
+        let paused = workout?.isPaused == true
+        let sport = workout?.sport ?? WorkoutCatalog.defaultSportName
+        let statusColor = paused ? StrandPalette.statusWarning : StrandPalette.metricRose
+        return HStack(alignment: .center, spacing: NoopMetrics.space2) {
+            Button { onClose() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .frame(width: NoopMetrics.compactControlSize, height: NoopMetrics.compactControlSize)
+                    .contentShape(Circle())
             }
-            .padding(.horizontal, NoopMetrics.space2)
-            .padding(.vertical, NoopMetrics.space1)
-            .background(NoopPanelSurface(tint: StrandPalette.metricRose, cornerRadius: NoopMetrics.cardRadius))
-            .clipShape(RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Recording workout"))
-    }
+            .nativeLiquidGlassWorkoutControl()
+            .accessibilityLabel(Text("Minimize workout"))
+            .accessibilityHint(Text("Recording continues"))
 
-    /// Centered elapsed-time stack — same TimelineView source as before; card chrome removed so
-    /// TIME sits as a free hero metric above heart rate.
-    private var timeBlock: some View {
-        Group {
-            if let workout = model.activeWorkout {
-                VStack(spacing: NoopMetrics.space1) {
-                    Text("TIME")
+            Spacer(minLength: 0)
+
+            HStack(alignment: .center, spacing: NoopMetrics.space2) {
+                WorkoutTypeIcon(workoutType: sport, size: 16, color: StrandPalette.effortColor)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(sport)
+                        .font(StrandFont.headline)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                        .lineLimit(1)
+                    HStack(spacing: NoopMetrics.space1) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7, height: 7)
+                        Group {
+                            if paused { Text("Paused") }
+                            else { Text("Recording") }
+                        }
                         .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(Self.elapsed(seconds: workout.elapsed()))
-                            .font(StrandFont.number(56)).monospacedDigit()
-                            .foregroundStyle(StrandPalette.textPrimary)
-                            .contentTransition(.numericText())
+                        .textCase(.uppercase)
+                        .foregroundStyle(statusColor)
                     }
                 }
-                .frame(maxWidth: .infinity)
             }
+
+            Spacer(minLength: 0)
+
+            Button { showDeleteConfirm = true } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StrandPalette.statusCritical)
+                    .frame(width: NoopMetrics.compactControlSize, height: NoopMetrics.compactControlSize)
+                    .contentShape(Circle())
+            }
+            .nativeLiquidGlassWorkoutControl()
+            .accessibilityLabel(Text("Delete workout"))
         }
+        .frame(height: 44)
+        .screenPadding()
     }
 
-    /// Centered live HR stack — bpm unit sits under the value; the zone capsule moved to `zoneSection`.
-    private var heartRateBlock: some View {
-        let tint = zone >= 1 ? StrandPalette.hrZoneColor(zone) : StrandPalette.effortColor
-        return VStack(spacing: NoopMetrics.space1) {
-            Text("HEART RATE")
-                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                .foregroundStyle(StrandPalette.textSecondary)
+    // MARK: - Hero
+
+    private func hero(zone: Int, zoneSet: HRZoneSet) -> some View {
+        VStack(spacing: NoopMetrics.space1) {
             if let bpm = model.bpm {
                 CountUpText(value: Double(bpm),
                             format: { "\(Int($0.rounded()))" },
-                            font: StrandFont.rounded(72, weight: .semibold),
-                            color: tint)
+                            font: StrandFont.display(104),
+                            color: zone >= 1 ? StrandPalette.hrZoneColor(zone) : StrandPalette.textPrimary)
+                    .tracking(StrandFont.displayTracking(104))
             } else {
                 Text("—")
-                    .font(StrandFont.rounded(72, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(StrandFont.display(104))
+                    .foregroundStyle(StrandPalette.textTertiary)
             }
-            Text("bpm")
-                .font(StrandFont.subhead)
-                .foregroundStyle(StrandPalette.textSecondary)
+            HStack(spacing: NoopMetrics.space1) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .accessibilityHidden(true)
+                Text("bpm")
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+            if model.bpm == nil {
+                Text("Waiting for heart rate")
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            } else {
+                zoneLine(zone: zone, zoneSet: zoneSet)
+            }
         }
         .frame(maxWidth: .infinity)
     }
 
-    /// Centered Effort stack — same `liveStrain` / Effort-scale conversion and `StrainGauge` intensity
-    /// label as before. Card chrome and side-by-side layout removed so the value sits as a free hero
-    /// metric between heart rate and the zone rail. Display-only; captured value stays 0–100.
-    private var effortGauge: some View {
-        let strain = model.activeWorkout?.liveStrain ?? 0
+    private func zoneLine(zone: Int, zoneSet: HRZoneSet) -> some View {
+        let title = zone >= 1 ? String(localized: "Zone \(zone) · \(Self.zoneName(zone))")
+                              : String(localized: "Below Zone 1")
+        let range = zone >= 1 ? ZoneRangeText.zoneRangeText(zoneSet, zone: zone)
+                              : Self.belowZone1Range(zoneSet)
+        let titleColor = zone >= 1 ? StrandPalette.hrZoneColor(zone) : StrandPalette.textPrimary
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space2) {
+                Text(title)
+                    .font(StrandFont.headline)
+                    .foregroundStyle(titleColor)
+                Text(range)
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+            VStack(spacing: NoopMetrics.spaceHalf) {
+                Text(title)
+                    .font(StrandFont.headline)
+                    .foregroundStyle(titleColor)
+                Text(range)
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+        }
+    }
+
+    // MARK: - Zone card
+
+    private func zoneCard(zone: Int, zoneSet: HRZoneSet) -> some View {
+        // shortcut: sorts every second, fine to ~3 h at 1 Hz, make incremental if profiled
+        let tiz = HRZones.timeInZone(model.activeWorkout?.samples ?? [], zoneSet: zoneSet)
+        let maxSeconds = tiz.seconds.max() ?? 0
+        let workout = model.activeWorkout
+        let avg = workout?.avgHr ?? 0
+        let peak = workout?.peakHr ?? 0
+        return NoopCard(padding: NoopMetrics.cardInnerPadding) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                Text("TIME IN ZONES")
+                    .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                HStack(alignment: .top, spacing: NoopMetrics.space2) {
+                    ForEach(1...5, id: \.self) { z in
+                        let active = z == zone
+                        let color = StrandPalette.hrZoneColor(z)
+                        let seconds = tiz.seconds(inZone: z)
+                        let fraction = maxSeconds > 0 ? seconds / maxSeconds : 0
+                        VStack(spacing: NoopMetrics.space1) {
+                            ZStack(alignment: .bottom) {
+                                RoundedRectangle(cornerRadius: NoopMetrics.space1, style: .continuous)
+                                    .fill(color.opacity(0.14))
+                                RoundedRectangle(cornerRadius: NoopMetrics.space1, style: .continuous)
+                                    .fill(color.opacity(active ? 1 : 0.55))
+                                    .frame(height: Self.zoneTrackHeight * CGFloat(fraction))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: Self.zoneTrackHeight)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: NoopMetrics.space1, style: .continuous)
+                                    .strokeBorder(active ? color : StrandPalette.hairline,
+                                                  lineWidth: active ? 1.5 : 1)
+                            )
+                            Text("Z\(z)")
+                                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
+                                .foregroundStyle(active ? color : StrandPalette.textTertiary)
+                            Text(ActiveWorkoutClock.clock(Int(seconds.rounded())))
+                                .font(StrandFont.captionNumber)
+                                .foregroundStyle(active ? StrandPalette.textPrimary : StrandPalette.textSecondary)
+                                .lineLimit(1).minimumScaleFactor(0.6)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                if tiz.belowZone1 >= 60 {
+                    Text("Below Zone 1 · \(ActiveWorkoutClock.clock(Int(tiz.belowZone1.rounded())))")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+                Rectangle()
+                    .fill(StrandPalette.hairline)
+                    .frame(height: NoopMetrics.hairlineWidth)
+                HStack(spacing: 0) {
+                    zoneStat(String(localized: "AVG"),
+                             value: avg > 0 ? "\(avg)" : "—",
+                             showsUnit: avg > 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Rectangle()
+                        .fill(StrandPalette.hairline)
+                        .frame(width: NoopMetrics.hairlineWidth, height: 28)
+                        .padding(.horizontal, NoopMetrics.space3)
+                    zoneStat(String(localized: "PEAK"),
+                             value: peak > 0 ? "\(peak)" : "—",
+                             showsUnit: peak > 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func zoneStat(_ label: String, value: String, showsUnit: Bool) -> some View {
+        VStack(alignment: .leading, spacing: NoopMetrics.spaceHalf) {
+            Text(label)
+                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
+                .foregroundStyle(StrandPalette.textSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space1) {
+                Text(value)
+                    .font(StrandFont.number(22))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                if showsUnit {
+                    Text("bpm")
+                        .font(StrandFont.caption)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Dock
+
+    private var dock: some View {
+        let workout = model.activeWorkout
+        let paused = workout?.isPaused == true
+        let startTs = workout.map { Int($0.start.timeIntervalSince1970) } ?? Int(Date().timeIntervalSince1970)
+        let sport = workout?.sport ?? WorkoutCatalog.defaultSportName
+        let hasEffortScore = !(workout?.samples.isEmpty ?? true)
+        let strain = workout?.liveStrain ?? 0
         let displayEffort = UnitFormatter.effortValue(strain, scale: effortScale)
         let maxValue = effortScale == .whoop ? 21.0 : 100.0
         let fraction = min(max(displayEffort / maxValue, 0), 1)
-        // VoiceOver needs the selected scale maximum (0–21 / 0–100) even though the visible denominator
-        // was removed from the glanceable layout. Reuse the same localized "of %@" caption as Today /
-        // Week-in-review, and format the spoken value like the on-screen CountUpText.
-        let valueText = effortScale == .whoop
-            ? String(format: "%.1f", displayEffort)
-            : "\(Int(displayEffort.rounded()))"
+        let effortState = StrainGauge.stateLabel(forFraction: fraction)
         let scaleCaption = String(localized: "of \(UnitFormatter.effortScaleMax(effortScale))")
-        let effortAccessibilityLabel = "\(String(localized: "Effort")) \(valueText) \(scaleCaption)"
-        return VStack(spacing: NoopMetrics.space1) {
-            CountUpText(value: displayEffort,
-                        format: { value in
-                            effortScale == .whoop
-                                ? String(format: "%.1f", value)
-                                : "\(Int(value.rounded()))"
-                        },
-                        font: StrandFont.rounded(56, weight: .semibold),
-                        color: StrandPalette.textPrimary)
-            .accessibilityLabel(effortAccessibilityLabel)
-            .accessibilityValue(Text(StrainGauge.stateLabel(forFraction: fraction)))
-
-            Text("EFFORT BUILDING")
-                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                .foregroundStyle(StrandPalette.effortColor)
-            Text(StrainGauge.stateLabel(forFraction: fraction))
-                .font(StrandFont.captionNumber)
-                .foregroundStyle(StrandPalette.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// Zone status capsule + rail + caption — same zone derivation and copy; capsule sits on the
-    /// HR ZONE header row instead of beside the heart-rate value.
-    private var zoneSection: some View {
-        let tint = zone >= 1 ? StrandPalette.hrZoneColor(zone) : StrandPalette.effortColor
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("HR ZONE")
-                    .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                    .foregroundStyle(StrandPalette.textSecondary)
-                Spacer()
-                Text(zone >= 1 ? "Zone \(zone) · \(Self.zoneName(zone))" : "Below Zone 1")
-                    .font(StrandFont.captionNumber)
-                    .foregroundStyle(tint)
-                    .multilineTextAlignment(.trailing)
-                    .padding(.horizontal, NoopMetrics.space2)
-                    .padding(.vertical, NoopMetrics.space1)
-                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous))
+        let effortValue = hasEffortScore ? UnitFormatter.effortDisplay(strain, scale: effortScale) : "—"
+        let effortCaption = "\(effortState) \(scaleCaption)"
+        let effortA11y = "\(effortValue) \(effortState) \(scaleCaption)"
+        return VStack(spacing: NoopMetrics.space2) {
+            HStack(alignment: .top, spacing: NoopMetrics.space3) {
+                LiveEnergyTile(repo: model.repo, startTs: startTs, sport: sport, isPaused: paused)
+                EffortTile(value: effortValue, caption: effortCaption, accessibilityValue: effortA11y)
             }
-            HStack(spacing: 6) {
-                ForEach(1...5, id: \.self) { z in
-                    let active = z == zone
-                    let color = StrandPalette.hrZoneColor(z)
-                    RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
-                        .fill(active ? color : color.opacity(0.18))
-                        .frame(height: active ? 44 : 34)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: NoopVisualStyle.cardRadius, style: .continuous)
-                                .strokeBorder(active ? color : StrandPalette.hairline, lineWidth: 1)
-                        )
-                        .overlay(
-                            Text("Z\(z)")
-                                .font(StrandFont.captionNumber)
-                                .foregroundStyle(active ? StrandPalette.surfaceBase : StrandPalette.textTertiary)
-                        )
-                }
-            }
-            if let band = zoneSet.zones.first(where: { $0.number == zone }) {
-                Text("Zone \(zone): \(Int(band.lower))-\(Int(band.upper)) bpm (\(Int(band.lowerPct * 100))-\(Int(band.upperPct * 100))% max HR)")
-                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
-            } else {
-                Text("Warming up. Keep moving to climb into Zone 1.")
-                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
-    }
-
-    private var statsGrid: some View {
-        let w = model.activeWorkout
-        return NoopCard(padding: NoopMetrics.cardInnerPadding) {
-            HStack(spacing: 0) {
-                stat(String(localized: "AVG"), (w?.avgHr ?? 0) > 0 ? "\(w!.avgHr)" : "—",
-                     tint: (w?.avgHr ?? 0) > 0 ? StrandPalette.metricRose : StrandPalette.textPrimary)
-                statDivider
-                stat(String(localized: "PEAK"), (w?.peakHr ?? 0) > 0 ? "\(w!.peakHr)" : "—",
-                     tint: (w?.peakHr ?? 0) > 0 ? StrandPalette.metricRose : StrandPalette.textPrimary)
-                statDivider
-                stat(String(localized: "EFFORT"), UnitFormatter.effortDisplay(w?.liveStrain ?? 0, scale: effortScale),
-                     tint: StrandPalette.strainColor(w?.liveStrain ?? 0))
-            }
-        }
-    }
-
-    private func stat(_ title: String, _ value: String, tint: Color = StrandPalette.textPrimary) -> some View {
-        VStack(spacing: NoopMetrics.space1) {
-            Text(title)
-                .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
-                .foregroundStyle(StrandPalette.textSecondary)
-            Text(value)
-                .font(StrandFont.number(28))
-                .foregroundStyle(tint)
-                .lineLimit(1).minimumScaleFactor(0.6)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var statDivider: some View {
-        Rectangle()
-            .fill(StrandPalette.hairline)
-            .frame(width: 1, height: 48)
-    }
-
-    // MARK: - Bottom floating controls
-
-    /// Diameter shared by every Liquid Glass circle in the bottom capsule, so the row reads as one
-    /// set of controls rather than a mix of sizes.
-    ///
-    /// It used to justify itself as keeping "the centered timer optically balanced against equal side
-    /// chrome". The side chrome has not been equal since #1533 put two circles on the left and one on
-    /// the right, and the timer is no longer centred against them — see `bottomControlRow`.
-    private static let bottomControlDiameter: CGFloat = 56
-    /// Tight inset so the glass circles nest into the capsule ends (stopwatch-bar proportions).
-    private static let bottomBarInset: CGFloat = 4
-
-    /// One shared dark floating capsule: discard · pause · elapsed · end.
-    ///
-    /// Laid out in ONE HStack, so the timer and the controls cannot overlap. #1068 built this as a
-    /// ZStack with the timer centred independently — deliberately, "so uneven label widths cannot pull
-    /// the time off-center" — and that held while the bar carried one circle per side. #1533 added the
-    /// discard and pause controls to the left group, and a centred 40pt timer then began where two
-    /// 56pt circles plus their spacing end: `0:02` merely touched the pause button, and anything wider
-    /// went under it. A field report of "two timers" was this one half-occluded, read as a duplicate of
-    /// the big TIME readout above. `.allowsHitTesting(false)` on the timer was already a tell that it
-    /// sat beneath something tappable.
-    ///
-    /// The trade is deliberate: the timer now sits centred in the space the buttons leave rather than
-    /// in the bar, so it reads slightly right of true centre because the left chrome is heavier. That
-    /// is the cost of the layout being unable to collide at all. The buttons keep the positions they
-    /// have shipped with — moving pause to the right would centre the timer better and would also move
-    /// a control under the thumb of everyone already using this screen, which is a worse trade than an
-    /// off-centre clock.
-    ///
-    /// It can still run out of ROOM, and the arithmetic is tighter than it looks: three 56pt circles
-    /// and their gaps leave the timer roughly 161pt on a 393pt screen, against about 144pt for a
-    /// `1:30:00` at 40pt monospaced. On a 375pt device, or at a larger Dynamic Type, that does not fit,
-    /// so the timer scales rather than overflowing the capsule. The alternative considered — padding
-    /// the timer clear of the widest group to keep true centring — left it barely 105pt and would have
-    /// truncated the same clock outright.
-    private var bottomControlRow: some View {
-        HStack(spacing: NoopMetrics.space2) {
-            deleteWorkoutGlassButton
-            pauseWorkoutGlassButton
-            Spacer(minLength: NoopMetrics.space2)
-            bottomElapsedTimer
-                .allowsHitTesting(false)
-                // Scaling down is the honest failure when the room runs out: truncating a clock to
-                // "1:30:0" would be worse than a smaller one. Same idiom the rest of this file uses.
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                // NO layoutPriority here, deliberately. Raising the timer's priority sizes it BEFORE
-                // the three circles, and those are fixed 56pt frames — inflexible, so when the space
-                // runs out they do not shrink, they clip. That inverts which element gives way: a
-                // half-drawn pause button is worse than a smaller clock, and a clipped control is the
-                // failure this whole change exists to remove. At equal priority the inflexible frames
-                // are satisfied first and the Text scales into what is left, which is the order wanted.
-            Spacer(minLength: NoopMetrics.space2)
-            endWorkoutGlassButton
-        }
-        .padding(Self.bottomBarInset)
-        .background {
-            NoopPanelSurface(cornerRadius: NoopVisualStyle.cardRadius, elevated: true)
+            controlBar(paused: paused)
         }
         .padding(.horizontal, NoopMetrics.space4)
         .padding(.top, NoopMetrics.space2)
         .padding(.bottom, NoopMetrics.space3)
     }
 
-    /// Same `activeWorkout.start` + `TimelineView` source as the hero TIME block — plain primary text,
-    /// no card / glass / capsule behind it (the shared bar owns the surface).
-    private var bottomElapsedTimer: some View {
+    private func controlBar(paused: Bool) -> some View {
+        HStack(spacing: 0) {
+            pauseWorkoutGlassButton(paused: paused)
+            Spacer(minLength: NoopMetrics.space2)
+            bottomElapsedTimer(paused: paused)
+                .allowsHitTesting(false)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: NoopMetrics.space2)
+            endWorkoutGlassButton
+        }
+        .padding(Self.dockBarInset)
+        .frame(height: Self.dockBarHeight)
+        .background {
+            NoopPanelSurface(cornerRadius: NoopVisualStyle.pillRadius, elevated: true)
+        }
+    }
+
+    private func bottomElapsedTimer(paused: Bool) -> some View {
         Group {
             if let workout = model.activeWorkout {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(Self.elapsed(seconds: workout.elapsed()))
                         .font(StrandFont.number(40)).monospacedDigit()
-                        .foregroundStyle(StrandPalette.textPrimary)
+                        .foregroundStyle(paused ? StrandPalette.textSecondary : StrandPalette.textPrimary)
                         .contentTransition(.numericText())
                 }
                 .accessibilityLabel(Text("Elapsed time"))
@@ -401,11 +395,11 @@ struct LiveWorkoutView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var endWorkoutGlassButton: some View {
+    private func endWorkoutGlassButton: some View {
         Button { showEndConfirm = true } label: {
-            Image(systemName: "xmark")
+            Image(systemName: "stop.fill")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(StrandPalette.textPrimary)
+                .foregroundStyle(StrandPalette.statusCritical)
                 .frame(width: Self.bottomControlDiameter, height: Self.bottomControlDiameter)
                 .contentShape(Circle())
         }
@@ -414,29 +408,16 @@ struct LiveWorkoutView: View {
         .accessibilityHint(Text("Stops recording and saves what's captured so far"))
     }
 
-    private var pauseWorkoutGlassButton: some View {
-        let paused = model.activeWorkout?.isPaused == true
-        return Button { model.toggleWorkoutPause() } label: {
+    private func pauseWorkoutGlassButton(paused: Bool) -> some View {
+        Button { model.toggleWorkoutPause() } label: {
             Image(systemName: paused ? "play.fill" : "pause.fill")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(StrandPalette.textPrimary)
+                .foregroundStyle(paused ? StrandPalette.accent : StrandPalette.textPrimary)
                 .frame(width: Self.bottomControlDiameter, height: Self.bottomControlDiameter)
                 .contentShape(Circle())
         }
         .nativeLiquidGlassWorkoutControl()
         .accessibilityLabel(Text(paused ? "Resume" : "Pause"))
-    }
-
-    private var deleteWorkoutGlassButton: some View {
-        Button { showDeleteConfirm = true } label: {
-            Image(systemName: "trash")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(StrandPalette.statusCritical)
-                .frame(width: Self.bottomControlDiameter, height: Self.bottomControlDiameter)
-                .contentShape(Circle())
-        }
-        .nativeLiquidGlassWorkoutControl()
-        .accessibilityLabel(Text("Delete"))
     }
 
     // MARK: - Helpers
@@ -459,6 +440,11 @@ struct LiveWorkoutView: View {
         default: return ""
         }
     }
+
+    private static func belowZone1Range(_ set: HRZoneSet) -> String {
+        guard let lower = set.zones.first?.lower else { return "" }
+        return String(localized: "under \(Int(lower.rounded(.up))) bpm")
+    }
 }
 
 // MARK: - Native Liquid Glass workout controls
@@ -478,22 +464,152 @@ private extension View {
     }
 }
 
+// MARK: - Dock tiles
+
+/// Live active calories tile. Polls the same repository energy resolver the saved workout uses, on a
+/// 30 s cadence (10 s while waiting for the first heart-rate-backed window) only while the scene is active.
+private struct LiveEnergyTile: View {
+    let repo: Repository
+    let startTs: Int
+    let sport: String
+    let isPaused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var state: LiveEnergyState?
+
+    private static let groupedFmt: NumberFormatter = {
+        let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0; return f
+    }()
+
+    var body: some View {
+        NoopCard(padding: 14) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                HStack(spacing: NoopMetrics.space1) {
+                    Image(systemName: "flame.fill")
+                        .font(StrandFont.overline)
+                        .foregroundStyle(StrandPalette.metricAmber)
+                        .accessibilityHidden(true)
+                    Text("ACTIVE KCAL")
+                        .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+                Text(valueText)
+                    .font(StrandFont.number(40))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                if let captionText = captionText {
+                    Text(captionText)
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                let nowTs = Int(Date().timeIntervalSince1970)
+                let split = await repo.nettoWorkoutEnergy(start: startTs, end: max(nowTs, startTs))
+                let next = NettoWorkoutCandidates.liveEnergyState(split, isHeatSport: sport == "Sauna")
+                state = next
+                let seconds: UInt64
+                if case .waiting = next { seconds = 10 } else { seconds = 30 }
+                do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
+                catch { return }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Active calories"))
+        .accessibilityValue(Text(accessibilityValue))
+    }
+
+    private var valueText: String {
+        switch state {
+        case .some(.counting(let active, _)): return grouped(active)
+        case .some(.waiting), .some(.heat), .none: return "—"
+        }
+    }
+
+    private var captionText: String? {
+        switch state {
+        case .none:
+            return nil
+        case .some(.waiting):
+            return String(localized: "First reading in ~1 min")
+        case .some(.heat):
+            return String(localized: "Heat is not counted as activity")
+        case .some(.counting(_, let total)):
+            if isPaused { return String(localized: "Counts through pauses") }
+            return String(localized: "\(grouped(total)) total · estimate")
+        }
+    }
+
+    private var accessibilityValue: String {
+        switch state {
+        case .some(.counting(let active, let total)):
+            return String(localized: "\(grouped(active)) kilocalories, estimate, \(grouped(total)) in total")
+        case .some(.waiting):
+            return String(localized: "First reading in ~1 min")
+        case .some(.heat):
+            return String(localized: "Heat is not counted as activity")
+        case .none:
+            return "—"
+        }
+    }
+
+    private func grouped(_ value: Int) -> String {
+        Self.groupedFmt.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}
+
+/// Live Effort tile: same Effort display scale and `StrainGauge` state word as the rest of the app.
+private struct EffortTile: View {
+    let value: String
+    let caption: String
+    let accessibilityValue: String
+
+    var body: some View {
+        NoopCard(padding: 14) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                HStack(spacing: NoopMetrics.space1) {
+                    Image(systemName: "bolt.fill")
+                        .font(StrandFont.overline)
+                        .foregroundStyle(StrandPalette.effortColor)
+                        .accessibilityHidden(true)
+                    Text("EFFORT")
+                        .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+                Text(value)
+                    .font(StrandFont.number(40))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(caption)
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Effort"))
+        .accessibilityValue(Text(accessibilityValue))
+    }
+}
+
 // MARK: - Live-observing leaf (scroll-stutter isolation)
 
 /// Additive readout for a connected standard fitness sensor (a footpod / bike speed-cadence sensor /
 /// power meter) feeding RSC/CSC/CPS ALONGSIDE heart rate. Only the fields the sensor actually sent
-/// render — each metric is dropped when its value is absent, and the WHOLE block (panel + entrance stagger)
-/// is hidden when nothing is present (`live.hasSensorMetrics`), so a plain HR-only workout looks exactly
-/// as before. Speed follows the exercise-distance preference; cadence stays per-minute and power in watts.
-/// Tinted with the Effort world so it reads as part of the hero, not a competing accent. Nothing
-/// here touches HR / zone / effort.
+/// render — each metric is dropped when its value is absent, and the WHOLE block is hidden when nothing
+/// is present (`live.hasSensorMetrics`), so a plain HR-only workout looks exactly as before. Speed follows
+/// the exercise-distance preference; cadence stays per-minute and power in watts.
 ///
 /// This is a standalone leaf that owns its OWN `@EnvironmentObject live` (the parent `LiveWorkoutView`
 /// no longer observes `LiveState`), so an incoming sensor / R-R packet re-renders only this row, not the
-/// HR hero / effort gauge / zone rail above. The gate, layout and `staggeredAppear(index: 5)` are
-/// preserved verbatim (index bumped to 7 — 6 after the glanceable layout split TIME / HR / Effort / zone
-/// into separate stagger slots, then 7 after the live distance/pace card #1195 took the slot before it),
-/// so the rendered output matches the previous inline code.
+/// HR hero / effort gauge / zone rail above.
 private struct SensorRowIfPresent: View {
     @EnvironmentObject private var live: LiveState
     @AppStorage(UnitPrefs.systemKey) private var unitSystemRaw = UnitSystem.metric.rawValue
@@ -510,32 +626,32 @@ private struct SensorRowIfPresent: View {
                 live.sensorSpeedKmh, system: distanceUnitSystem)
             let cadence = LiveState.formatCadence(live.sensorCadence)
             let power = LiveState.formatPowerWatts(live.sensorPowerWatts)
-            NoopCard(padding: NoopMetrics.cardInnerPadding, tint: StrandPalette.effortColor) {
+            NoopCard(padding: NoopMetrics.cardInnerPadding) {
                 VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                     Text("SENSOR")
                         .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
                         .foregroundStyle(StrandPalette.textSecondary)
                     HStack(spacing: NoopMetrics.gap) {
-                        if let speed { stat(String(localized: "SPEED"), speed, tint: StrandPalette.effortColor) }
-                        if let cadence { stat(String(localized: "CADENCE"), "\(cadence)/min", tint: StrandPalette.effortColor) }
-                        if let power { stat(String(localized: "POWER"), "\(power) W", tint: StrandPalette.effortColor) }
+                        if let speed { stat(String(localized: "SPEED"), speed) }
+                        if let cadence { stat(String(localized: "CADENCE"), "\(cadence)/min") }
+                        if let power { stat(String(localized: "POWER"), "\(power) W") }
                     }
                 }
             }
-            .staggeredAppear(index: 7)
+            .padding(.bottom, NoopMetrics.gap)
         }
     }
 
     /// Compact sensor value used inside this leaf's shared panel, keeping its high-frequency updates
     /// isolated from the rest of the workout screen.
-    private func stat(_ title: String, _ value: String, tint: Color = StrandPalette.textPrimary) -> some View {
+    private func stat(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: NoopMetrics.space1) {
             Text(title)
                 .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
                 .foregroundStyle(StrandPalette.textSecondary)
             Text(value)
-                .font(StrandFont.number(26))
-                .foregroundStyle(tint)
+                .font(StrandFont.number(34))
+                .foregroundStyle(StrandPalette.textPrimary)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -548,8 +664,8 @@ private struct SensorRowIfPresent: View {
 ///
 /// A standalone leaf that owns its OWN `@ObservedObject` on the recorder (the parent `LiveWorkoutView`
 /// does not observe it), so a GPS fix re-renders only this card — not the HR hero / effort gauge above,
-/// the same scroll-stutter isolation as `SensorRowIfPresent`. Self-gates to nothing until the first
-/// accepted fix, so a denied-permission or GPS-less (Mac) session shows no empty card. Mirrors Android's
+/// the same scroll-stutter isolation as `SensorRowIfPresent`. Self-gates to nothing until two accepted
+/// fixes, so a denied-permission or GPS-less (Mac) session shows no empty card. Mirrors Android's
 /// gated distance/pace row in `LiveWorkoutScreen`.
 private struct DistancePaceRowIfPresent: View {
     @ObservedObject var recorder: GpsWorkoutRecorder
@@ -562,23 +678,25 @@ private struct DistancePaceRowIfPresent: View {
     }
 
     var body: some View {
-        // `isRecording` is essential, not just `pointCount > 0`: the recorder is a single long-lived
-        // object and `stop()` leaves `pointCount`/`distanceM` intact (only `start()` resets them, and it
-        // runs solely for distance sports). Without the `isRecording` guard a non-GPS workout started
-        // after a GPS one would show the previous session's stale distance. Together they mean "a GPS
-        // recording is live AND has at least one accepted fix" — the Android `gpsEnabled && track` twin.
-        if recorder.isRecording, recorder.pointCount > 0 {
-            NoopCard(padding: NoopMetrics.cardInnerPadding, tint: StrandPalette.effortColor) {
+        // `isRecording` is essential, not just `pointCount`: the recorder is a single long-lived object
+        // and `stop()` leaves `pointCount`/`distanceM` intact (only `start()` resets them, and it runs
+        // solely for distance sports). Without the `isRecording` guard a non-GPS workout started after a
+        // GPS one would show the previous session's stale distance. Together they mean "a GPS recording
+        // is live AND has at least two accepted fixes" — the Android `gpsEnabled && track` twin.
+        if recorder.isRecording, recorder.pointCount >= 2 {
+            NoopCard(padding: NoopMetrics.cardInnerPadding) {
                 HStack(spacing: 0) {
-                    // "Distance"/"Pace" are already localized (reused from the detail view); uppercased for
-                    // the caps stat grid, exactly as the detail route stats do.
+                    // Labels are reused from the detail view; uppercased for the caps stat grid.
                     stat(String(localized: "Distance").uppercased(),
                          UnitFormatter.distanceFromMeters(recorder.distanceM, system: distanceUnitSystem))
-                    statDivider
-                    stat(String(localized: "Pace").uppercased(),
-                         UnitFormatter.paceFromSecPerKm(recorder.paceSecPerKm, system: distanceUnitSystem))
+                    if recorder.distanceM > 0 {
+                        statDivider
+                        stat(String(localized: "Avg pace").uppercased(),
+                             UnitFormatter.paceFromSecPerKm(recorder.paceSecPerKm, system: distanceUnitSystem))
+                    }
                 }
             }
+            .padding(.bottom, NoopMetrics.gap)
         }
     }
 
@@ -588,8 +706,8 @@ private struct DistancePaceRowIfPresent: View {
                 .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
                 .foregroundStyle(StrandPalette.textSecondary)
             Text(value)
-                .font(StrandFont.number(28))
-                .foregroundStyle(StrandPalette.effortColor)
+                .font(StrandFont.number(34))
+                .foregroundStyle(StrandPalette.textPrimary)
                 .lineLimit(1).minimumScaleFactor(0.5)
         }
         .frame(maxWidth: .infinity)
