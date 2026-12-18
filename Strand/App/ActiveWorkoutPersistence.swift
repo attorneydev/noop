@@ -63,9 +63,16 @@ enum ActiveWorkoutPersistence {
         )
     }
 
-    /// Persist (overwrite) the snapshot. Cheap; called on start + each captured sample.
+    /// Persist (overwrite) the snapshot. Called on start, pause/resume, background and at the throttled
+    /// capture cadence.
     static func store(_ snapshot: Snapshot, into defaults: UserDefaults = .standard) {
         guard let data = encode(snapshot) else { return }
+        storeEncoded(data, into: defaults)
+    }
+
+    /// Write already-encoded snapshot JSON. Lets the caller encode off the main actor and store only
+    /// after checking the write still belongs to the active session.
+    static func storeEncoded(_ data: Data, into defaults: UserDefaults = .standard) {
         defaults.set(data, forKey: defaultsKey)
     }
 
@@ -77,5 +84,26 @@ enum ActiveWorkoutPersistence {
     /// Clear the snapshot — called the instant a session ends (saved or discarded).
     static func clear(from defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: defaultsKey)
+    }
+}
+
+/// Pure cadence gates for the live-workout capture path: strain rescoring and the crash-recovery
+/// snapshot write are throttled so per-second samples do not repeat growing-window work.
+enum ActiveWorkoutCaptureCadence {
+    static let strainRescoreInterval: TimeInterval = 5
+    static let persistInterval: TimeInterval = 10
+
+    /// Whether live Effort should be rescored at `now`.
+    static func shouldRescoreStrain(lastScoredAt: Date?, now: Date) -> Bool {
+        guard let lastScoredAt else { return true }
+        return now.timeIntervalSince(lastScoredAt) >= strainRescoreInterval
+    }
+
+    /// Whether the snapshot should be written at `now`. `force` covers start, pause/resume and
+    /// background transitions.
+    static func shouldPersist(lastPersistedAt: Date?, now: Date, force: Bool = false) -> Bool {
+        if force { return true }
+        guard let lastPersistedAt else { return true }
+        return now.timeIntervalSince(lastPersistedAt) >= persistInterval
     }
 }

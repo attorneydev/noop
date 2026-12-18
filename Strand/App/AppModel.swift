@@ -1,5 +1,10 @@
 import SwiftUI
 import Combine
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 import WhoopProtocol
 import WhoopStore
 import StrandAnalytics
@@ -125,6 +130,11 @@ final class AppModel: ObservableObject {
     /// True while the active workout is a GPS-type session (drives the End-time route persist). Mirrors
     /// Android's `ActiveWorkout.gpsEnabled`.
     private var activeWorkoutIsGps = false
+    /// Throttle clocks and task generations for live-workout strain scoring and snapshot writes.
+    private var lastActiveWorkoutPersistAt: Date?
+    private var lastLiveStrainRescoreAt: Date?
+    private var activeWorkoutPersistGeneration = 0
+    private var liveStrainScoreGeneration = 0
 
     /// A manual workout in progress. `samples` accumulate from the smoothed live `bpm`; `liveStrain`
     /// is recomputed as the window grows so the active card can show strain building in real time.
@@ -140,6 +150,20 @@ final class AppModel: ObservableObject {
         var peakHr: Int = 0
         var pausedAt: Date?
         var pausedDuration: TimeInterval = 0
+        /// Running sum/count behind `avgHr`; each accepted sample updates them in O(1).
+        var hrBpmSum: Int = 0
+        var hrSampleCount: Int = 0
+        /// Incremental time-in-zone totals, equal to `HRZones.timeInZone(samples, zoneSet:)`.
+        var zoneSet: HRZoneSet?
+        var zoneSeconds: [Double] = [Double](repeating: 0, count: 5)
+        var belowZone1Seconds: Double = 0
+        var timeInZone: TimeInZone {
+            TimeInZone(seconds: zoneSeconds, belowZone1: belowZone1Seconds)
+        }
+        /// Plausible gap histogram (1...299 s, index = gap) backing the incremental median.
+        var zoneGapCounts: [Int] = [Int](repeating: 0, count: 300)
+        var zoneMedianInterval: Double = 1
+        var zoneSamplesSorted: Bool = true
 
         var isPaused: Bool { pausedAt != nil }
 
@@ -155,13 +179,148 @@ final class AppModel: ObservableObject {
         /// different bpm for that second, and a within-second high is part of the workout's peak. Only the last
         /// sample is compared, so this drops a repeat of the current second, not an out-of-order arrival; the live
         /// stream is monotonic.
-        mutating func recordSample(_ sample: HRSample) -> Bool {
+        ///
+        /// Accepted samples update the running average, peak and per-zone seconds in place, so capture does
+        /// not rescan the growing window. Pass the live `zoneSet` so the zone buckets follow the display's
+        /// zones; a change of set rebuilds the buckets once.
+        mutating func recordSample(_ sample: HRSample, zoneSet: HRZoneSet? = nil) -> Bool {
+            if let zoneSet, zoneSet != self.zoneSet {
+                self.zoneSet = zoneSet
+                rebuildZoneSeconds()
+            }
             if let last = samples.last, last.ts == sample.ts {
                 peakHr = max(peakHr, sample.bpm)
                 return false
             }
+            let previous = samples.last
             samples.append(sample)
+            hrBpmSum += sample.bpm
+            hrSampleCount += 1
+            avgHr = Int((Double(hrBpmSum) / Double(hrSampleCount)).rounded())
+            peakHr = max(peakHr, sample.bpm)
+            updateZonesAfterAppend(sample, previous: previous)
             return true
+        }
+
+        /// Rebuild the running average, peak floor and zone seconds from `samples` (used after restore or
+        /// when the zone definitions change). `preservingAverage` keeps a rehydrated snapshot's stored
+        /// average until the next accepted sample updates it.
+        mutating func rebuildAggregates(zoneSet: HRZoneSet? = nil, preservingAverage: Bool = false) {
+            if let zoneSet { self.zoneSet = zoneSet }
+            hrSampleCount = samples.count
+            hrBpmSum = samples.reduce(0) { $0 + $1.bpm }
+            if !preservingAverage {
+                avgHr = hrSampleCount > 0
+                    ? Int((Double(hrBpmSum) / Double(hrSampleCount)).rounded()) : 0
+            }
+            peakHr = max(peakHr, samples.map(\.bpm).max() ?? 0)
+            rebuildZoneSeconds()
+        }
+
+        /// Switch the zone definitions used by the incremental buckets, rebuilding them once if changed.
+        mutating func adoptZoneSet(_ zoneSet: HRZoneSet) {
+            guard self.zoneSet != zoneSet else { return }
+            self.zoneSet = zoneSet
+            rebuildZoneSeconds()
+        }
+
+        /// Recompute the per-zone seconds exactly as `HRZones.timeInZone` does.
+        mutating func rebuildZoneSeconds() {
+            zoneSeconds = [Double](repeating: 0, count: 5)
+            belowZone1Seconds = 0
+            zoneGapCounts = [Int](repeating: 0, count: 300)
+            zoneSamplesSorted = true
+            if samples.count > 1 {
+                for i in 1..<samples.count where samples[i].ts < samples[i - 1].ts {
+                    zoneSamplesSorted = false
+                    break
+                }
+            }
+            guard let zoneSet else {
+                zoneMedianInterval = 1
+                return
+            }
+            let sorted = samples.sorted { $0.ts < $1.ts }
+            if sorted.count >= 2 {
+                for i in 1..<sorted.count {
+                    let gap = sorted[i].ts - sorted[i - 1].ts
+                    if gap > 0 && gap < 300 { zoneGapCounts[gap] += 1 }
+                }
+            }
+            let median = Self.medianInterval(gapCounts: zoneGapCounts)
+            zoneMedianInterval = median
+            guard !sorted.isEmpty else { return }
+            // Tail sample gets the median inter-sample gap so the series is fully counted.
+            for i in 0..<sorted.count {
+                let dur: Double
+                if i < sorted.count - 1 {
+                    let gap = Double(sorted[i + 1].ts - sorted[i].ts)
+                    // Zero/negative or pathological gaps are capped at the median.
+                    dur = (gap > 0) ? min(gap, median) : median
+                } else {
+                    dur = median
+                }
+                addZoneDuration(bpm: sorted[i].bpm, seconds: dur)
+            }
+        }
+
+        /// Incrementally move the old tail reading and credit the new one, mirroring `timeInZone`'s
+        /// hold-until-next-reading convention. Median changes are rare (constant 1 Hz keeps it at 1 s)
+        /// and fall back to an exact rebuild.
+        mutating func updateZonesAfterAppend(_ sample: HRSample, previous: HRSample?) {
+            guard let zoneSet else { return }
+            if !zoneSamplesSorted || (previous.map { sample.ts < $0.ts } ?? false) {
+                rebuildZoneSeconds()
+                return
+            }
+            guard let previous else {
+                zoneMedianInterval = 1
+                addZoneDuration(bpm: sample.bpm, seconds: zoneMedianInterval)
+                return
+            }
+            let oldMedian = zoneMedianInterval
+            let gap = sample.ts - previous.ts
+            if gap > 0 && gap < 300 { zoneGapCounts[gap] += 1 }
+            let newMedian = Self.medianInterval(gapCounts: zoneGapCounts)
+            if newMedian != oldMedian {
+                zoneMedianInterval = newMedian
+                rebuildZoneSeconds()
+                return
+            }
+            // The previous tail changes from a median-length hold to a capped gap to this sample.
+            let previousZone = zoneSet.zoneNumber(forBPM: Double(previous.bpm))
+            addZoneDuration(zone: previousZone, seconds: -oldMedian)
+            let previousDuration = gap > 0 ? min(Double(gap), oldMedian) : oldMedian
+            addZoneDuration(zone: previousZone, seconds: previousDuration)
+            addZoneDuration(bpm: sample.bpm, seconds: oldMedian)
+        }
+
+        /// Median of the plausible (0, 300 s] gaps, matching `HRZones.medianInterval`.
+        static func medianInterval(gapCounts: [Int]) -> Double {
+            let total = gapCounts.reduce(0, +)
+            guard total > 0 else { return 1.0 }
+            let target = total / 2
+            var seen = 0
+            for gap in 1..<gapCounts.count {
+                seen += gapCounts[gap]
+                if seen > target { return max(Double(gap), 1.0) }
+            }
+            return 1.0
+        }
+
+        /// Credit or debit one bpm reading's bucket by `seconds`.
+        mutating func addZoneDuration(bpm: Int, seconds: Double) {
+            guard let zoneSet else { return }
+            addZoneDuration(zone: zoneSet.zoneNumber(forBPM: Double(bpm)), seconds: seconds)
+        }
+
+        /// Credit or debit a resolved zone (0 = below Zone 1) by `seconds`.
+        mutating func addZoneDuration(zone: Int, seconds: Double) {
+            if zone >= 1 && zone <= 5 {
+                zoneSeconds[zone - 1] += seconds
+            } else {
+                belowZone1Seconds += seconds
+            }
         }
 
         /// The maximum heart rate the workout is saved with: the highest sample, or a higher reading a repeated
@@ -464,6 +623,17 @@ final class AppModel: ObservableObject {
         // Rehydrate a manual workout that was in flight when iOS killed the app, so it can still be ended
         // + saved on relaunch (#529). Restored here alongside the other UserDefaults-backed state.
         rehydrateActiveWorkout()
+        // Flush the throttled active-workout snapshot when the app leaves the foreground so a kill while
+        // backgrounded still restores the latest HR window.
+        #if os(iOS)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in self?.persistActiveWorkout(force: true) }
+            .store(in: &hrCancellables)
+        #elseif os(macOS)
+        NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.persistActiveWorkout(force: true) }
+            .store(in: &hrCancellables)
+        #endif
 
         AppModel.shared = self   // publish for App Intents (Shortcuts) , see the static above (#42)
 
@@ -855,13 +1025,25 @@ final class AppModel: ObservableObject {
     /// building; End scores + saves it under this sport. Confirms with a single buzz. (#519)
     func startWorkout(sport: String = WorkoutCatalog.defaultSportName) {
         guard activeWorkout == nil else { return }
-        Task { await refreshZoneSet() }
         lastWorkout = nil
         workoutSaveOutcome = nil
         let name = sport.trimmingCharacters(in: .whitespaces)
         let resolved = name.isEmpty ? WorkoutCatalog.defaultSportName : name
         let started = Date()
-        activeWorkout = ActiveWorkout(start: started, sport: resolved)
+        lastActiveWorkoutPersistAt = nil
+        lastLiveStrainRescoreAt = nil
+        activeWorkoutPersistGeneration &+= 1
+        liveStrainScoreGeneration &+= 1
+        var startedWorkout = ActiveWorkout(start: started, sport: resolved)
+        startedWorkout.zoneSet = zoneSet
+        activeWorkout = startedWorkout
+        Task {
+            await refreshZoneSet()
+            if var w = activeWorkout, w.start == started {
+                w.adoptZoneSet(zoneSet)
+                activeWorkout = w
+            }
+        }
         // #524: arm GPS route recording for a distance-type sport (run / ride / walk / hike), mirroring
         // Android, which defaults GPS on for `isDistanceSport`. Manual-first / opt-in: only these sports
         // record a route, and the recorder still captures nothing unless the user grants When-In-Use
@@ -873,7 +1055,7 @@ final class AppModel: ObservableObject {
         }
         // Make the session durable from the first instant (#529): persist it now so an OS kill right
         // after Start , before any HR sample lands , can still be rehydrated + ended on relaunch.
-        persistActiveWorkout()
+        persistActiveWorkout(force: true)
         // Workouts & GPS test mode (Test Centre): one session-start line tagged `.workouts`. Zero-cost when
         // off (the gate is one UserDefaults bool read), so the lifecycle of a missing workout is visible.
         emitWorkoutsTrace(WorkoutsTrace.sessionLine(
@@ -917,22 +1099,63 @@ final class AppModel: ObservableObject {
     }
 
     /// Persist the in-flight manual workout to `UserDefaults` so it survives the app being killed mid-
-    /// session (#529). Called on start + each captured sample. A no-op when nothing is running. The Apple
-    /// analogue of Android's `persistNonGpsWorkout`. A distance workout records a route as well, and its
-    /// fixes are banked separately by `ActiveRouteStore`: keeping them out of here is what lets this stay
-    /// a small per-sample write instead of rewriting a growing route on every beat.
-    private func persistActiveWorkout() {
-        guard let w = activeWorkout else { return }
-        ActiveWorkoutPersistence.store(
-            ActiveWorkoutPersistence.Snapshot(
-                startSec: Int(w.start.timeIntervalSince1970),
-                sport: w.sport,
-                samples: w.samples,
-                avgHr: w.avgHr,
-                peakHr: w.peakHr,
-                liveStrain: w.liveStrain,
-                pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
-                pausedDurationSec: Int(w.pausedDuration)))
+    /// session (#529). Throttled to at most one write per 10 s; `force` writes on start, pause/resume and
+    /// background transitions. A no-op when nothing is running. The Apple analogue of Android's
+    /// `persistNonGpsWorkout`. Encoding runs off the main actor; the snapshot format is unchanged.
+    private func persistActiveWorkout(now: Date = Date(), force: Bool = false) {
+        guard let w = activeWorkout,
+              ActiveWorkoutCaptureCadence.shouldPersist(lastPersistedAt: lastActiveWorkoutPersistAt,
+                                                       now: now, force: force) else { return }
+        lastActiveWorkoutPersistAt = now
+        let snapshot = ActiveWorkoutPersistence.Snapshot(
+            startSec: Int(w.start.timeIntervalSince1970),
+            sport: w.sport,
+            samples: w.samples,
+            avgHr: w.avgHr,
+            peakHr: w.peakHr,
+            liveStrain: w.liveStrain,
+            pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
+            pausedDurationSec: Int(w.pausedDuration))
+        activeWorkoutPersistGeneration &+= 1
+        let generation = activeWorkoutPersistGeneration
+        let startSec = snapshot.startSec
+        Task { [weak self] in
+            let data = await Task.detached(priority: .utility) {
+                ActiveWorkoutPersistence.encode(snapshot)
+            }.value
+            guard let self, let data,
+                  self.activeWorkoutPersistGeneration == generation,
+                  let current = self.activeWorkout,
+                  Int(current.start.timeIntervalSince1970) == startSec else { return }
+            ActiveWorkoutPersistence.storeEncoded(data)
+        }
+    }
+
+    /// Rescore live Effort at most once per 5 s off the main actor, over a copied sample array, and
+    /// publish the result back on main only if it still belongs to the active session.
+    private func scheduleLiveStrainRescore(for w: ActiveWorkout, now: Date) {
+        guard ActiveWorkoutCaptureCadence.shouldRescoreStrain(lastScoredAt: lastLiveStrainRescoreAt,
+                                                              now: now) else { return }
+        lastLiveStrainRescoreAt = now
+        liveStrainScoreGeneration &+= 1
+        let generation = liveStrainScoreGeneration
+        let samples = w.samples
+        let start = w.start
+        let maxHR = Double(profile.hrMax)
+        let restingHR = repo.today?.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
+        let method = PuffinExperiment.effortMethod
+        let sex = profile.sex
+        Task { [weak self] in
+            let score = await Task.detached(priority: .utility) {
+                StrainScorer.strain(samples, maxHR: maxHR, restingHR: restingHR,
+                                    method: method, sex: sex) ?? 0
+            }.value
+            guard let self, self.liveStrainScoreGeneration == generation,
+                  var current = self.activeWorkout, current.start == start else { return }
+            guard current.liveStrain != score else { return }
+            current.liveStrain = score
+            self.activeWorkout = current
+        }
     }
 
     /// If a manual workout was in flight when iOS killed the app, rebuild `activeWorkout` from the durable
@@ -949,6 +1172,7 @@ final class AppModel: ObservableObject {
         w.liveStrain = snap.liveStrain
         w.pausedAt = snap.pausedAtSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         w.pausedDuration = TimeInterval(snap.pausedDurationSec ?? 0)
+        w.rebuildAggregates(zoneSet: zoneSet, preservingAverage: true)
         activeWorkout = w
 
         // Rebuild the transient GPS lifecycle flag as well as the durable workout value. Without this,
@@ -977,7 +1201,7 @@ final class AppModel: ObservableObject {
             if activeWorkoutIsGps { gpsRecorder.pause() }
         }
         activeWorkout = w
-        persistActiveWorkout()
+        persistActiveWorkout(force: true)
     }
 
     /// Abort the active session without saving a workout.
@@ -1155,27 +1379,24 @@ final class AppModel: ObservableObject {
         workoutSaveOutcome = nil
     }
 
-    /// Append the current smoothed `bpm` to the active workout and recompute its running strain. Called
-    /// from `ingestHR` on every fresh sample; a no-op when no workout is running. Recomputing strain
-    /// over the growing window each sample is cheap at the ~1 Hz live-HR cadence.
+    /// Append the current smoothed `bpm` to the active workout and update its incremental stats. Called
+    /// from `ingestHR` on every fresh sample; a no-op when no workout is running. Live Effort and the
+    /// crash-recovery snapshot are throttled, while End still scores the full window.
     private func captureWorkoutSample() {
         guard var w = activeWorkout, !w.isPaused, let hr = bpm else { return }
+        let now = Date()
         // A second that already has its sample moves only the peak: publish that, and skip the rescore and the
         // snapshot (the next second's sample carries the peak into the snapshot).
         let peakBefore = w.peakHr
-        guard w.recordSample(HRSample(ts: Int(Date().timeIntervalSince1970), bpm: hr)) else {
+        guard w.recordSample(HRSample(ts: Int(now.timeIntervalSince1970), bpm: hr),
+                             zoneSet: zoneSet) else {
             if w.peakHr != peakBefore { activeWorkout = w }
             return
         }
-        w.peakHr = max(w.peakHr, hr)
-        w.avgHr = Int((Double(w.samples.map(\.bpm).reduce(0, +)) / Double(w.samples.count)).rounded())
-        let restingHR = repo.today?.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
-        w.liveStrain = StrainScorer.strain(w.samples, maxHR: Double(profile.hrMax),
-                                              restingHR: restingHR,
-                                              method: PuffinExperiment.effortMethod, sex: profile.sex) ?? 0
         activeWorkout = w
-        // Re-snapshot the durable session so a kill keeps the latest accumulated HR window (#529).
-        persistActiveWorkout()
+        scheduleLiveStrainRescore(for: w, now: now)
+        // Re-snapshot the durable session at the throttled cadence so a kill keeps the latest HR window (#529).
+        persistActiveWorkout(now: now)
     }
 
     /// Drop the smoothing window and blank the hero number so a resume / re-attach shows ","

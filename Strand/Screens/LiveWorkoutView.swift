@@ -131,7 +131,7 @@ struct LiveWorkoutView: View {
                         Spacer(minLength: NoopMetrics.space6)
                         DistancePaceRowIfPresent(recorder: model.gpsRecorder)
                         SensorRowIfPresent()
-                        zoneCard(zone: zone, zoneSet: zoneSet)
+                        zoneCard(zone: zone)
                     }
                     .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
                     .screenPadding()
@@ -265,11 +265,11 @@ struct LiveWorkoutView: View {
 
     // MARK: - Zone card
 
-    private func zoneCard(zone: Int, zoneSet: HRZoneSet) -> some View {
-        // shortcut: sorts every second, fine to ~3 h at 1 Hz, make incremental if profiled
-        let tiz = HRZones.timeInZone(model.activeWorkout?.samples ?? [], zoneSet: zoneSet)
-        let maxSeconds = tiz.seconds.max() ?? 0
+    private func zoneCard(zone: Int) -> some View {
         let workout = model.activeWorkout
+        let tiz = workout?.timeInZone
+            ?? TimeInZone(seconds: [Double](repeating: 0, count: 5), belowZone1: 0)
+        let maxSeconds = tiz.seconds.max() ?? 0
         let avg = workout?.avgHr ?? 0
         let peak = workout?.peakHr ?? 0
         return NoopCard(padding: NoopMetrics.cardInnerPadding) {
