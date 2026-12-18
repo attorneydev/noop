@@ -8,17 +8,61 @@ import WhoopProtocol
 import WhoopStore
 import OuraProtocol
 
+/// The slow facts the Live console needs from `LiveState` and `AppModel`. A connected strap publishes
+/// `LiveState` at ~1 Hz (HR, R-R, sensor frames), so the heavy console receives this value-typed
+/// snapshot and `.equatable()` skips its body unless one of these facts actually changes.
+struct LiveScreenSnapshot: Equatable {
+    let connected: Bool
+    let bonded: Bool
+    let encryptedBond: Bool
+    let streamingLiveHR: Bool
+    let reconnectGuide: String?
+    let pairingHint: String?
+    let standardHRMode: String?
+    let activeIsWhoop: Bool
+    let activeIsOura: Bool
+    let ringPhase: OuraLiveSource.LinkPhase
+    let activeDeviceName: String
+    let hrMax: Int
+    let workoutRunning: Bool
+    let lastWorkout: WorkoutRow?
+
+    @MainActor
+    init(live: LiveState,
+         devices: [PairedDevice] = [],
+         activeDeviceId: String? = nil,
+         ringPhase: OuraLiveSource.LinkPhase = .disconnected,
+         hrMax: Int = 190,
+         workoutRunning: Bool = false,
+         lastWorkout: WorkoutRow? = nil) {
+        connected = live.connected
+        bonded = live.bonded
+        encryptedBond = live.encryptedBond
+        streamingLiveHR = live.streamingLiveHR
+        reconnectGuide = live.reconnectGuide
+        pairingHint = live.pairingHint
+        standardHRMode = live.standardHRMode
+        activeIsWhoop = LiveConsoleReadout.activeIsWhoop(devices: devices, activeId: activeDeviceId)
+        activeIsOura = LiveConsoleReadout.activeIsOura(devices: devices, activeId: activeDeviceId)
+        self.ringPhase = ringPhase
+        activeDeviceName = devices.first(where: { $0.id == activeDeviceId })?.displayName ?? "WHOOP"
+        self.hrMax = hrMax
+        self.workoutRunning = workoutRunning
+        self.lastWorkout = lastWorkout
+    }
+}
+
 /// Live — the connected strap in real time, in the liquid finish. Built on the shared design system
 /// (ScreenScaffold chrome + day-of-sky backdrop, StrandPalette, StrandFont) and the liquid vocabulary
 /// (LiquidVessel for the live BPM gauge, LiquidThread for the live HR trace, LiquidTube for the effort
 /// bars, frosted `card {}` surfaces, LiquidPressStyle on tappable rows) so it lines up with the Today
 /// screen instead of the old flat-card layout.
 ///
-/// LiveState (which publishes at ~1 Hz while a strap streams) is observed ONLY in leaf views
-/// (`LiveHeartReadout`, `LivePhysiology`, `LiveHeaderStats`, `LiveSignalTrustRail`, `ActiveWorkoutLive`,
-/// `LiveLogCard`, …) — the Today pattern — so a fresh HR / R-R / frame notify re-renders just that leaf,
-/// never the whole screen. The parent only observes the coarse connection transitions it needs to re-arm
-/// the stream and gate the layout.
+/// This shell observes `LiveState`/`AppModel` only to build the slow `LiveScreenSnapshot` and hands it
+/// to the Equatable `LiveScreen`. The high-frequency reads live in leaves (`LiveHeartReadout`,
+/// `LivePhysiology`, `LiveHeaderStats`, `LiveSignalTrustRail`, `ActiveWorkoutLive`, `LiveLogCard`, …)
+/// — the Today pattern — so a fresh HR / R-R / frame notify re-renders just that leaf, never the
+/// whole screen.
 struct LiveView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
@@ -26,6 +70,45 @@ struct LiveView: View {
     /// manager (where bands are paired / switched). The shell (sidebar on macOS, a sheet on iOS) routes
     /// the request; LiveView never needs to know which.
     @EnvironmentObject private var router: NavRouter
+
+    var body: some View {
+        LiveScreen(
+            snapshot: LiveScreenSnapshot(
+                live: live,
+                devices: model.deviceRegistry?.devices ?? [],
+                activeDeviceId: model.deviceRegistry?.activeDeviceId,
+                ringPhase: model.ouraLinkPhase,
+                hrMax: model.profile.hrMax,
+                workoutRunning: model.activeWorkout != nil,
+                lastWorkout: model.lastWorkout),
+            live: live,
+            model: model,
+            router: router)
+            .equatable()
+    }
+
+    /// Whether the low-bandwidth standard-HR fallback note should render. The note explains that live HR
+    /// is coming over the standard BLE Heart-Rate profile because the radio couldn't sustain the full
+    /// stream (#80). Shown only when LiveState carries a non-empty note string; pure so it's unit-testable
+    /// without standing up a SwiftUI view.
+    static func shouldShowStandardHRNote(_ note: String?) -> Bool {
+        guard let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return true
+    }
+}
+
+private struct LiveScreen: View, Equatable {
+    let snapshot: LiveScreenSnapshot
+    /// Not observed: read only at action time; the leaves own their own `LiveState` observation.
+    let live: LiveState
+    /// Not observed: only action calls and snapshot fields; leaves own their own `AppModel` observation.
+    let model: AppModel
+    /// Not observed: only action calls and one-shot request consumption.
+    let router: NavRouter
+
+    static func == (a: LiveScreen, b: LiveScreen) -> Bool {
+        a.snapshot == b.snapshot && a.live === b.live && a.model === b.model && a.router === b.router
+    }
 
     /// Which strap the user is pairing — persists across launches. Drives which
     /// BLE service we scan for so a WHOOP 4.0 scan never hangs on a WHOOP 5 wrist.
@@ -52,24 +135,14 @@ struct LiveView: View {
     private var effortScale: EffortScale { UnitPrefs.resolveEffortScale(effortScaleRaw) }
 
     /// Whether the ACTIVE registry device is a WHOOP, resolved once and handed to the leaves.
-    private var activeIsWhoop: Bool {
-        LiveConsoleReadout.activeIsWhoop(
-            devices: model.deviceRegistry?.devices ?? [],
-            activeId: model.deviceRegistry?.activeDeviceId,
-        )
-    }
+    private var activeIsWhoop: Bool { snapshot.activeIsWhoop }
 
     /// Whether the ACTIVE registry device is an Oura ring (#2305) — the ring-only affordances below.
-    private var activeIsOura: Bool {
-        LiveConsoleReadout.activeIsOura(
-            devices: model.deviceRegistry?.devices ?? [],
-            activeId: model.deviceRegistry?.activeDeviceId,
-        )
-    }
+    private var activeIsOura: Bool { snapshot.activeIsOura }
 
     /// The live ring's link phase, mirrored off the Oura source (#2305). Meaningful only under
     /// `activeIsOura`; `.disconnected` otherwise.
-    private var ringPhase: OuraLiveSource.LinkPhase { model.ouraLinkPhase }
+    private var ringPhase: OuraLiveSource.LinkPhase { snapshot.ringPhase }
 
     /// A trusted WHOOP link, for the console readouts and the bond-only controls.
     ///
@@ -78,24 +151,19 @@ struct LiveView: View {
     /// ring is the device on screen. That showed the WHOOP pill, the WHOOP charge and live WHOOP-only
     /// controls under the ring's name, and made the pill's own ring branch unreachable, because this one
     /// is tested first.
-    private var activeConnection: Bool { activeIsWhoop && live.connected && live.bonded }
+    private var activeConnection: Bool { activeIsWhoop && snapshot.connected && snapshot.bonded }
 
     /// A non-WHOOP live source (the Oura ring) that is connected and actively streaming live HR. It
     /// authenticates and streams but never reaches a WHOOP encrypted bond, so `bonded` stays false and
     /// `activeConnection` never trips — which left the console reading "stream not yet trusted" for a
     /// perfectly good ring stream. The status copy below treats this as a trusted live stream; the
     /// bond-only feature gates (buzz, alarm, HRV snapshot) keep keying off `activeConnection`. (#69 twin.)
-    private var ringStreaming: Bool { live.connected && live.streamingLiveHR }
+    private var ringStreaming: Bool { snapshot.connected && snapshot.streamingLiveHR }
 
     /// The display name of the active device from the registry ("WHOOP", a strap's nickname, …) — what
     /// the user is connected to, or would connect to. Falls back to "WHOOP" before the registry opens or
     /// when none is resolvable, keeping the WHOOP-first tone. Drives the active-device readout + copy.
-    private var activeDeviceName: String {
-        guard let registry = model.deviceRegistry,
-              let active = registry.devices.first(where: { $0.id == registry.activeDeviceId })
-        else { return "WHOOP" }
-        return active.displayName
-    }
+    private var activeDeviceName: String { snapshot.activeDeviceName }
 
     /// Live workout mode (#238) — presents the full in-exercise screen while a manual workout is
     /// active. Auto-opens when a workout begins; closing just hides it (the workout keeps recording).
@@ -117,11 +185,11 @@ struct LiveView: View {
                 // Can't-connect-at-all guidance: the strap wiped its bond (firmware update / WHOOP app
                 // re-bond), so connects loop on "Peer removed pairing information". Show the re-pair steps
                 // right here instead of silently retrying. (5/MG firmware reset, 2026-06)
-                if let guide = live.reconnectGuide { reconnectGuideBanner(guide) }
+                if let guide = snapshot.reconnectGuide { reconnectGuideBanner(guide) }
                 // Bond-refused guidance, shown right here on Live where people actually connect (it
                 // also appears in Settings). A 5/MG strap still bonded to the WHOOP app refuses pairing
                 // with "Encryption is insufficient" — this tells the user to free it and re-pair.
-                if let hint = live.pairingHint { pairingHintBanner(hint) }
+                if let hint = snapshot.pairingHint { pairingHintBanner(hint) }
                 // Primary Connect affordance, surfaced ABOVE the fold whenever there's no link. The real
                 // Scan & Connect control otherwise lives in `controls` (below the Signal Trust grid), so
                 // an offline user saw only inert copy up top. Gated purely on `!live.connected`, so it
@@ -129,7 +197,7 @@ struct LiveView: View {
                 // which the wide layout already renders in `controls`.
                 // WHOOP only (#2305): under a ring this card named the ring over a button that ran a
                 // WHOOP scan — the #2303 reporter's Re-scan ran a full 5/MG handshake with the ring active.
-                if activeIsWhoop, !live.connected { offlineConnectCallout }
+                if activeIsWhoop, !snapshot.connected { offlineConnectCallout }
                 // The ring's own above-the-fold affordance: its link phase and a reconnect, shown until
                 // `auth OK` — the same "no link yet" slot the WHOOP callout fills.
                 if activeIsOura, ringPhase != .authenticated { ringConnectCallout }
@@ -138,8 +206,8 @@ struct LiveView: View {
                 // realtime burst, so live HR is riding the standard BLE Heart-Rate profile instead. Live HR
                 // still works — this is informational, not an error — so it sits right under the readout in
                 // a calm accent treatment rather than the amber warning banners above.
-                if Self.shouldShowStandardHRNote(live.standardHRMode) {
-                    standardHRNote(live.standardHRMode ?? "")
+                if LiveView.shouldShowStandardHRNote(snapshot.standardHRMode) {
+                    standardHRNote(snapshot.standardHRMode ?? "")
                 }
                 signalTrustRail
                 sessionConsole
@@ -168,10 +236,10 @@ struct LiveView: View {
         // counted this screen once on `.onAppear`, balanced by the single `stopRealtimeHR` above.
         // Re-counting here (multiple bonded/connected events per appearance, one disappear) would leave
         // the stream stuck armed after leaving Live (#681 ref-count balance).
-        .onChangeCompat(of: live.bonded) { _ in reconnectLiveSession() }
-        .onChangeCompat(of: live.connected) { _ in reconnectLiveSession() }
+        .onChangeCompat(of: snapshot.bonded) { _ in reconnectLiveSession() }
+        .onChangeCompat(of: snapshot.connected) { _ in reconnectLiveSession() }
         // Live workout mode (#238): open the in-exercise screen the moment a workout starts.
-        .onChangeCompat(of: model.activeWorkout != nil) { active in if active { showLiveWorkout = true } }
+        .onChangeCompat(of: snapshot.workoutRunning) { active in if active { showLiveWorkout = true } }
         .sheet(isPresented: $showLiveWorkout) {
             LiveWorkoutView(onClose: { showLiveWorkout = false })
                 .environmentObject(model)
@@ -224,9 +292,7 @@ struct LiveView: View {
                     if showsModeBadge {
                         SourceBadge(connectionModeBadge, tint: connectionModeColor)
                     }
-                    if live.backfilling {
-                        SourceBadge("SYNCING \(live.syncChunksThisSession)", tint: StrandPalette.metricCyan)
-                    }
+                    LiveSyncingBadge()
                     Spacer(minLength: 8)
                     LiveHeaderStats(activeConnection: activeConnection, activeIsWhoop: activeIsWhoop,
                                     deviceName: activeDeviceName)
@@ -237,9 +303,7 @@ struct LiveView: View {
                         if showsModeBadge {
                             SourceBadge(connectionModeBadge, tint: connectionModeColor)
                         }
-                        if live.backfilling {
-                            SourceBadge("SYNCING \(live.syncChunksThisSession)", tint: StrandPalette.metricCyan)
-                        }
+                        LiveSyncingBadge()
                         Spacer(minLength: 0)
                     }
                     LiveHeaderStats(activeConnection: activeConnection, activeIsWhoop: activeIsWhoop,
@@ -250,11 +314,11 @@ struct LiveView: View {
     }
 
     private var connectionModeBadge: LocalizedStringKey {
-        if activeConnection && live.encryptedBond { return "FULL BOND" }
+        if activeConnection && snapshot.encryptedBond { return "FULL BOND" }
         if activeConnection { return "LIVE HR ONLY" }
         if ringStreaming { return "STREAMING" }
-        if live.connected { return "CONNECTING" }
-        if live.encryptedBond { return "PAIRED" }
+        if snapshot.connected { return "CONNECTING" }
+        if snapshot.encryptedBond { return "PAIRED" }
         return "OFFLINE"
     }
 
@@ -264,12 +328,12 @@ struct LiveView: View {
     /// ONLY / CONNECTING / PAIRED), where it adds signal beyond the pill. The gate matches exactly the
     /// branch where `connectionModeBadge` would return "OFFLINE".
     private var showsModeBadge: Bool {
-        !(!activeConnection && !live.connected && !live.encryptedBond)
+        !(!activeConnection && !snapshot.connected && !snapshot.encryptedBond)
     }
 
     private var connectionModeColor: Color {
-        if (activeConnection && live.encryptedBond) || ringStreaming { return StrandPalette.accent }
-        if activeConnection || live.connected { return StrandPalette.statusWarning }
+        if (activeConnection && snapshot.encryptedBond) || ringStreaming { return StrandPalette.accent }
+        if activeConnection || snapshot.connected { return StrandPalette.statusWarning }
         return StrandPalette.metricRose
     }
 
@@ -278,11 +342,11 @@ struct LiveView: View {
         // over the unbonded standard profile (#69): green "Bonded · streaming" only when encryptedBond,
         // amber "Live HR (not fully paired)" otherwise. The pairingHintBanner below gives the how-to.
         let (label, color): (String, Color) =
-            (activeConnection && live.encryptedBond) ? (String(localized: "Bonded · streaming"), StrandPalette.accent)
+            (activeConnection && snapshot.encryptedBond) ? (String(localized: "Bonded · streaming"), StrandPalette.accent)
             : activeConnection ? (String(localized: "Live HR (not fully paired)"), StrandPalette.statusWarning)
             : ringStreaming ? (String(localized: "Streaming"), StrandPalette.accent)
-            : live.connected ? (String(localized: "Connected"), StrandPalette.statusWarning)
-            : live.encryptedBond ? (String(localized: "Paired · idle"), StrandPalette.statusWarning)
+            : snapshot.connected ? (String(localized: "Connected"), StrandPalette.statusWarning)
+            : snapshot.encryptedBond ? (String(localized: "Paired · idle"), StrandPalette.statusWarning)
             : (String(localized: "Disconnected"), StrandPalette.metricRose)
         return HStack(spacing: 8) {
             Circle().fill(color).frame(width: 9, height: 9)
@@ -303,14 +367,14 @@ struct LiveView: View {
         card {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: NoopMetrics.space6) {
-                    LiveHeartReadout(activeIsWhoop: activeIsWhoop, activeIsOura: activeIsOura, hrMax: model.profile.hrMax)
+                    LiveHeartReadout(activeIsWhoop: activeIsWhoop, activeIsOura: activeIsOura, hrMax: snapshot.hrMax)
                         .frame(minWidth: 260, maxWidth: 340)
                     Divider().overlay(StrandPalette.hairline)
                     LivePhysiology(activeIsWhoop: activeIsWhoop)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 VStack(alignment: .leading, spacing: 18) {
-                    LiveHeartReadout(activeIsWhoop: activeIsWhoop, activeIsOura: activeIsOura, hrMax: model.profile.hrMax)
+                    LiveHeartReadout(activeIsWhoop: activeIsWhoop, activeIsOura: activeIsOura, hrMax: snapshot.hrMax)
                     Divider().overlay(StrandPalette.hairline)
                     LivePhysiology(activeIsWhoop: activeIsWhoop)
                 }
@@ -335,8 +399,13 @@ struct LiveView: View {
     @ViewBuilder private var sessionConsole: some View {
         VStack(alignment: .leading, spacing: NoopMetrics.gap) {
             SectionHeader("Session", overline: "Record or inspect the current stream")
-            if let w = model.activeWorkout {
-                activeWorkoutCard(w)
+            if snapshot.workoutRunning {
+                card {
+                    LiveActiveWorkoutCard(
+                        effortScale: effortScale,
+                        onOpenLiveView: { showLiveWorkout = true },
+                        onRequestEnd: { confirmingEndWorkout = true })
+                }
             } else {
                 card {
                     ViewThatFits(in: .horizontal) {
@@ -351,7 +420,7 @@ struct LiveView: View {
                         }
                     }
                 }
-                if let last = model.lastWorkout {
+                if let last = snapshot.lastWorkout {
                     workoutSavedRow(last)
                 }
             }
@@ -399,87 +468,6 @@ struct LiveView: View {
                   : "Connect your strap first. The reading needs the live R-R stream.")
         }
     }
-
-    @ViewBuilder
-    private func activeWorkoutCard(_ w: AppModel.ActiveWorkout) -> some View {
-        #if os(iOS)
-        compactActiveWorkoutCard(w)
-        #else
-        card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Circle().fill(StrandPalette.metricRose).frame(width: 8, height: 8)
-                    // "RECORDING" is a factual claim, and while paused nothing IS being recorded — the
-                    // sample capture drops every reading. So the label swaps rather than gaining a tag
-                    // beside it, which would leave the card asserting both at once. Reuses the "Paused"
-                    // string #1533 already localized.
-                    Text(w.isPaused ? "Paused" : "RECORDING WORKOUT").font(StrandFont.overline)
-                        .tracking(StrandFont.overlineTracking)
-                        .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
-                    Spacer()
-                    // Re-render once a second so the elapsed clock ticks without a manual Timer.
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(ActiveWorkoutClock.clock(Int(w.elapsed(at: context.date))))
-                            .font(StrandFont.number(17)).monospacedDigit()
-                            .foregroundStyle(StrandPalette.textPrimary)
-                    }
-                }
-                // Live HR / avg / peak / effort — the leaf owns LiveState + the active workout so the
-                // 1 Hz stat refresh re-renders only these tiles, plus a liquid effort tube under them.
-                ActiveWorkoutLive(workout: w, effortScale: effortScale)
-                // Pause/Resume is one toggle (a paused session has exactly one sensible action), and
-                // End moves to its own row so a destructive tap is not adjacent to a routine one.
-                HStack(spacing: NoopMetrics.rowSpacing) {
-                    NoopButton(w.isPaused ? "Resume" : "Pause",
-                               systemImage: w.isPaused ? "play.fill" : "pause.fill",
-                               kind: .secondary, fullWidth: true) {
-                        model.toggleWorkoutPause()
-                    }
-                    // Re-open the full live workout screen (#238) after it's been dismissed.
-                    NoopButton("Open live view", systemImage: "rectangle.expand.vertical",
-                               kind: .secondary, fullWidth: true) {
-                        showLiveWorkout = true
-                    }
-                }
-                NoopButton("End workout", systemImage: "stop.circle.fill",
-                           kind: .destructive, fullWidth: true) {
-                    confirmingEndWorkout = true
-                }
-            }
-        }
-        #endif
-    }
-
-    #if os(iOS)
-    private func compactActiveWorkoutCard(_ w: AppModel.ActiveWorkout) -> some View {
-        card {
-            VStack(alignment: .leading, spacing: NoopMetrics.rowSpacing) {
-                HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space2) {
-                    Text(w.sport)
-                        .font(StrandFont.headline)
-                        .foregroundStyle(StrandPalette.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: NoopMetrics.space2)
-                    Text(w.isPaused ? "Paused" : "Recording")
-                        .font(StrandFont.overline)
-                        .tracking(StrandFont.overlineTracking)
-                        .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
-                }
-                HStack(spacing: NoopMetrics.rowSpacing) {
-                    NoopButton(w.isPaused ? "Resume" : "Pause",
-                               systemImage: w.isPaused ? "play.fill" : "pause.fill",
-                               kind: .secondary, fullWidth: true) {
-                        model.toggleWorkoutPause()
-                    }
-                    NoopButton("Open workout", systemImage: "rectangle.expand.vertical",
-                               kind: .secondary, fullWidth: true) {
-                        showLiveWorkout = true
-                    }
-                }
-            }
-        }
-    }
-    #endif
 
     private func workoutSavedRow(_ row: WorkoutRow) -> some View {
         let mins = Int((row.durationS ?? 0) / 60)
@@ -536,15 +524,6 @@ struct LiveView: View {
             .strokeBorder(StrandPalette.statusWarning.opacity(0.5), lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Pairing help: \(hint)")
-    }
-
-    /// Whether the low-bandwidth standard-HR fallback note should render. The note explains that live HR
-    /// is coming over the standard BLE Heart-Rate profile because the radio couldn't sustain the full
-    /// stream (#80). Shown only when LiveState carries a non-empty note string; pure so it's unit-testable
-    /// without standing up a SwiftUI view.
-    static func shouldShowStandardHRNote(_ note: String?) -> Bool {
-        guard let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return true
     }
 
     /// Calm inline note for the #80 low-bandwidth fallback. Unlike the amber pairing/reconnect banners this
@@ -776,7 +755,7 @@ struct LiveView: View {
     // a filled primary for the lead Scan action, a secondary surface for Buzz, and the destructive
     // role for Disconnect — sentence-case, single line, optical-centred at controlHeight.
     private var scanButton: some View {
-        NoopButton(live.connected ? "Re-scan" : "Scan & connect",
+        NoopButton(snapshot.connected ? "Re-scan" : "Scan & connect",
                    systemImage: "antenna.radiowaves.left.and.right",
                    kind: .primary, fullWidth: true) {
             model.scan(model: selectedModel)
@@ -799,7 +778,7 @@ struct LiveView: View {
                    kind: .destructive, fullWidth: true) {
             model.disconnect()
         }
-        .disabled(!live.connected)
+        .disabled(!snapshot.connected)
     }
 
     /// Live tab appeared: take a ref-count on the realtime stream (arms it on the 0→1 edge) and pull a
@@ -818,7 +797,7 @@ struct LiveView: View {
     private func consumeActiveWorkoutRequest() {
         guard router.presentActiveWorkout else { return }
         router.presentActiveWorkout = false
-        if model.activeWorkout != nil { showLiveWorkout = true }
+        if snapshot.workoutRunning { showLiveWorkout = true }
     }
 
     private func startPendingWorkout() {
@@ -840,6 +819,110 @@ struct LiveView: View {
         model.rearmRealtimeIfWanted()
         model.getBattery()
     }
+}
+
+/// The header's SYNCING badge. Owns LiveState so per-chunk backfill updates re-render only this badge.
+private struct LiveSyncingBadge: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        if live.backfilling {
+            SourceBadge("SYNCING \(live.syncChunksThisSession)", tint: StrandPalette.metricCyan)
+        }
+    }
+}
+
+/// The active-workout card content. Owns AppModel so the 1 Hz active-workout refresh re-renders only
+/// this card, never the Live console parent.
+private struct LiveActiveWorkoutCard: View {
+    @EnvironmentObject private var model: AppModel
+    let effortScale: EffortScale
+    let onOpenLiveView: () -> Void
+    let onRequestEnd: () -> Void
+
+    var body: some View {
+        if let w = model.activeWorkout {
+            #if os(iOS)
+            compact(w)
+            #else
+            full(w)
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    private func full(_ w: AppModel.ActiveWorkout) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Circle().fill(StrandPalette.metricRose).frame(width: 8, height: 8)
+                // "RECORDING" is a factual claim, and while paused nothing IS being recorded — the
+                // sample capture drops every reading. So the label swaps rather than gaining a tag
+                // beside it, which would leave the card asserting both at once. Reuses the "Paused"
+                // string #1533 already localized.
+                Text(w.isPaused ? "Paused" : "RECORDING WORKOUT").font(StrandFont.overline)
+                    .tracking(StrandFont.overlineTracking)
+                    .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
+                Spacer()
+                // Re-render once a second so the elapsed clock ticks without a manual Timer.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(ActiveWorkoutClock.clock(Int(w.elapsed(at: context.date))))
+                        .font(StrandFont.number(17)).monospacedDigit()
+                        .foregroundStyle(StrandPalette.textPrimary)
+                }
+            }
+            // Live HR / avg / peak / effort — the leaf owns LiveState + the active workout so the
+            // 1 Hz stat refresh re-renders only these tiles, plus a liquid effort tube under them.
+            ActiveWorkoutLive(workout: w, effortScale: effortScale)
+            // Pause/Resume is one toggle (a paused session has exactly one sensible action), and
+            // End moves to its own row so a destructive tap is not adjacent to a routine one.
+            HStack(spacing: NoopMetrics.rowSpacing) {
+                NoopButton(w.isPaused ? "Resume" : "Pause",
+                           systemImage: w.isPaused ? "play.fill" : "pause.fill",
+                           kind: .secondary, fullWidth: true) {
+                    model.toggleWorkoutPause()
+                }
+                // Re-open the full live workout screen (#238) after it's been dismissed.
+                NoopButton("Open live view", systemImage: "rectangle.expand.vertical",
+                           kind: .secondary, fullWidth: true) {
+                    onOpenLiveView()
+                }
+            }
+            NoopButton("End workout", systemImage: "stop.circle.fill",
+                       kind: .destructive, fullWidth: true) {
+                onRequestEnd()
+            }
+        }
+    }
+    #endif
+
+    #if os(iOS)
+    private func compact(_ w: AppModel.ActiveWorkout) -> some View {
+        VStack(alignment: .leading, spacing: NoopMetrics.rowSpacing) {
+            HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space2) {
+                Text(w.sport)
+                    .font(StrandFont.headline)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: NoopMetrics.space2)
+                Text(w.isPaused ? "Paused" : "Recording")
+                    .font(StrandFont.overline)
+                    .tracking(StrandFont.overlineTracking)
+                    .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
+            }
+            HStack(spacing: NoopMetrics.rowSpacing) {
+                NoopButton(w.isPaused ? "Resume" : "Pause",
+                           systemImage: w.isPaused ? "play.fill" : "pause.fill",
+                           kind: .secondary, fullWidth: true) {
+                    model.toggleWorkoutPause()
+                }
+                NoopButton("Open workout", systemImage: "rectangle.expand.vertical",
+                           kind: .secondary, fullWidth: true) {
+                    onOpenLiveView()
+                }
+            }
+        }
+    }
+    #endif
 }
 
 // MARK: - Live leaves (each owns LiveState so a 1 Hz notify re-renders only the leaf — the Today pattern)
