@@ -587,6 +587,11 @@ public final class BLEManager: NSObject, ObservableObject {
     private var backfiller: Backfiller?
     /// True while a historical offload session is in progress (frames route to Backfiller).
     private var backfilling = false
+    /// Waiters for `requestSyncAndWait`; resolved once per burst end or timeout.
+    private var syncWaiters = StrapSyncWaiters()
+    /// Monotonic counter bumped whenever an offload burst ends after persisting rows, so observers
+    /// can refresh values once the database has actually been updated.
+    @Published public private(set) var syncGeneration: Int = 0
     /// Wall time of the most recent offload frame OR HISTORY_COMPLETE — drives the #174 deep-packet
     /// cooldown. A type-0x2F frame arriving just after a backfill ends (backfilling already flipped
     /// false) is a TRAILING historical frame, not the live R22 stream; it must not be miscounted as a
@@ -2597,6 +2602,7 @@ public final class BLEManager: NSObject, ObservableObject {
         // "no banked history / charge to 100%". A fresh offload (count 0) keeps the honest guidance.
         backfiller.begin(family: selectedModel.deviceFamily, continuedAfterRows: consecutiveAutoContinues > 0)
         backfilling = true
+        syncWaiters.begin()
         state.backfilling = true
         state.syncChunksThisSession = 0
         // Keep the reached time across auto-continue re-kicks of the same burst; a fresh offload starts blank.
@@ -2843,7 +2849,8 @@ public final class BLEManager: NSObject, ObservableObject {
         // sensor row landed) at function scope, so the auto-continue decision below gates on this snapshot —
         // never a fresh `backfiller.sessionRowsPersisted` re-read that a re-kicked session / trailing frames
         // could have mutated across the offload boundary.
-        let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
+        let rowsPersisted = backfiller?.sessionRowsPersisted ?? 0
+        let persistedSensorRows = rowsPersisted > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
         if reason == "HISTORY_COMPLETE" {
@@ -3020,6 +3027,8 @@ public final class BLEManager: NSObject, ObservableObject {
                                                                   bankedThisOffload: bankedThisOffload)
             }
         }
+        finishSyncBurst(BLEManager.syncBurstOutcome(reason: reason, rowsPersisted: rowsPersisted),
+                        rowsPersisted: rowsPersisted)
         checkStrapLiveness()         // safety-net: strap ahead of us AND our frontier frozen ⇒ stuck?
         // #364 / #25: a session that ended on the 60s IDLE cap OR on a true HISTORY_COMPLETE while still
         // connected, with more backlog to fetch and the trim still advancing, immediately re-kicks another
@@ -4975,8 +4984,14 @@ public final class BLEManager: NSObject, ObservableObject {
     /// gate AND the BackfillPolicy rate-limiter for the trigger. On a go: records the attempt time
     /// (persisted) and starts the offload.
     func requestSync(_ trigger: BackfillTrigger) {
+        _ = requestSyncAccepted(trigger)
+    }
+
+    /// Same gated request path as `requestSync`, returning whether a burst was actually started.
+    @discardableResult
+    private func requestSyncAccepted(_ trigger: BackfillTrigger) -> Bool {
         guard BLEManager.shouldRunPeriodicBackfill(
-            connected: state.connected, bonded: state.bonded, backfilling: backfilling) else { return }
+            connected: state.connected, bonded: state.bonded, backfilling: backfilling) else { return false }
         let now = Date().timeIntervalSince1970
         let last = UserDefaults.standard.object(forKey: BLEManager.backfillLastAtKey) as? Double
         // #160: a future-dated-clock strap's recurring automatic offloads (#928/#1012) are near-useless
@@ -4991,11 +5006,69 @@ public final class BLEManager: NSObject, ObservableObject {
                                        emptyStreak: max(emptySyncTracker.consecutiveEmptySyncs, consecutiveEmptyOffloads),
                                        clockUntrusted: clockUntrusted) else {
             log("Backfill: \(trigger) skipped (rate-limited; last \(last.map { Int(now - $0) } ?? -1)s ago)")
-            return
+            return false
         }
         if beginBackfill() {
             UserDefaults.standard.set(now, forKey: BLEManager.backfillLastAtKey)
+            return true
         }
+        return false
+    }
+
+    /// Pure mapping from the existing exit/reason signals to the public outcome.
+    nonisolated static func syncBurstOutcome(reason: String, rowsPersisted: Int) -> StrapSyncOutcome {
+        switch reason {
+        case "HISTORY_COMPLETE":
+            return rowsPersisted > 0 ? .completed(rowsPersisted: rowsPersisted) : .nothingNew
+        case "timeout":
+            return .timedOut
+        default:
+            return .failed
+        }
+    }
+
+    /// Resolve the active burst's waiters and bump `syncGeneration` only when rows actually landed.
+    private func finishSyncBurst(_ outcome: StrapSyncOutcome, rowsPersisted: Int) {
+        if rowsPersisted > 0 { syncGeneration &+= 1 }
+        syncWaiters.finish(outcome)
+    }
+
+    /// Await the current burst's end (or the caller's timeout). Doesn't affect the offload itself.
+    private func waitForSyncBurst(timeout: TimeInterval) async -> StrapSyncOutcome {
+        await withCheckedContinuation { (continuation: CheckedContinuation<StrapSyncOutcome, Never>) in
+            let registration = syncWaiters.register { outcome in
+                continuation.resume(returning: outcome)
+            }
+            let id = registration.id
+            let seconds = timeout.isFinite ? max(0, timeout) : 0
+            if seconds <= 0 {
+                _ = syncWaiters.timeout(id)
+                return
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(min(seconds, 86_400) * 1_000_000_000))
+                _ = self.syncWaiters.timeout(id)
+            }
+        }
+    }
+
+    /// Request a manual offload and wait for its terminal outcome. Joins an in-flight burst rather
+    /// than starting a second one; the timeout bounds only the wait, never the offload.
+    @discardableResult
+    public func requestSyncAndWait(timeout: TimeInterval) async -> StrapSyncOutcome {
+        if backfilling {
+            log("Sync wait: joining the offload already in progress")
+            return await waitForSyncBurst(timeout: timeout)
+        }
+        guard state.connected, state.bonded else {
+            log("Sync wait: no strap connected — ignored.")
+            return .notConnected
+        }
+        guard requestSyncAccepted(.manual) else {
+            log("Sync wait: sync request was not accepted.")
+            return .failed
+        }
+        return await waitForSyncBurst(timeout: timeout)
     }
 
     /// Periodic-timer callback: routes through the rate-limited requestSync entry point.
@@ -6363,6 +6436,9 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // fresh budget of back-to-back re-kicks and starts its trim-advance comparison from scratch.
         consecutiveAutoContinues = 0
         lastSessionEndTrim = nil
+        if backfilling {
+            finishSyncBurst(.notConnected, rowsPersisted: backfiller?.sessionRowsPersisted ?? 0)
+        }
         backfilling = false
         state.backfilling = false
         state.historyPendingSync = false   // #1164: a stale "pending" must not outlive the link
