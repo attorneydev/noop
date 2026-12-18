@@ -107,6 +107,115 @@ public enum TrendChartSelection {
     }
 }
 
+/// Which side of a workout's bounds a timestamp belongs to for the chart's context series.
+public enum TrendChartRegion: Equatable, Sendable {
+    case beforeWorkout
+    case inWorkout
+    case afterWorkout
+}
+
+/// Session and context series prepared for drawing, each point carrying a gap-aware segment id.
+public struct TrendChartSeriesPoints {
+    public var session: [TrendPoint]
+    public var context: [TrendPoint]
+}
+
+/// Pure preparation of a workout chart's session + context HR series.
+public enum TrendChartContextSeries {
+
+    /// The side of `bounds` a timestamp belongs to. Without bounds every timestamp is the session.
+    public static func region(of date: Date, in bounds: ClosedRange<Date>?) -> TrendChartRegion {
+        guard let bounds else { return .inWorkout }
+        if date < bounds.lowerBound { return .beforeWorkout }
+        if date > bounds.upperBound { return .afterWorkout }
+        return .inWorkout
+    }
+
+    /// Build the session and context draw series.
+    ///
+    /// Context points outside `bounds` go to the before/after series; any inside the bounds are dropped
+    /// because the session owns that window. Runs break wherever consecutive samples are more than their
+    /// series' gap tolerance apart. When a context edge is contiguous with the neighbouring session edge,
+    /// the context run includes that session vertex so the two opacity layers meet without a visible seam.
+    public static func build(
+        session: [TrendPoint],
+        context: [TrendPoint],
+        bounds: ClosedRange<Date>?,
+        contextMaxGap: TimeInterval,
+        sessionMaxGap: TimeInterval? = nil
+    ) -> TrendChartSeriesPoints {
+        let sessionSorted = session.sorted { $0.date < $1.date }
+        guard !context.isEmpty, let bounds else {
+            return TrendChartSeriesPoints(session: sessionSorted, context: [])
+        }
+        let sortedContext = context.sorted { $0.date < $1.date }
+        var before: [TrendPoint] = []
+        var after: [TrendPoint] = []
+        for p in sortedContext {
+            switch region(of: p.date, in: bounds) {
+            case .beforeWorkout: before.append(p)
+            case .inWorkout: break
+            case .afterWorkout: after.append(p)
+            }
+        }
+        let contextGap = max(0, contextMaxGap)
+        let sessionGap = sessionMaxGap.map { max(0, $0) }
+        let sessionSeries = sessionGap.map { segment(sessionSorted, maxGap: $0, prefix: "session") }
+            ?? sessionSorted
+        var beforeSeries = segment(before, maxGap: contextGap, prefix: "context-before")
+        var afterSeries = segment(after, maxGap: contextGap, prefix: "context-after")
+        let boundaryGap = max(contextGap, sessionGap ?? contextGap)
+
+        // Share the boundary vertex with the session edge when the two sides are contiguous.
+        if let firstSession = sessionSeries.first, !beforeSeries.isEmpty {
+            let last = beforeSeries[beforeSeries.count - 1]
+            let gap = firstSession.date.timeIntervalSince(last.date)
+            if gap > 0, gap <= boundaryGap {
+                beforeSeries.append(TrendPoint(date: firstSession.date, value: firstSession.value,
+                                               segment: last.segment))
+            } else if gap == 0 {
+                beforeSeries[beforeSeries.count - 1] = TrendPoint(date: firstSession.date,
+                                                                 value: firstSession.value,
+                                                                 segment: last.segment)
+            }
+        }
+        if let lastSession = sessionSeries.last, !afterSeries.isEmpty, let first = afterSeries.first {
+            let gap = first.date.timeIntervalSince(lastSession.date)
+            if gap > 0, gap <= boundaryGap {
+                afterSeries.insert(TrendPoint(date: lastSession.date, value: lastSession.value,
+                                              segment: first.segment), at: 0)
+            } else if gap == 0 {
+                afterSeries[0] = TrendPoint(date: lastSession.date, value: lastSession.value,
+                                            segment: first.segment)
+            }
+        }
+        return TrendChartSeriesPoints(session: sessionSeries,
+                                      context: beforeSeries + afterSeries)
+    }
+
+    /// Assign a sequential segment id to each unbroken run, breaking on a gap or a caller segment change.
+    static func segment(_ points: [TrendPoint], maxGap: TimeInterval, prefix: String) -> [TrendPoint] {
+        guard !points.isEmpty else { return [] }
+        var out = points
+        var run = 0
+        out[0].segment = "\(prefix)-0"
+        for i in 1..<points.count {
+            let prev = points[i - 1]
+            let cur = points[i]
+            if cur.date.timeIntervalSince(prev.date) > maxGap || cur.segment != prev.segment {
+                run += 1
+            }
+            out[i].segment = "\(prefix)-\(run)"
+        }
+        return out
+    }
+}
+
+private struct TrendChartSelectionItem {
+    let point: TrendPoint
+    let region: TrendChartRegion?
+}
+
 /// Find a reading in the date-sorted, full-resolution series retained by both chart initializers.
 /// Drawing may omit points, but selection must still return the original reading.
 func nearestTrendPoint(to date: Date, in points: [TrendPoint]) -> TrendPoint? {
@@ -166,6 +275,8 @@ public struct TrendChart: View {
     /// iOS: press-and-hold then drag reads the crosshair and tooltip, as the pointer hover does on macOS.
     /// On by default: the hold gate leaves scrolling and quick taps alone. Pass false inside a tap target.
     public var touchScrub: Bool
+    /// Optional HR context outside `workoutBounds`, drawn as a separate faded line+area series.
+    public var contextPoints: [TrendPoint]
 
     /// Mean of all point values, computed once in `init` so the area fill's gradient
     /// stop doesn't run an O(n) reduce for every mark on every render.
@@ -193,13 +304,17 @@ public struct TrendChart: View {
         showsBarValues: Bool = false,
         largeSelection: Bool = false,
         workoutBounds: ClosedRange<Date>? = nil,
-        touchScrub: Bool = true
+        touchScrub: Bool = true,
+        contextPoints: [TrendPoint] = [],
+        contextMaxGap: TimeInterval = 15,
+        sessionMaxGap: TimeInterval? = nil
     ) {
         self.workoutBounds = workoutBounds
         self.touchScrub = touchScrub
         let sorted = points.sorted { $0.date < $1.date }
+        let sortedContext = contextPoints.sorted { $0.date < $1.date }
         self.points = sorted
-        self.pointDates = sorted.map(\.date)
+        self.contextPoints = sortedContext
         self.gradient = gradient
         self.valueRange = valueRange
         self.showsArea = showsArea
@@ -223,8 +338,32 @@ public struct TrendChart: View {
 
         // The point set handed to the marks: full resolution up to the threshold, else min/max-bucketed
         // to ~the plot pixel width (pixel-identical line, far fewer GPU vertices). Computed once here.
-        self.displayPoints = ChartDownsample.minMaxBucketed(sorted, threshold: ChartDownsample.markThreshold,
-                                                            targetCount: ChartDownsample.targetVertices)
+        if sortedContext.isEmpty {
+            self.displayPoints = ChartDownsample.minMaxBucketed(sorted, threshold: ChartDownsample.markThreshold,
+                                                                targetCount: ChartDownsample.targetVertices)
+            self.contextDisplayPoints = []
+            let items = sorted.map { TrendChartSelectionItem(point: $0, region: nil) }
+            self.selectionItems = items
+            self.pointDates = items.map(\.point.date)
+        } else {
+            let built = TrendChartContextSeries.build(
+                session: sorted, context: sortedContext, bounds: workoutBounds,
+                contextMaxGap: contextMaxGap, sessionMaxGap: sessionMaxGap)
+            self.displayPoints = ChartDownsample.minMaxBucketed(built.session, threshold: ChartDownsample.markThreshold,
+                                                                targetCount: ChartDownsample.targetVertices)
+            self.contextDisplayPoints = ChartDownsample.minMaxBucketed(built.context, threshold: ChartDownsample.markThreshold,
+                                                                       targetCount: ChartDownsample.targetVertices)
+            var items = sorted.map { TrendChartSelectionItem(point: $0, region: nil) }
+            let sessionDates = Set(sorted.map(\.date))
+            for p in sortedContext {
+                let region = TrendChartContextSeries.region(of: p.date, in: workoutBounds)
+                guard region != .inWorkout, !sessionDates.contains(p.date) else { continue }
+                items.append(TrendChartSelectionItem(point: p, region: region))
+            }
+            items.sort { $0.point.date < $1.point.date }
+            self.selectionItems = items
+            self.pointDates = items.map(\.point.date)
+        }
 
         // VoiceOver one-liner: count + mean + range — formatted with the SAME valueFormat the
         // tooltip uses, so units match. Computed once here, not per render.
@@ -249,6 +388,12 @@ public struct TrendChart: View {
     /// accessibility stay on the full-resolution `points` so those readouts are unchanged.
     private let displayPoints: [TrendPoint]
 
+    /// Context points outside `workoutBounds`, prepared as faded before/after series.
+    private let contextDisplayPoints: [TrendPoint]
+
+    /// Full-resolution hover targets: session points plus the chart-margin context samples.
+    private let selectionItems: [TrendChartSelectionItem]
+
     /// Full-resolution sorted dates, computed once so selection and change tracking reuse one array.
     private let pointDates: [Date]
 
@@ -268,7 +413,7 @@ public struct TrendChart: View {
 
     /// Index of the point nearest a given chart-local x, using the proxy to map back.
     private func nearestIndex(toX x: CGFloat, proxy: ChartProxy, plot: CGRect) -> Int? {
-        guard !points.isEmpty else { return nil }
+        guard !pointDates.isEmpty else { return nil }
         // Map the cursor x (relative to the plot area) back to a Date.
         let relX = x - plot.minX
         guard let date: Date = proxy.value(atX: relX) else { return nil }
@@ -305,14 +450,27 @@ public struct TrendChart: View {
     /// reason.
     var plotYDomain: ClosedRange<Double> {
         if let step = yAxisStep, step > 0 {
-            return 0...max(step, ceil((points.map(\.value).max() ?? 0) / step) * step)
+            let maxValue = contextPoints.isEmpty
+                ? (points.map(\.value).max() ?? 0)
+                : ((points + contextPoints).map(\.value).max() ?? 0)
+            return 0...max(step, ceil(maxValue / step) * step)
         }
         return showsBars ? min(0, resolvedYDomain.lowerBound)...resolvedYDomain.upperBound : resolvedYDomain
     }
 
+    private static func contextRegionLabel(_ region: TrendChartRegion?) -> String? {
+        switch region {
+        case .beforeWorkout: return String(localized: "Before workout", bundle: .module)
+        case .afterWorkout: return String(localized: "After workout", bundle: .module)
+        default: return nil
+        }
+    }
+
     public var body: some View {
         // Resolve against current data so the marker and readout never refer to a removed date.
-        let currentSelection = selectedIndex.flatMap { points.indices.contains($0) ? points[$0] : nil }
+        let currentSelection = selectedIndex.flatMap {
+            selectionItems.indices.contains($0) ? selectionItems[$0].point : nil
+        }
         // All marks share these styles. Resolve them once per chart update instead of rebuilding
         // the same gradient for every vertex; segment identities and full-resolution data stay intact.
         let stops = gradient.toStops()
@@ -322,7 +480,7 @@ public struct TrendChart: View {
         let lineStroke = valueGradient
         VStack(alignment: .leading, spacing: 8) {
         if largeSelection {
-            let point = currentSelection ?? points.last
+            let point = currentSelection ?? selectionItems.last?.point
             VStack(alignment: .leading, spacing: 3) {
                 Text(point.map { dateFormat($0.date) } ?? "—").font(.headline)
                 Text(point.map { valueFormat($0.value) } ?? "—").font(.title2.bold()).monospacedDigit()
@@ -376,6 +534,31 @@ public struct TrendChart: View {
                         .foregroundStyle(StrandPalette.textSecondary)
                 }
             } else {
+                if !contextDisplayPoints.isEmpty {
+                    if showsArea {
+                        ForEach(contextDisplayPoints) { p in
+                            AreaMark(
+                                x: .value("Date", p.date),
+                                y: .value("Value", p.value),
+                                series: .value("Segment", p.segment)
+                            )
+                            .interpolationMethod(.catmullRom)
+                            .foregroundStyle(areaFill)
+                            .opacity(0.3)
+                        }
+                    }
+                    ForEach(contextDisplayPoints) { p in
+                        LineMark(
+                            x: .value("Date", p.date),
+                            y: .value("Value", p.value),
+                            series: .value("Segment", p.segment)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(lineStroke)
+                        .opacity(0.3)
+                    }
+                }
                 if showsArea {
                     ForEach(displayPoints) { p in
                         AreaMark(
@@ -492,13 +675,17 @@ public struct TrendChart: View {
                     if showsHover,
                        let hx = hoverX,
                        let selectionIndex = nearestIndex(toX: hx, proxy: proxy, plot: plot),
-                       points.indices.contains(selectionIndex) {
-                        let p = points[selectionIndex]
+                       selectionItems.indices.contains(selectionIndex) {
+                        let item = selectionItems[selectionIndex]
+                        let p = item.point
                         if let px = proxy.position(forX: p.date),
                            let py = proxy.position(forY: p.value) {
                             let cx = px + plot.minX
                             let cy = py + plot.minY
                             let color = StrandPalette.sample(stops: gradient.toStops(), at: unit(p.value))
+                            let timeLabel = dateFormat(p.date)
+                            let tooltipLabel = Self.contextRegionLabel(item.region).map { "\($0) · \(timeLabel)" }
+                                ?? timeLabel
 
                             // Vertical crosshair at the nearest x.
                             CrosshairRule(x: cx, height: geo.size.height)
@@ -513,7 +700,7 @@ public struct TrendChart: View {
                                 container: geo.size,
                                 tooltip: ChartTooltip(
                                     value: valueFormat(p.value),
-                                    label: dateFormat(p.date),
+                                    label: tooltipLabel,
                                     accent: color
                                 )
                             )

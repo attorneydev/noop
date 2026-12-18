@@ -51,6 +51,8 @@ struct WorkoutDetailView: View {
 
     /// Loaded HR curve over the session window (5-min-ish bucket means). Empty until loaded.
     @State private var hrPoints: [TrendPoint] = []
+    /// Faded HR context in the 10-minute windows either side of the session (chart margins only).
+    @State private var hrContextPoints: [TrendPoint] = []
     /// Per-zone MINUTES for the zones bar: imported zones (duration-weighted) when present, else the
     /// window's raw HR samples binned into age-derived %HRmax zones. nil = no zone split to show.
     @State private var zoneMinutes: [Double]? = nil
@@ -229,6 +231,12 @@ struct WorkoutDetailView: View {
         // still reads as a curve, not a handful of points.
         let buckets = await repo.workoutHrBuckets(from: row.startTs, to: row.endTs, source: row.source)
         let points = buckets.map { TrendPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm) }
+        // Same source/namespace query for the padded margins; display dates are clamped into each
+        // half-open context window because SQL floors bucket timestamps.
+        let beforeBuckets = await repo.workoutHrBuckets(from: row.startTs - 600, to: row.startTs - 1, source: row.source)
+        let afterBuckets = await repo.workoutHrBuckets(from: row.endTs + 1, to: row.endTs + 600, source: row.source)
+        let contextPoints = Self.hrContextPoints(before: beforeBuckets, startTs: row.startTs)
+            + Self.hrContextPoints(after: afterBuckets, endTs: row.endTs)
 
         // Zones: prefer the imported per-workout percentages (a WHOOP-computed split), and only fall
         // back to deriving zone-minutes from the strap's own raw HR when the row has none — so we
@@ -288,6 +296,7 @@ struct WorkoutDetailView: View {
             self.typical = typ
             self.route = routePoints
             self.hrPoints = points
+            self.hrContextPoints = contextPoints
             self.zoneMinutes = minutes
             self.zoneBelowSeconds = below
             self.zonesFromImport = fromImport
@@ -320,6 +329,26 @@ struct WorkoutDetailView: View {
                           durationS: row.durationS, energyKcal: activeKcal, avgHr: row.avgHr, maxHr: row.maxHr,
                           strain: row.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON,
                           notes: row.notes, steps: row.steps)
+    }
+
+    /// Clamp before-session context buckets (floored by SQL) into `[startTs - 600, startTs - 1]`.
+    static func hrContextPoints(before buckets: [HRBucket], startTs: Int) -> [TrendPoint] {
+        let lower = startTs - 600
+        let upper = startTs - 1
+        return buckets.map { b in
+            let ts = min(max(b.ts, lower), upper)
+            return TrendPoint(date: Date(timeIntervalSince1970: TimeInterval(ts)), value: b.bpm)
+        }
+    }
+
+    /// Clamp after-session context buckets (floored by SQL) into `(endTs, endTs + 600]`.
+    static func hrContextPoints(after buckets: [HRBucket], endTs: Int) -> [TrendPoint] {
+        let lower = endTs + 1
+        let upper = endTs + 600
+        return buckets.map { b in
+            let ts = min(max(b.ts, lower), upper)
+            return TrendPoint(date: Date(timeIntervalSince1970: TimeInterval(ts)), value: b.bpm)
+        }
     }
 
     /// Median duration / avg HR / Effort of the same sport over the last 90 days (needs at least 3 other rows).
@@ -745,9 +774,7 @@ struct WorkoutDetailView: View {
 
     @ViewBuilder private var hrCurveCard: some View {
         if hrPoints.count > 1 {
-            let values = hrPoints.map(\.value)
-            let lo = max(0, (values.min() ?? 60) - 8)
-            let hi = (values.max() ?? 180) + 8
+            let range = Self.hrChartYRange(session: hrPoints, context: hrContextPoints)
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 ChartCard(
                     title: "HEART RATE",
@@ -757,21 +784,25 @@ struct WorkoutDetailView: View {
                     TrendChart(
                         points: hrPoints,
                         gradient: StrandPalette.effortGradient,
-                        valueRange: lo...hi,
+                        valueRange: range,
                         showsArea: true,
                         valueFormat: { String(localized: "\(Int($0.rounded())) bpm") },
                         dateFormat: { Self.tooltipTime.string(from: $0) },
                         accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.displaySport(row.sport))"),
                         workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs - 600))...Date(timeIntervalSince1970: TimeInterval(row.endTs + 600)),
                         workoutBounds: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs)),
-                        touchScrub: true
+                        touchScrub: true,
+                        contextPoints: hrContextPoints,
+                        contextMaxGap: 15,
+                        sessionMaxGap: Self.hrContextMaxGap(startTs: row.startTs, endTs: row.endTs)
                     )
                 }
                 // #18: the row's Avg HR can be EDITED on the manual sheet while the graph, zones and Effort
                 // stay from the recorded session (preservingCaptured keeps the captured strain/zones). When
                 // the typed average disagrees materially with this trace's own mean AND the row carries that
                 // captured strain/zones, say so plainly. We do NOT re-score from the typed number.
-                if avgHrEditedDisclosure(traceMean: values.reduce(0, +) / Double(values.count)) {
+                if let traceMean = Self.hrTraceMean(session: hrPoints, context: hrContextPoints),
+                   avgHrEditedDisclosure(traceMean: traceMean) {
                     Text("The average shown was edited. The graph, zones and Effort stay from the recorded session.")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
@@ -783,6 +814,26 @@ struct WorkoutDetailView: View {
                 emptyNote("No heart-rate samples were recorded over this session's window.")
             }
         }
+    }
+
+    /// Chart y-range covering session plus faded context margins, with 8 bpm padding and a 0 floor.
+    static func hrChartYRange(session: [TrendPoint], context: [TrendPoint]) -> ClosedRange<Double> {
+        let values = (session + context).map(\.value)
+        let lo = max(0, (values.min() ?? 60) - 8)
+        let hi = (values.max() ?? 180) + 8
+        return lo...hi
+    }
+
+    /// Mean of the recorded session trace alone; context points never shift the edited-average check.
+    static func hrTraceMean(session: [TrendPoint], context: [TrendPoint]) -> Double? {
+        guard !session.isEmpty else { return nil }
+        return session.reduce(0) { $0 + $1.value } / Double(session.count)
+    }
+
+    /// Session bucket width for gap continuity (the same 15...300 s rule as Repository.workoutHrBuckets).
+    static func hrContextMaxGap(startTs: Int, endTs: Int) -> TimeInterval {
+        let span = max(0, endTs - startTs)
+        return TimeInterval(max(15, min(300, span / 120)))
     }
 
     /// #18: whether the displayed Avg HR was edited away from what this HR trace implies. True only when the
