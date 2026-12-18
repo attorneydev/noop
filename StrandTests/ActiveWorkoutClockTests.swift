@@ -52,18 +52,11 @@ final class ActiveWorkoutClockTests: XCTestCase {
         XCTAssertEqual(ActiveWorkoutClock.clock(-5), "0:00")
     }
 
-    /// The Today indicator renders from a value type, so the pause state has to reach IT — being correct
-    /// on `AppModel` is not enough, and that is exactly how the card kept counting.
-    func testIndicatorModelCarriesPauseStateAndFreezes() {
+    /// The active workout value carries the pause state the bar's clock renders from, so pausing freezes it.
+    func testActiveWorkoutElapsedCarriesPauseStateAndFreezes() {
         var workout = AppModel.ActiveWorkout(start: start)
         workout.pausedAt = start.addingTimeInterval(30)
-        let model = ActiveWorkoutIndicatorModel.make(from: workout)
-        XCTAssertEqual(model?.isPaused, true)
-        XCTAssertEqual(model?.pausedAt, workout.pausedAt)
-        XCTAssertEqual(
-            ActiveWorkoutIndicatorModel.elapsed(since: start, pausedAt: model?.pausedAt,
-                                                pausedDuration: model?.pausedDuration ?? 0,
-                                                now: start.addingTimeInterval(600)),
-            "0:30")
+        XCTAssertEqual(workout.isPaused, true)
+        XCTAssertEqual(workout.elapsed(at: start.addingTimeInterval(600)), 30, accuracy: 0.001)
     }
 }

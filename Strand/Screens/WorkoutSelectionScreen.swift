@@ -20,7 +20,7 @@ struct StartWorkoutSheet: View {
         self.onStart = onStart
         self.heading = title ?? String(localized: "Choose a workout")
         self.explainer = subtitle
-            ?? String(localized: "Pick an activity to begin recording heart rate, effort, peak, and average.")
+            ?? String(localized: "Choose an activity to start recording.")
         self.actionVerb = actionVerb ?? String(localized: "Start")
     }
 
@@ -48,6 +48,7 @@ struct WorkoutSelectionScreen: View {
         RecentSportsPrefs.recent().compactMap { WorkoutCatalog.sport(named: $0) }
     }
     private var showRecent: Bool { trimmedQuery.isEmpty && !recentSports.isEmpty }
+    private var isLiveStart: Bool { actionVerb == String(localized: "Start") }
 
     var body: some View {
         NavigationStack {
@@ -67,11 +68,19 @@ struct WorkoutSelectionScreen: View {
                     } else {
                         LazyVStack(spacing: NoopMetrics.space2) {
                             ForEach(filtered) { sport in
-                                WorkoutSelectionCard(sport: sport, actionVerb: actionVerb) {
+                                WorkoutSelectionCard(sport: sport, actionVerb: actionVerb,
+                                                     showsGPS: isLiveStart) {
                                     select(sport.name)
                                 }
                             }
                         }
+                    }
+                    if isLiveStart {
+                        Text("GPS routes require location access.")
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, NoopMetrics.space2)
                     }
                 }
                 .padding(.horizontal, NoopMetrics.space5)
@@ -129,7 +138,8 @@ struct WorkoutSelectionScreen: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: NoopMetrics.space2) {
                     ForEach(recentSports) { sport in
-                        RecentWorkoutChip(sport: sport) { select(sport.name) }
+                        RecentWorkoutChip(sport: sport, actionVerb: actionVerb,
+                                          showsGPS: isLiveStart) { select(sport.name) }
                     }
                 }
             }
@@ -179,6 +189,8 @@ struct WorkoutSearchField: View {
 
 struct RecentWorkoutChip: View {
     let sport: WorkoutCatalog.Sport
+    let actionVerb: String
+    let showsGPS: Bool
     let onTap: () -> Void
 
     private var accent: Color { StrandPalette.effortColor }
@@ -187,10 +199,21 @@ struct RecentWorkoutChip: View {
         Button(action: onTap) {
             HStack(spacing: NoopMetrics.space2) {
                 WorkoutTypeIcon(workoutType: sport.name, size: 16, weight: .semibold, color: accent)
-                Text(sport.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(StrandPalette.textPrimary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(sport.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(StrandPalette.textPrimary)
+                        .lineLimit(1)
+                    if showsGPS && sport.isDistanceSport {
+                        HStack(spacing: NoopMetrics.space1) {
+                            Image(systemName: "location.fill")
+                            Text("GPS · Outdoor")
+                        }
+                        .font(StrandFont.caption)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .accessibilityHidden(true)
+                    }
+                }
             }
             .padding(.horizontal, NoopMetrics.space3)
             .padding(.vertical, NoopMetrics.space1)
@@ -199,7 +222,7 @@ struct RecentWorkoutChip: View {
         }
         .nativeLiquidGlassWorkoutSelectionControl(capsule: true)
         .accessibilityLabel(Text("\(sport.name) workout"))
-        .accessibilityHint(Text("Double tap to start"))
+        .accessibilityHint(Text("Double tap to \(actionVerb.lowercased())"))
     }
 }
 
@@ -208,13 +231,14 @@ struct RecentWorkoutChip: View {
 struct WorkoutSelectionCard: View {
     let sport: WorkoutCatalog.Sport
     let actionVerb: String
+    let showsGPS: Bool
     let onSelect: () -> Void
 
     private var accent: Color { StrandPalette.effortColor }
     /// Saving/merging a session rather than starting one: the trailing glyph is a checkmark.
     private var isSave: Bool { actionVerb != String(localized: "Start") }
     private var meta: [WorkoutActivityMeta.Item] {
-        WorkoutActivityMeta.items(for: sport)
+        WorkoutActivityMeta.items(for: sport, showsGPS: showsGPS)
     }
 
     var body: some View {
@@ -274,10 +298,11 @@ enum WorkoutActivityMeta {
     }
 
     /// Labels derived only from catalogue flags / known types — no invented capabilities.
-    static func items(for sport: WorkoutCatalog.Sport) -> [Item] {
+    static func items(for sport: WorkoutCatalog.Sport, showsGPS: Bool = true) -> [Item] {
         var items: [Item] = []
-        if sport.isDistanceSport {
-            items.append(Item(symbol: "location.fill", text: "GPS"))
+        if showsGPS && sport.isDistanceSport {
+            items.append(Item(symbol: "location.fill", text: String(localized: "GPS · Outdoor")))
+            return items
         }
         if let type = KnownWorkoutType.exact(matching: sport.name) {
             switch type {
@@ -326,11 +351,12 @@ extension View {
     /// Full-screen workout browser on iOS; plain sheet on macOS (no fullScreenCover there).
     @ViewBuilder
     func workoutSelectionCover(isPresented: Binding<Bool>,
+                               onDismiss: @escaping () -> Void = {},
                                @ViewBuilder content: @escaping () -> StartWorkoutSheet) -> some View {
         #if os(iOS)
-        self.fullScreenCover(isPresented: isPresented, content: content)
+        self.fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
         #else
-        self.sheet(isPresented: isPresented, content: content)
+        self.sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
         #endif
     }
 

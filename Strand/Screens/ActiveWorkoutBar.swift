@@ -17,24 +17,27 @@ struct ActiveWorkoutBar: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(StrandPalette.effortColor)
                         .accessibilityHidden(true)
-                    Text(w.sport)
-                        .font(StrandFont.caption)
-                        .foregroundStyle(StrandPalette.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    LiveBPMScope(bpm: model.liveBPM) {
-                        if let bpm = model.bpm {
-                            Text("\(bpm) bpm")
-                                .font(StrandFont.footnote)
-                                .foregroundStyle(StrandPalette.textSecondary)
-                        }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(w.sport)
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textPrimary)
+                            .lineLimit(1)
+                        Text(w.isPaused ? "Paused" : "Recording")
+                            .font(StrandFont.overline)
+                            .tracking(StrandFont.overlineTracking)
+                            .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
                     }
+                    Spacer(minLength: 6)
                     // The 1 Hz clock lives in this TimelineView only.
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         Text(ActiveWorkoutClock.clock(Int(w.elapsed())))
                             .font(StrandFont.bodyNumber).monospacedDigit()
                             .foregroundStyle(StrandPalette.effortColor)
                     }
+                    Image(systemName: "chevron.up")
+                        .font(StrandFont.caption.weight(.semibold))
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
