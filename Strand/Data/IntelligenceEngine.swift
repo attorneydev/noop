@@ -3629,9 +3629,9 @@ final class IntelligenceEngine: ObservableObject {
         refreshingTodayStrain = true
         defer { refreshingTodayStrain = false }
         guard let store = await repo.storeHandle() else { return false }
+        // Not the analysis fingerprint: live HR and R-R flushes move it every few seconds while streaming, and new
+        // live samples are exactly what this refresh should score. An offload or full pass shows in these instead.
         let capturedRefreshSeq = repo.refreshSeq
-        let capturedFingerprint: String
-        do { capturedFingerprint = try await store.analysisFingerprint() } catch { return false }
         let nowDate = Date()
         let now = Int(nowDate.timeIntervalSince1970)
         let tzOffset = TimeZone.current.secondsFromGMT()
@@ -3706,10 +3706,8 @@ final class IntelligenceEngine: ObservableObject {
 
         let freshRows = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day)) ?? []
         guard let fresh = freshRows.first(where: { $0.day == day }) else { return false }
-        let currentFingerprint = (try? await store.analysisFingerprint()) ?? ""
         let generationCurrent = Self.refreshGenerationIsCurrent(
             capturedRefreshSeq: capturedRefreshSeq, currentRefreshSeq: repo.refreshSeq,
-            capturedFingerprint: capturedFingerprint, currentFingerprint: currentFingerprint,
             computing: computing, backfilling: isStrapBackfilling?() ?? false)
         guard Self.shouldWriteRefreshedStrain(
             computed: scored.strain, stored: fresh.strain,
@@ -3742,12 +3740,10 @@ final class IntelligenceEngine: ObservableObject {
     /// Nothing that owns the store may have moved between the refresh's reads and its write.
     nonisolated static func refreshGenerationIsCurrent(
         capturedRefreshSeq: Int, currentRefreshSeq: Int,
-        capturedFingerprint: String, currentFingerprint: String,
         computing: Bool, backfilling: Bool
     ) -> Bool {
         !computing && !backfilling
             && capturedRefreshSeq == currentRefreshSeq
-            && capturedFingerprint == currentFingerprint
     }
 
     /// Dedupe by timestamp (earlier owner wins), then sort ascending. Pure; runs off the main actor.

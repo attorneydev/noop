@@ -80,23 +80,15 @@ final class TodayStrainRefreshTests: XCTestCase {
     func testGenerationIsCurrentOnlyWhenEverythingIsUnchanged() {
         XCTAssertTrue(IntelligenceEngine.refreshGenerationIsCurrent(
             capturedRefreshSeq: 3, currentRefreshSeq: 3,
-            capturedFingerprint: "v5|h10:20", currentFingerprint: "v5|h10:20",
             computing: false, backfilling: false))
         XCTAssertFalse(IntelligenceEngine.refreshGenerationIsCurrent(
             capturedRefreshSeq: 3, currentRefreshSeq: 4,
-            capturedFingerprint: "v5|h10:20", currentFingerprint: "v5|h10:20",
             computing: false, backfilling: false))
         XCTAssertFalse(IntelligenceEngine.refreshGenerationIsCurrent(
             capturedRefreshSeq: 3, currentRefreshSeq: 3,
-            capturedFingerprint: "v5|h10:20", currentFingerprint: "v5|h10:21",
-            computing: false, backfilling: false))
-        XCTAssertFalse(IntelligenceEngine.refreshGenerationIsCurrent(
-            capturedRefreshSeq: 3, currentRefreshSeq: 3,
-            capturedFingerprint: "v5|h10:20", currentFingerprint: "v5|h10:20",
             computing: true, backfilling: false))
         XCTAssertFalse(IntelligenceEngine.refreshGenerationIsCurrent(
             capturedRefreshSeq: 3, currentRefreshSeq: 3,
-            capturedFingerprint: "v5|h10:20", currentFingerprint: "v5|h10:20",
             computing: false, backfilling: true))
     }
 
