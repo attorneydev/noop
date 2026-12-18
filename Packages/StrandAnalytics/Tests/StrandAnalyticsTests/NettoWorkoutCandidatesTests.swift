@@ -63,6 +63,50 @@ final class NettoWorkoutCandidatesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(out.first?.durationMin ?? 0, 29)
     }
 
+    func testBriefSavedIntervalInsideBoutLeavesNoOverlappingCandidate() {
+        let hr = series([(30, 130)])
+        let saved = [SavedWorkoutSpan(startSec: t0 + 10 * 60, endSec: t0 + 11 * 60)]
+        let out = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [], savedSpans: saved)
+        XCTAssertFalse(out.contains { $0.startSec < saved[0].endSec && saved[0].startSec < $0.endSec })
+        XCTAssertEqual(out.map(\.startSec), [t0 + 11 * 60])
+    }
+
+    func testSavedWorkoutIsNotBridgedAcrossByNearbyBouts() {
+        // 20 min bout, 2 min rest, 1 min saved workout, 20 min bout. The 3 min gap would merge the
+        // two kept spans without the saved boundary splitting the run.
+        let hr = series([(20, 130), (2, 80), (1, 130), (20, 130)])
+        let saved = [SavedWorkoutSpan(startSec: t0 + 22 * 60, endSec: t0 + 23 * 60)]
+        let out = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [], savedSpans: saved)
+        XCTAssertEqual(out.map(\.startSec).sorted(), [t0, t0 + 23 * 60])
+        XCTAssertFalse(out.contains { $0.startSec < saved[0].endSec && saved[0].startSec < $0.endSec })
+        XCTAssertEqual(out.first(where: { $0.startSec == t0 })?.endSec, t0 + 20 * 60 - 1)
+    }
+
+    func testLongTailAfterSavedWorkoutStillSuggested() {
+        let hr = series([(20, 130), (20, 130)])
+        let saved = [SavedWorkoutSpan(startSec: t0, endSec: t0 + 20 * 60)]
+        let out = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [], savedSpans: saved)
+        XCTAssertEqual(out.map(\.startSec), [t0 + 20 * 60])
+        XCTAssertGreaterThanOrEqual(out.first?.durationMin ?? 0, 19)
+    }
+
+    func testAdjacentUnrelatedSessionUnchanged() {
+        let hr = series([(20, 130), (30, 80), (20, 130)])
+        let saved = [SavedWorkoutSpan(startSec: t0, endSec: t0 + 20 * 60)]
+        let out = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [], savedSpans: saved)
+        let all = detect(hr)
+        XCTAssertEqual(out, all.filter { $0.startSec == t0 + 50 * 60 })
+    }
+
+    func testNoSavedSpansMatchesDefaultOutput() {
+        let hr = series([(20, 130), (5, 80), (20, 130)])
+        let withEmpty = NettoWorkoutCandidates.detect(hr: hr, restingBpm: 44, hrMax: 188, windows: [],
+                                                      extraMasked: [], savedSpans: [])
+        let without = detect(hr)
+        XCTAssertEqual(withEmpty, without)
+        XCTAssertEqual(without.map(\.startSec).sorted(), [t0, t0 + 25 * 60])
+    }
+
     func testHeatVisitAndRecoveryAfterItYieldNoCandidate() {
         // Two rounds (min 0-15, 30-45) with a 15 min cool-down between, then 20 min of HR 130 after the visit.
         let hr = series([(65, 130)])
