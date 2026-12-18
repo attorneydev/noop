@@ -35,10 +35,18 @@ final class HealthKitBridge: ObservableObject {
     /// Without this, a strap offload finishing during the foreground read/write pass was deferred until
     /// the next app open even though the newly-banked rows were already available locally.
     private var writeBackPending = false
+    /// Set when an observer wake needs one more sync after the pass that owns the bridge finishes;
+    /// a burst of wakes during that pass collapses into a single follow-up pass.
+    private var observerSyncPending = false
+    private var observerSyncPendingDays = 0
     /// How many days the last COMPLETED sync covered, so an observer wake can tell whether a sync that
-    /// just ran already read its window. Paired with `lastSync` (the time). Reset to 0 by a failed sync,
-    /// so a failure never lets a later wake be skipped on the strength of it.
+    /// just ran already read its window. Paired with `lastSync` (the time) and `lastSyncCutoff` (the
+    /// query end). Reset to 0 by a failed sync, so a failure never lets a later wake be skipped on the
+    /// strength of it.
     private var lastSyncDays = 0
+    /// Query cutoff (`end`) of the last SUCCESSFUL sync's reads. Completion time alone does not prove
+    /// coverage: a sync that started before a wake finished after it but never queried the new sample.
+    private var lastSyncCutoff: Date?
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -354,7 +362,7 @@ final class HealthKitBridge: ObservableObject {
             // wake or foreground catch-up picks it up. Hourly is plenty for daily aggregate scores and is
             // the finest cadence HealthKit honours for most types. Failure is non-fatal: the foreground
             // catch-up still backfills.
-            let frequency: HKUpdateFrequency = type.identifier == dietaryEnergyTypeId ? .immediate : .hourly
+            let frequency: HKUpdateFrequency = type.identifier == Self.dietaryEnergyTypeId ? .immediate : .hourly
             store.enableBackgroundDelivery(for: type, frequency: frequency) { _, _ in }
         }
     }
@@ -396,6 +404,7 @@ final class HealthKitBridge: ObservableObject {
         // and background Health ingestion would stay dead until a foreground catch-up (which ignores this
         // gate) broke the loop. Cheap to exclude, so exclude it.
         if HealthObserverWakePolicy.shouldCoalesce(wakeAt: wakeAt, lastSync: lastSync,
+                                                    lastSyncCutoff: lastSyncCutoff,
                                                     lastSyncDays: lastSyncDays, windowDays: window,
                                                     now: Date()) {
             HealthSyncStats.recordCoalesced()
@@ -405,6 +414,13 @@ final class HealthKitBridge: ObservableObject {
             // the anchor put means the next wake sees the same window and syncs it for certain. The cost is
             // one more delta query on that wake, which is the cheap half; the ~15 aggregate reads and the
             // write-back are what this is avoiding.
+            return
+        }
+        // Another pass already owns the bridge. Its reads began before this wake (or will not cover it),
+        // so queue exactly one follow-up sync to run after it finishes; extra wakes collapse into it.
+        if syncing {
+            observerSyncPending = true
+            observerSyncPendingDays = max(observerSyncPendingDays, window)
             return
         }
         // Advance the anchor ONLY after the ingestion commits (@bhelm). If sync() bails (another sync holds
@@ -549,6 +565,7 @@ final class HealthKitBridge: ObservableObject {
         // The next foreground or observer sync can retry without losing the last good reading.
         guard stepsReadOk != .failed else {
             lastSyncDays = 0
+            lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(String(localized: "Steps"))")
             return false
         }
@@ -639,6 +656,7 @@ final class HealthKitBridge: ObservableObject {
         // next foreground or observer sync re-reads the same window.
         guard failedReads.isEmpty else {
             lastSyncDays = 0
+            lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(failedReads.joined(separator: ", "))")
             return false
         }
@@ -777,9 +795,10 @@ final class HealthKitBridge: ObservableObject {
             try await writeBack(whoopStore: store)
             lastSync = Date()
             repo.noteEnergyIntakeChanged()   // Today's Net Energy tiles re-read the freshly synced intake
-            // Record the window alongside the time: an observer wake may only stand down for a sync that
-            // actually covered ITS days and finished after the wake arrived (`HealthObserverWakePolicy`).
-            // Set on the success path only.
+            // Record the query cutoff alongside the window: an observer wake may only stand down for a
+            // sync whose reads actually reached its wake time and covered its days
+            // (`HealthObserverWakePolicy`). Set on the success path only.
+            lastSyncCutoff = end
             lastSyncDays = days
             lastError = nil
             return true
@@ -787,6 +806,7 @@ final class HealthKitBridge: ObservableObject {
             // A failed sync must never let a later wake skip on the strength of it — the rows it would
             // have written are not there. Clearing the window means `window <= lastSyncDays` cannot hold.
             lastSyncDays = 0
+            lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
             return false
         }
@@ -843,9 +863,26 @@ final class HealthKitBridge: ObservableObject {
     /// (rather than recursing in the defer) guarantees the current pass has fully returned first.
     private func finishHealthPass() {
         syncing = false
+        if observerSyncPending {
+            observerSyncPending = false
+            let days = max(1, observerSyncPendingDays)
+            observerSyncPendingDays = 0
+            Task { await runPendingObserverSync(days: days) }
+        }
         guard writeBackPending else { return }
         writeBackPending = false
         Task { await writeBackAfterNewData() }
+    }
+
+    /// Run the one follow-up observer sync queued while an earlier pass owned the bridge, re-queueing
+    /// if another pass claimed it before this task could start.
+    private func runPendingObserverSync(days: Int) async {
+        if syncing {
+            observerSyncPending = true
+            observerSyncPendingDays = max(observerSyncPendingDays, days)
+            return
+        }
+        _ = await sync(days: days)
     }
 
     // MARK: - Write back (NOOP → Health)

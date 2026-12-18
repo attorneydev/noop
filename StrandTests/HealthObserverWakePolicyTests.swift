@@ -1,47 +1,62 @@
 import XCTest
 @testable import Strand
 
-/// The observer-wake coalescing rule: only a sync that finished AFTER the wake arrived may stand the wake down.
+/// The observer-wake coalescing rule: a wake may stand down only if the last successful sync's reads
+/// reached its wake time, covered its day window, and completed inside the coalesce window.
 final class HealthObserverWakePolicyTests: XCTestCase {
 
     private let wake = Date(timeIntervalSince1970: 10_000)
     private let now = Date(timeIntervalSince1970: 10_060)
 
-    func testSyncCompletedBeforeWakeCannotCoverIt() {
-        let lastSync = wake.addingTimeInterval(-5)
-        XCTAssertFalse(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: lastSync, lastSyncDays: 30, windowDays: 1, now: now))
+    private func shouldCoalesce(lastSync: Date?, lastSyncCutoff: Date? = nil,
+                                lastSyncDays: Int = 30, windowDays: Int = 1,
+                                now: Date? = nil) -> Bool {
+        HealthObserverWakePolicy.shouldCoalesce(
+            wakeAt: wake, lastSync: lastSync, lastSyncCutoff: lastSyncCutoff,
+            lastSyncDays: lastSyncDays, windowDays: windowDays, now: now ?? self.now)
     }
 
-    func testSyncCompletedAfterWakeCanCoalesceCoveredWindow() {
+    func testSyncCompletedBeforeWakeCannotCoverIt() {
+        let lastSync = wake.addingTimeInterval(-5)
+        XCTAssertFalse(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: lastSync))
+    }
+
+    func testSyncCompletedAfterWakeWithoutCutoffCoverageCannotCoalesce() {
         let lastSync = wake.addingTimeInterval(5)
-        XCTAssertTrue(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: lastSync, lastSyncDays: 30, windowDays: 1, now: now))
+        XCTAssertFalse(shouldCoalesce(lastSync: lastSync,
+                                      lastSyncCutoff: wake.addingTimeInterval(-5)))
+    }
+
+    func testCutoffAtOrAfterWakeCanCoalesceCoveredWindow() {
+        let lastSync = wake.addingTimeInterval(5)
+        XCTAssertTrue(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: wake))
+        XCTAssertTrue(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: wake.addingTimeInterval(1)))
     }
 
     func testWindowWiderThanLastSyncIsNotCovered() {
         let lastSync = wake.addingTimeInterval(5)
-        XCTAssertFalse(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: lastSync, lastSyncDays: 5, windowDays: 10, now: now))
+        XCTAssertFalse(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: lastSync,
+                                      lastSyncDays: 5, windowDays: 10))
     }
 
     func testNoLastSyncDoesNotCoalesce() {
-        XCTAssertFalse(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: nil, lastSyncDays: 30, windowDays: 1, now: now))
+        XCTAssertFalse(shouldCoalesce(lastSync: nil, lastSyncCutoff: wake))
+    }
+
+    func testNoCutoffDoesNotCoalesce() {
+        XCTAssertFalse(shouldCoalesce(lastSync: wake.addingTimeInterval(5), lastSyncCutoff: nil))
     }
 
     func testExpiredCoalesceWindowDoesNotCoalesce() {
         let lastSync = wake.addingTimeInterval(5)
         let later = lastSync.addingTimeInterval(HealthObserverWakePolicy.coalesceWindow)
-        XCTAssertFalse(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: lastSync, lastSyncDays: 30, windowDays: 1, now: later))
+        XCTAssertFalse(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: lastSync, now: later))
     }
 
     func testWallClockMovingBackwardsDoesNotCoalesce() {
         let lastSync = wake.addingTimeInterval(5)
         let earlier = lastSync.addingTimeInterval(-1)
-        XCTAssertFalse(HealthObserverWakePolicy.shouldCoalesce(
-            wakeAt: wake, lastSync: lastSync, lastSyncDays: 30, windowDays: 1, now: earlier))
+        XCTAssertFalse(shouldCoalesce(lastSync: lastSync, lastSyncCutoff: lastSync, now: earlier))
     }
 
     func testChangedFieldNamesAreOnlyTheChangedOnes() {

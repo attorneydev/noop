@@ -302,6 +302,9 @@ final class IntelligenceEngine: ObservableObject {
     /// `AppModel` wires it to `live.append(log:domain:)`. Each line is a concise, counts-only summary,
     /// optionally tagged with the TestDomain so the Sleep/Battery emitters land under their profile tag.
     var diagnosticSink: ((String, TestDomain?) -> Void)?
+    /// Whether a strap history offload is running; wired by `AppModel` so the light today-only Effort
+    /// refresh refuses to write a score computed while raw HR was still landing.
+    var isStrapBackfilling: (() -> Bool)?
 
     init(repo: Repository, profile: ProfileStore, deviceId: String) {
         self.repo = repo; self.profile = profile; self.deviceId = deviceId
@@ -3622,10 +3625,13 @@ final class IntelligenceEngine: ObservableObject {
     /// the light background refresh while the strap streams. Returns whether a new strain was written.
     @discardableResult
     func refreshTodayStrain() async -> Bool {
-        guard !computing, !refreshingTodayStrain else { return false }
+        guard !computing, !(isStrapBackfilling?() ?? false), !refreshingTodayStrain else { return false }
         refreshingTodayStrain = true
         defer { refreshingTodayStrain = false }
         guard let store = await repo.storeHandle() else { return false }
+        let capturedRefreshSeq = repo.refreshSeq
+        let capturedFingerprint: String
+        do { capturedFingerprint = try await store.analysisFingerprint() } catch { return false }
         let nowDate = Date()
         let now = Int(nowDate.timeIntervalSince1970)
         let tzOffset = TimeZone.current.secondsFromGMT()
@@ -3635,71 +3641,122 @@ final class IntelligenceEngine: ObservableObject {
         let existingRows = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day)) ?? []
         guard let existing = existingRows.first(where: { $0.day == day }) else { return false }
 
+        let mode = DayCycleMode.persisted(UserDefaults.standard.string(forKey: DayCycleMode.storageKey))
+        let markers: [(day: String, value: Double)]
+        if mode == .sleepOnset {
+            markers = await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey,
+                                               source: "my-whoop")
+        } else {
+            markers = []
+        }
+        let onsetsByDay = Dictionary(
+            markers.map { ($0.day, Int($0.value.rounded())) },
+            uniquingKeysWith: { _, last in last })
+        guard let range = DayCycleIntelligenceIntegration.todayStrainWindow(
+            mode: mode, today: day, now: now, offsetSec: tzOffset,
+            onsetByDay: onsetsByDay) else { return false }
+
         let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
         let regDevices = (try? registry.all()) ?? []
         let regActiveId = (try? registry.activeDeviceId()) ?? deviceId
         let dayMid = Self.midnightLocal(nowLocalMidnight, offsetSec: tzOffset)
-        let dayEnd = dayMid + 86_400 - 1
         let from = dayMid - StreamReadCap.lookbackSeconds
         let to = Self.sleepReadWindowEnd(dayStart: dayMid, nowLocalMidnight: nowLocalMidnight, now: now)
         let owner = await Self.resolveDayOwner(day: day, from: from, to: to, store: store,
                                                devices: regDevices, activeId: regActiveId,
                                                registry: registry, fallbackDeviceId: deviceId)
 
-        let mode = DayCycleMode.persisted(UserDefaults.standard.string(forKey: DayCycleMode.storageKey))
-        let dayHr: [HRSample]
-        if mode == .sleepOnset,
-           let onset = (await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey,
-                                                 source: "my-whoop"))
-                .last(where: { $0.day == day }).map({ Int($0.value.rounded()) }),
-           onset <= now {
-            // Same union window `DayCycleIntelligenceIntegration.compute` scores today's Effort over.
-            var owners = [owner]
+        let owners: [String]
+        if mode == .sleepOnset {
+            // Same union `DayCycleIntelligenceIntegration.compute` scores today's Effort over.
+            var ids = [owner]
             let physiologyOwners = ([regActiveId]
                 + regDevices.filter { $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame }.map(\.id)
                 + [Repository.whoopSource])
-            for id in physiologyOwners where !owners.contains(id) { owners.append(id) }
-            let lastTs = now - 1
-            var byTs: [Int: HRSample] = [:]
-            if lastTs >= onset {
-                for id in owners {
-                    let rows = (try? await store.hrSamples(deviceId: id, from: onset, to: lastTs,
-                                                           limit: 200_000)) ?? []
-                    for row in rows where byTs[row.ts] == nil { byTs[row.ts] = row }
-                }
-            }
-            dayHr = byTs.values.sorted { $0.ts < $1.ts }
+            for id in physiologyOwners where !ids.contains(id) { ids.append(id) }
+            owners = ids
         } else {
-            dayHr = (try? await store.hrSamples(deviceId: owner, from: dayMid, to: dayEnd,
-                                                limit: 200_000)) ?? []
+            owners = [owner]
         }
-
+        var ownerHRLists: [[HRSample]] = []
+        var readFailed = false
+        for id in owners {
+            do {
+                ownerHRLists.append(try await store.hrSamples(
+                    deviceId: id, from: range.lowerBound, to: range.upperBound, limit: 200_000))
+            } catch {
+                readFailed = true
+            }
+        }
         let maxHR = profile.effortHRmax
         let restHR = existing.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
         let method = PuffinExperiment.effortMethod
         let sex = profile.sex
-        let strain = await Task.detached(priority: .utility) {
-            StrainScorer.strain(dayHr, maxHR: maxHR, restingHR: restHR, method: method, sex: sex)
-        }.value
+        let scored: (sampleCount: Int, strain: Double?)
+        if readFailed {
+            scored = (sampleCount: 0, strain: nil)
+        } else {
+            scored = await Task.detached(priority: .utility) {
+                let merged = IntelligenceEngine.mergeHRByTimestamp(ownerLists: ownerHRLists)
+                let strain = merged.isEmpty ? nil : StrainScorer.strain(
+                    merged, maxHR: maxHR, restingHR: restHR, method: method, sex: sex)
+                return (sampleCount: merged.count, strain: strain)
+            }.value
+        }
 
-        guard strain != existing.strain, !computing else { return false }
+        let freshRows = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day)) ?? []
+        guard let fresh = freshRows.first(where: { $0.day == day }) else { return false }
+        let currentFingerprint = (try? await store.analysisFingerprint()) ?? ""
+        let generationCurrent = Self.refreshGenerationIsCurrent(
+            capturedRefreshSeq: capturedRefreshSeq, currentRefreshSeq: repo.refreshSeq,
+            capturedFingerprint: capturedFingerprint, currentFingerprint: currentFingerprint,
+            computing: computing, backfilling: isStrapBackfilling?() ?? false)
+        guard Self.shouldWriteRefreshedStrain(
+            computed: scored.strain, stored: fresh.strain,
+            sampleCount: scored.sampleCount, readFailed: readFailed,
+            generationCurrent: generationCurrent) else { return false }
+        guard let strain = scored.strain else { return false }
         do {
-            // Re-read the row just before writing so the full-row upsert carries the latest other cells.
-            let freshRows = try await store.dailyMetrics(deviceId: computedId, from: day, to: day)
-            guard let fresh = freshRows.first(where: { $0.day == day }) else { return false }
-            guard strain != fresh.strain, !computing else { return false }
-            _ = try await store.upsertDailyMetrics([fresh.with(strain: strain)], deviceId: computedId)
-            if strain != nil {
-                _ = try? await store.persistMetricSeriesWithProvenance(
-                    points: [],
-                    provenance: [ScoreInputProvenanceRow(day: day, key: "strain", sourceId: owner)],
-                    deviceId: computedId)
-            }
+            let updated = try await store.updateStrainWithProvenance(
+                deviceId: computedId, day: day, strain: strain,
+                provenance: ScoreInputProvenanceRow(day: day, key: "strain", sourceId: owner))
+            guard updated > 0 else { return false }
         } catch {
             return false
         }
         await repo.refresh()
         return true
+    }
+
+    /// Pure write gate for the today-only refresh: abort on read failure or no samples, never write
+    /// nil over a stored score, and only write a changed finite value when the captured generation is
+    /// still current.
+    nonisolated static func shouldWriteRefreshedStrain(computed: Double?, stored: Double?,
+                                                       sampleCount: Int, readFailed: Bool,
+                                                       generationCurrent: Bool) -> Bool {
+        guard !readFailed, sampleCount > 0, generationCurrent else { return false }
+        guard let computed, computed.isFinite else { return false }
+        return computed != stored
+    }
+
+    /// Nothing that owns the store may have moved between the refresh's reads and its write.
+    nonisolated static func refreshGenerationIsCurrent(
+        capturedRefreshSeq: Int, currentRefreshSeq: Int,
+        capturedFingerprint: String, currentFingerprint: String,
+        computing: Bool, backfilling: Bool
+    ) -> Bool {
+        !computing && !backfilling
+            && capturedRefreshSeq == currentRefreshSeq
+            && capturedFingerprint == currentFingerprint
+    }
+
+    /// Dedupe by timestamp (earlier owner wins), then sort ascending. Pure; runs off the main actor.
+    nonisolated static func mergeHRByTimestamp(ownerLists: [[HRSample]]) -> [HRSample] {
+        var byTs: [Int: HRSample] = [:]
+        for rows in ownerLists {
+            for row in rows where byTs[row.ts] == nil { byTs[row.ts] = row }
+        }
+        return byTs.values.sorted { $0.ts < $1.ts }
     }
 }
 
@@ -3739,16 +3796,6 @@ extension DailyMetric {
                     disturbances: disturbances, restingHr: restingHr, avgHrv: avgHrv, recovery: recovery,
                     strain: strain, exerciseCount: exerciseCount, spo2Pct: spo2Pct,
                     skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
-                    activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn,
-                    skinTempC: skinTempC, sleepHrOnly: sleepHrOnly)
-    }
-
-    /// Rebuild with a substituted strain (today-only background Effort refresh), leaving every other cell.
-    func with(strain s: Double?) -> DailyMetric {
-        DailyMetric(day: day, totalSleepMin: totalSleepMin, efficiency: efficiency, deepMin: deepMin,
-                    remMin: remMin, lightMin: lightMin, disturbances: disturbances, restingHr: restingHr,
-                    avgHrv: avgHrv, recovery: recovery, strain: s, exerciseCount: exerciseCount,
-                    spo2Pct: spo2Pct, skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
                     activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn,
                     skinTempC: skinTempC, sleepHrOnly: sleepHrOnly)
     }

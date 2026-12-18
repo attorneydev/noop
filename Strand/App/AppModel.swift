@@ -291,6 +291,7 @@ final class AppModel: ObservableObject {
         // app session, so there's no retain-cycle risk worth a weak dance here. (Sleep overhaul §2.5.)
         self.repo.recomputeAnalytics = { [weak engine = self.intelligence] in await engine?.analyzeRecent() }
         self.intelligence.diagnosticSink = { [live] line, domain in live.append(log: line, domain: domain) }
+        self.intelligence.isStrapBackfilling = { [weak live] in live?.backfilling ?? false }
         // Workouts & GPS test mode (Test Centre): wire the Repository (auto-detect inputs/why + cross-source
         // dedup decisions) and the GPS recorder (fix-progress) tagged sinks to the SAME shareable strap log.
         // Each emitter re-checks `TestCentre.active(.workouts)` before building a line, so these wirings are

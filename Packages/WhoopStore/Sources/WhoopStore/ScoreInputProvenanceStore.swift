@@ -106,6 +106,27 @@ extension WhoopStore {
         }
     }
 
+    /// Update ONLY the `strain` column of an existing daily row and its score provenance in one
+    /// transaction. Never inserts a row and leaves every other column alone, so a light refresh cannot
+    /// clobber a concurrent scoring pass or edit to another cell. Returns rows updated (0 if absent).
+    @discardableResult
+    public func updateStrainWithProvenance(deviceId: String, day: String, strain: Double,
+                                           provenance: ScoreInputProvenanceRow) async throws -> Int {
+        try syncWrite { db in
+            try db.execute(sql: """
+                UPDATE dailyMetric SET strain = ? WHERE deviceId = ? AND day = ?
+                """, arguments: [strain, deviceId, day])
+            let changed = db.changesCount
+            guard changed > 0 else { return 0 }
+            try db.execute(sql: """
+                INSERT INTO scoreInputProvenance (deviceId, day, key, sourceId)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(deviceId, day,key) DO UPDATE SET sourceId = excluded.sourceId
+                """, arguments: [deviceId, provenance.day, provenance.key, provenance.sourceId])
+            return changed
+        }
+    }
+
     /// Input source for one computed score. Missing means the score predates provenance storage or its
     /// attribution could not be persisted; callers must omit the badge instead of guessing.
     public func scoreInputSource(deviceId: String, day: String, key: String) async throws -> String? {

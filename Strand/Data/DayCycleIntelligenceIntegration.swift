@@ -359,4 +359,23 @@ import WhoopStore
             spo2Ir: daily.spo2Ir, avgSdnn: daily.avgSdnn,
             skinTempC: daily.skinTempC, sleepHrOnly: daily.sleepHrOnly)
     }
+
+    /// The HR range a today-only Effort refresh should score for `today`, or nil when the full pass
+    /// would leave today's strain unset. Sleep-onset mode scores today's own cycle window from its
+    /// persisted onset and stays nil while only an earlier cycle exists (it is still open across
+    /// midnight, so `applying` leaves today nil); before any cycle exists the full pass keeps the
+    /// calendar-day score, so refresh does too.
+    nonisolated static func todayStrainWindow(mode: DayCycleMode, today: String, now: Int,
+                                              offsetSec: Int,
+                                              onsetByDay: [String: Int]) -> ClosedRange<Int>? {
+        let calendar = DayCycleResolver.calendarWindow(now: now, offsetSec: offsetSec)
+        if mode == .sleepOnset {
+            if let onset = onsetByDay[today] {
+                guard onset < now else { return nil }
+                return onset...(now - 1)
+            }
+            if onsetByDay.keys.contains(where: { $0 <= today }) { return nil }
+        }
+        return calendar.startInclusive...(calendar.startInclusive + 86_400 - 1)
+    }
 }
