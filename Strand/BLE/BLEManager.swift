@@ -2850,6 +2850,7 @@ public final class BLEManager: NSObject, ObservableObject {
         // never a fresh `backfiller.sessionRowsPersisted` re-read that a re-kicked session / trailing frames
         // could have mutated across the offload boundary.
         let rowsPersisted = backfiller?.sessionRowsPersisted ?? 0
+        let persistStalled = backfiller?.persistStalled == true
         let persistedSensorRows = rowsPersisted > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
@@ -2901,7 +2902,7 @@ public final class BLEManager: NSObject, ObservableObject {
                 du.set(Date().timeIntervalSince1970, forKey: "sync.lastWriteOkAt")
                 if let k = whoOk { du.set(Date().timeIntervalSince1970, forKey: k) }
             }
-            if backfiller?.persistStalled == true {
+            if persistStalled {
                 du.set(Date().timeIntervalSince1970, forKey: "sync.lastWriteStalledAt")
                 if let k = whoStalled { du.set(Date().timeIntervalSince1970, forKey: k) }
             }
@@ -3027,7 +3028,8 @@ public final class BLEManager: NSObject, ObservableObject {
                                                                   bankedThisOffload: bankedThisOffload)
             }
         }
-        finishSyncBurst(BLEManager.syncBurstOutcome(reason: reason, rowsPersisted: rowsPersisted),
+        finishSyncBurst(BLEManager.syncBurstOutcome(reason: reason, rowsPersisted: rowsPersisted,
+                                                    persistStalled: persistStalled),
                         rowsPersisted: rowsPersisted)
         checkStrapLiveness()         // safety-net: strap ahead of us AND our frontier frozen ⇒ stuck?
         // #364 / #25: a session that ended on the 60s IDLE cap OR on a true HISTORY_COMPLETE while still
@@ -5015,10 +5017,13 @@ public final class BLEManager: NSObject, ObservableObject {
         return false
     }
 
-    /// Pure mapping from the existing exit/reason signals to the public outcome.
-    nonisolated static func syncBurstOutcome(reason: String, rowsPersisted: Int) -> StrapSyncOutcome {
+    /// Pure mapping from the existing exit/reason signals to the public outcome. A HISTORY_COMPLETE
+    /// whose persistence stalled failed to bank/cursor its rows, so report it as a failure.
+    nonisolated static func syncBurstOutcome(reason: String, rowsPersisted: Int,
+                                              persistStalled: Bool = false) -> StrapSyncOutcome {
         switch reason {
         case "HISTORY_COMPLETE":
+            if persistStalled { return .failed }
             return rowsPersisted > 0 ? .completed(rowsPersisted: rowsPersisted) : .nothingNew
         case "timeout":
             return .timedOut

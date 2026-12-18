@@ -65,6 +65,10 @@ final class StrapSyncOutcomeTests: XCTestCase {
         XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "HISTORY_COMPLETE", rowsPersisted: 0), .nothingNew)
         XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "HISTORY_COMPLETE", rowsPersisted: 4),
                        .completed(rowsPersisted: 4))
+        XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "HISTORY_COMPLETE", rowsPersisted: 4,
+                                                   persistStalled: true), .failed)
+        XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "HISTORY_COMPLETE", rowsPersisted: 0,
+                                                   persistStalled: true), .failed)
         XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "timeout", rowsPersisted: 0), .timedOut)
         XCTAssertEqual(BLEManager.syncBurstOutcome(reason: "aborted by user", rowsPersisted: 0), .failed)
 

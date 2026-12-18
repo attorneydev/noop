@@ -40,14 +40,24 @@ final class HealthKitBridge: ObservableObject {
         let outcome: HealthSyncOutcome
         let repositoryPublished: Bool
     }
-    /// Waiters from `syncAndWait` that joined the in-flight full sync rather than returning false.
-    private var syncWaiters: [CheckedContinuation<SyncPassResult, Never>] = []
+    /// A `syncAndWait` waiter tagged with the day window it requires.
+    private struct SyncWaiter {
+        let days: Int
+        let continuation: CheckedContinuation<SyncPassResult, Never>
+    }
+    /// Waiters from `syncAndWait` that joined or need a full sync pass.
+    private var syncWaiters: [SyncWaiter] = []
     /// Waiters for a non-sync pass (write-back / cleanup) to release `syncing` so they can start a sync.
     private var passEndWaiters: [CheckedContinuation<Void, Never>] = []
     /// True only while `syncing` is owned by a full read/write sync pass (so `syncAndWait` can join it).
     private var syncingFullPass = false
     /// Outcome of the full sync pass currently owning `syncing`, captured before `finishHealthPass`.
     private var inFlightSyncResult: SyncPassResult?
+    /// Day window of the full sync pass currently owning `syncing`.
+    private var inFlightSyncDays = 0
+    /// Max days needed by waiters the in-flight pass does not cover; drives one covering follow-up.
+    private var pendingSyncFollowUpDays = 0
+    private var syncFollowUpTaskScheduled = false
     /// Set when an observer wake needs one more sync after the pass that owns the bridge finishes;
     /// a burst of wakes during that pass collapses into a single follow-up pass.
     private var observerSyncPending = false
@@ -516,15 +526,20 @@ final class HealthKitBridge: ObservableObject {
         return result.outcome == .imported || result.outcome == .unchanged
     }
 
-    /// Awaitable sync that joins an in-flight full sync instead of returning false immediately. Resumes
-    /// after the pass (and, when it imported data, the repository publication that follows) finishes.
+    /// Awaitable sync that joins an in-flight full sync instead of returning false immediately. When the
+    /// running pass covers fewer days than requested, a covering follow-up is scheduled and the joiner
+    /// resumes after it. Resumes after the pass (and, when it imported data, the repository publication
+    /// that follows) finishes.
     func syncAndWait(days: Int = 30) async -> HealthSyncOutcome {
         while true {
             guard auth == .authorized else { return .notAuthorized }
             if syncing {
                 if syncingFullPass {
                     let result = await withCheckedContinuation { (continuation: CheckedContinuation<SyncPassResult, Never>) in
-                        syncWaiters.append(continuation)
+                        syncWaiters.append(SyncWaiter(days: days, continuation: continuation))
+                        if days > inFlightSyncDays {
+                            pendingSyncFollowUpDays = max(pendingSyncFollowUpDays, days)
+                        }
                     }
                     return await publishAndReturn(result)
                 }
@@ -551,6 +566,7 @@ final class HealthKitBridge: ObservableObject {
         syncing = true
         syncingFullPass = true
         inFlightSyncResult = nil
+        inFlightSyncDays = days
         var outcome: HealthSyncOutcome = .failed
         var repositoryPublished = false
         // #1578: time the whole pass — the ~15 aggregate reads, the upserts and the write-back. Recorded in
@@ -915,6 +931,7 @@ final class HealthKitBridge: ObservableObject {
         syncing = true
         syncingFullPass = false
         inFlightSyncResult = nil
+        inFlightSyncDays = 0
         defer { finishHealthPass() }
         guard let store = await repo.storeHandle() else { return false }
         do {
@@ -933,9 +950,12 @@ final class HealthKitBridge: ObservableObject {
         syncing = false
         let passEnd = passEndWaiters
         passEndWaiters.removeAll()
-        let syncResult = syncingFullPass ? inFlightSyncResult : nil
+        let completedFullPass = syncingFullPass
+        let syncResult = completedFullPass ? inFlightSyncResult : nil
+        let completedSyncDays = completedFullPass ? inFlightSyncDays : 0
         syncingFullPass = false
         inFlightSyncResult = nil
+        inFlightSyncDays = 0
         if observerSyncPending {
             observerSyncPending = false
             let days = max(1, observerSyncPendingDays)
@@ -948,10 +968,37 @@ final class HealthKitBridge: ObservableObject {
         }
         for continuation in passEnd { continuation.resume() }
         if let syncResult {
-            let waiters = syncWaiters
-            syncWaiters.removeAll()
-            for continuation in waiters { continuation.resume(returning: syncResult) }
+            var remaining: [SyncWaiter] = []
+            var satisfied: [SyncWaiter] = []
+            for waiter in syncWaiters {
+                if completedFullPass && waiter.days <= completedSyncDays {
+                    satisfied.append(waiter)
+                } else {
+                    remaining.append(waiter)
+                }
+            }
+            syncWaiters = remaining
+            pendingSyncFollowUpDays = remaining.map(\.days).max() ?? 0
+            for waiter in satisfied { waiter.continuation.resume(returning: syncResult) }
         }
+        scheduleSyncFollowUpIfNeeded()
+    }
+
+    /// Schedule one covering follow-up for waiters the finished pass did not satisfy.
+    private func scheduleSyncFollowUpIfNeeded() {
+        guard !syncWaiters.isEmpty, !syncFollowUpTaskScheduled else { return }
+        syncFollowUpTaskScheduled = true
+        Task { [weak self] in await self?.runPendingSyncFollowUp() }
+    }
+
+    /// Run the single follow-up full sync covering every remaining waiter's day window.
+    private func runPendingSyncFollowUp() async {
+        syncFollowUpTaskScheduled = false
+        // Another pass claimed the bridge first; its finish reschedules if waiters remain.
+        guard !syncing, !syncWaiters.isEmpty else { return }
+        let days = max(1, max(pendingSyncFollowUpDays, syncWaiters.map(\.days).max() ?? 0))
+        pendingSyncFollowUpDays = 0
+        _ = await runOwnedSync(days: days, publishRepository: true)
     }
 
     /// Run the one follow-up observer sync queued while an earlier pass owned the bridge, re-queueing
@@ -1466,6 +1513,7 @@ final class HealthKitBridge: ObservableObject {
         syncing = true   // same single-flight gate as writeBackAfterNewData
         syncingFullPass = false
         inFlightSyncResult = nil
+        inFlightSyncDays = 0
         defer { finishHealthPass() }
         guard let whoopStore = await repo.storeHandle() else { return nil }
         try? await writeBack(whoopStore: whoopStore)

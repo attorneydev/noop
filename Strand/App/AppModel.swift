@@ -131,7 +131,8 @@ final class AppModel: ObservableObject {
     /// Android's `ActiveWorkout.gpsEnabled`.
     private var activeWorkoutIsGps = false
     /// Throttle clocks and task generations for live-workout strain scoring and snapshot writes.
-    private var lastActiveWorkoutPersistAt: Date?
+    private var lastActiveWorkoutPersistScheduledAt: Date?
+    private var lastActiveWorkoutPersistSucceededAt: Date?
     private var lastLiveStrainRescoreAt: Date?
     private var activeWorkoutPersistGeneration = 0
     private var liveStrainScoreGeneration = 0
@@ -420,7 +421,12 @@ final class AppModel: ObservableObject {
     /// Zones for live displays: the resolved set, or the profile's conventional set until it arrives.
     var zoneSet: HRZoneSet { resolvedZoneSet ?? profile.hrZoneSet }
     func refreshZoneSet() async {
-        resolvedZoneSet = await repo.zoneSet(asOfDay: Repository.localDayKey(Date()), profile: profile)
+        let resolved = await repo.zoneSet(asOfDay: Repository.localDayKey(Date()), profile: profile)
+        guard resolved != resolvedZoneSet else { return }
+        resolvedZoneSet = resolved
+        guard var w = activeWorkout else { return }
+        w.adoptZoneSet(zoneSet)
+        activeWorkout = w
     }
     private var hrWindow: [(t: Date, v: Double)] = []
     private var hrCancellables = Set<AnyCancellable>()
@@ -1030,20 +1036,15 @@ final class AppModel: ObservableObject {
         let name = sport.trimmingCharacters(in: .whitespaces)
         let resolved = name.isEmpty ? WorkoutCatalog.defaultSportName : name
         let started = Date()
-        lastActiveWorkoutPersistAt = nil
+        lastActiveWorkoutPersistScheduledAt = nil
+        lastActiveWorkoutPersistSucceededAt = nil
         lastLiveStrainRescoreAt = nil
         activeWorkoutPersistGeneration &+= 1
         liveStrainScoreGeneration &+= 1
         var startedWorkout = ActiveWorkout(start: started, sport: resolved)
         startedWorkout.zoneSet = zoneSet
         activeWorkout = startedWorkout
-        Task {
-            await refreshZoneSet()
-            if var w = activeWorkout, w.start == started {
-                w.adoptZoneSet(zoneSet)
-                activeWorkout = w
-            }
-        }
+        Task { await refreshZoneSet() }
         // #524: arm GPS route recording for a distance-type sport (run / ride / walk / hike), mirroring
         // Android, which defaults GPS on for `isDistanceSport`. Manual-first / opt-in: only these sports
         // record a route, and the recorder still captures nothing unless the user grants When-In-Use
@@ -1099,14 +1100,17 @@ final class AppModel: ObservableObject {
     }
 
     /// Persist the in-flight manual workout to `UserDefaults` so it survives the app being killed mid-
-    /// session (#529). Throttled to at most one write per 10 s; `force` writes on start, pause/resume and
-    /// background transitions. A no-op when nothing is running. The Apple analogue of Android's
-    /// `persistNonGpsWorkout`. Encoding runs off the main actor; the snapshot format is unchanged.
+    /// session (#529). Lifecycle checkpoints (`force`: start, pause/resume and background transitions)
+    /// encode and write synchronously on main so termination right after cannot lose them; only the
+    /// periodic 10 s write encodes off the main actor. A no-op when nothing is running. The Apple
+    /// analogue of Android's `persistNonGpsWorkout`. The snapshot format is unchanged.
     private func persistActiveWorkout(now: Date = Date(), force: Bool = false) {
         guard let w = activeWorkout,
-              ActiveWorkoutCaptureCadence.shouldPersist(lastPersistedAt: lastActiveWorkoutPersistAt,
-                                                       now: now, force: force) else { return }
-        lastActiveWorkoutPersistAt = now
+              ActiveWorkoutCaptureCadence.shouldPersist(
+                  lastScheduledAt: lastActiveWorkoutPersistScheduledAt,
+                  lastSucceededAt: lastActiveWorkoutPersistSucceededAt,
+                  now: now, force: force) else { return }
+        lastActiveWorkoutPersistScheduledAt = now
         let snapshot = ActiveWorkoutPersistence.Snapshot(
             startSec: Int(w.start.timeIntervalSince1970),
             sport: w.sport,
@@ -1118,6 +1122,13 @@ final class AppModel: ObservableObject {
             pausedDurationSec: Int(w.pausedDuration))
         activeWorkoutPersistGeneration &+= 1
         let generation = activeWorkoutPersistGeneration
+        if force {
+            // One-off synchronous encode is acceptable for lifecycle checkpoints.
+            guard let data = ActiveWorkoutPersistence.encode(snapshot) else { return }
+            ActiveWorkoutPersistence.storeEncoded(data)
+            lastActiveWorkoutPersistSucceededAt = now
+            return
+        }
         let startSec = snapshot.startSec
         Task { [weak self] in
             let data = await Task.detached(priority: .utility) {
@@ -1128,6 +1139,7 @@ final class AppModel: ObservableObject {
                   let current = self.activeWorkout,
                   Int(current.start.timeIntervalSince1970) == startSec else { return }
             ActiveWorkoutPersistence.storeEncoded(data)
+            self.lastActiveWorkoutPersistSucceededAt = Date()
         }
     }
 
