@@ -7,6 +7,36 @@ import PolarProtocol
 import WhoopStore
 import WhoopProtocol
 
+/// The slow facts the Test Centre reads off `LiveState` and `AppModel`. Passing this value snapshot
+/// into the Equatable heavy screen keeps ~1 Hz streaming ticks from re-evaluating its body.
+struct TestCentreSnapshot: Equatable {
+    var connected: Bool
+    var encryptedBond: Bool
+    var worn: Bool
+    var r22DisableReport: String?
+    var whoop5Variant: String?
+    var ecgRawDataGate: EcgRawDataGateReport?
+    var polarIdentity: String?
+    var ouraPaired: Bool
+    var ouraFeatureStatuses: [Int: OuraFeatureStatus]
+
+    @MainActor
+    init(live: LiveState,
+         polarIdentity: String? = nil,
+         ouraPaired: Bool = false,
+         ouraFeatureStatuses: [Int: OuraFeatureStatus] = [:]) {
+        connected = live.connected
+        encryptedBond = live.encryptedBond
+        worn = live.worn
+        r22DisableReport = live.r22DisableReport
+        whoop5Variant = live.whoop5Variant
+        ecgRawDataGate = live.ecgRawDataGate
+        self.polarIdentity = polarIdentity
+        self.ouraPaired = ouraPaired
+        self.ouraFeatureStatuses = ouraFeatureStatuses
+    }
+}
+
 /// Settings -> Test Centre. The single home for every diagnostic, log and test control (spec section 7).
 ///
 /// Four sections: domain test modes (rendered from the registry projection), diagnostic tools, export
@@ -15,9 +45,53 @@ import WhoopProtocol
 /// bindings and actions that live in SettingsView (strap log, recalibrate, scheduled export, the 5/MG
 /// experimental toggles) so the Test Centre is the one place to find them; SettingsView keeps a thin nav
 /// link in. No em-dash in any string here.
+///
+/// Thin shell: observes `LiveState`/`AppModel` only to build the slow `TestCentreSnapshot` for the
+/// Equatable screen below.
 struct TestCentreView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var live: LiveState
+
+    /// The model NOOP auto-detects for a PAIRED Polar strap, from its stored advertised name (no live
+    /// connection needed) — e.g. "Polar H10 identified — PMD ecg,acc; HRV via standard R-R". `nil` when no
+    /// Polar strap is paired, which hides the whole toggle so a non-Polar user never sees Polar debug.
+    private var polarIdentity: String? {
+        let name = model.deviceRegistry?.devices.first { PolarModel.isPolar(advertisedName: $0.model) }?.model
+        return PolarModel.debugIdentification(advertisedName: name)
+    }
+
+    private var ouraPaired: Bool { model.deviceRegistry?.devices.contains { $0.brand == "Oura" } ?? false }
+
+    var body: some View {
+        TestCentreScreen(
+            snapshot: TestCentreSnapshot(
+                live: live,
+                polarIdentity: polarIdentity,
+                ouraPaired: ouraPaired,
+                ouraFeatureStatuses: model.ouraFeatureStatuses),
+            live: live,
+            model: model)
+            .equatable()
+    }
+
+    /// The "whole app" report profile for the section-3 manual Report button. master is not a registry
+    /// mode (it has no wear-and-capture flow), so the deep-link self-applies the test:all label via this.
+    static let masterReportMode = TestMode(
+        domain: .master, title: String(localized: "Bug report"), blurb: "", icon: "ladybug", priority: .high,
+        captures: [], questionnaire: [], liveReadout: [],
+        capture: .toggle, includesScreenshot: false, requires5MG: false)
+}
+
+private struct TestCentreScreen: View, Equatable {
+    let snapshot: TestCentreSnapshot
+    /// Not observed: only action calls and the live readout panels read it.
+    let live: LiveState
+    /// Not observed: only action calls and the HRV-readiness leaf read it.
+    let model: AppModel
+
+    static func == (a: TestCentreScreen, b: TestCentreScreen) -> Bool {
+        a.snapshot == b.snapshot && a.live === b.live && a.model === b.model
+    }
 
     /// The Report orchestrator: assembles the redacted bundle, runs the mandatory review gate, shares.
     @StateObject private var report = TestCentreReport()
@@ -57,19 +131,10 @@ struct TestCentreView: View {
     // #polar-debug: the Polar strap-identity diagnostic toggle. Only rendered when a Polar strap is paired.
     @AppStorage(AppModel.polarDebugLoggingKey) private var polarDebugLogging = false
 
-    /// The model NOOP auto-detects for a PAIRED Polar strap, from its stored advertised name (no live
-    /// connection needed) — e.g. "Polar H10 identified — PMD ecg,acc; HRV via standard R-R". `nil` when no
-    /// Polar strap is paired, which hides the whole toggle so a non-Polar user never sees Polar debug.
-    private var polarIdentity: String? {
-        let name = model.deviceRegistry?.devices.first { PolarModel.isPolar(advertisedName: $0.model) }?.model
-        return PolarModel.debugIdentification(advertisedName: name)
-    }
-
     // #1284 residual 3: experimental Oura 0x49-onset keying, only offered when an Oura ring is paired.
     @AppStorage(AppModel.ouraOnsetKeyingKey) private var ouraOnsetKeying = false
     // Packed-notification A/B: the official app's SetNotification mask `ff` vs NOOP's `3f`, next connect.
     @AppStorage(AppModel.ouraNotifyMaskFullKey) private var ouraNotifyMaskFull = false
-    private var ouraPaired: Bool { model.deviceRegistry?.devices.contains { $0.brand == "Oura" } ?? false }
 
     /// The profile the 0x20 write experiment prefills from. Values are OVERRIDABLE in the field below:
     /// the encoding is unverified, so the point is to try 175 (cm) and then 1750 (mm) without a rebuild.
@@ -153,13 +218,6 @@ struct TestCentreView: View {
     /// SettingsView gate (#22): a confident 4.0 owner never sees controls that cannot touch their strap.
     private var is5MG: Bool { selectedWhoopModelRaw == WhoopModel.whoop5mg.rawValue }
 
-    /// The "whole app" report profile for the section-3 manual Report button. master is not a registry
-    /// mode (it has no wear-and-capture flow), so the deep-link self-applies the test:all label via this.
-    static let masterReportMode = TestMode(
-        domain: .master, title: String(localized: "Bug report"), blurb: "", icon: "ladybug", priority: .high,
-        captures: [], questionnaire: [], liveReadout: [],
-        capture: .toggle, includesScreenshot: false, requires5MG: false)
-
     var body: some View {
         ScreenScaffold(title: "Test Centre",
                        subtitle: "Turn on a test for the thing that's wrong, wear the strap, then tap Report. All on \(Platform.deviceNounPhrase).") {
@@ -168,7 +226,7 @@ struct TestCentreView: View {
                 diagnosticToolsCard.staggeredAppear(index: 1)
                 if is5MG { rawDataCollectorCard.staggeredAppear(index: 2) }
                 if is5MG { fiveMGProtocolDiagnosticsCard.staggeredAppear(index: 3) }
-                if ouraPaired { ouraCard.staggeredAppear(index: 2) }
+                if snapshot.ouraPaired { ouraCard.staggeredAppear(index: 2) }
                 exportCard.staggeredAppear(index: 2)
                 experimentalAlgorithmsCard.staggeredAppear(index: 3)
             }
@@ -216,7 +274,7 @@ struct TestCentreView: View {
                 let modes = TestCentreLayout.visibleModes(is5MG: is5MG)
                 ForEach(Array(modes.enumerated()), id: \.element.id) { idx, mode in
                     if idx > 0 { Divider().overlay(StrandPalette.hairline) }
-                    TestModeRow(mode: mode, report: report)
+                    TestModeRow(mode: mode, report: report, live: live, model: model)
                 }
             }
         }
@@ -239,9 +297,9 @@ struct TestCentreView: View {
                     Label("Open raw-data collector", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(NoopButtonStyle(.primary, fullWidth: true))
-                Text(live.connected ? "WHOOP 5/MG connected." : "Connect your WHOOP 5/MG to start a raw-data session.")
+                Text(snapshot.connected ? "WHOOP 5/MG connected." : "Connect your WHOOP 5/MG to start a raw-data session.")
                     .font(StrandFont.caption)
-                    .foregroundStyle(live.connected ? StrandPalette.textSecondary : StrandPalette.statusWarning)
+                    .foregroundStyle(snapshot.connected ? StrandPalette.textSecondary : StrandPalette.statusWarning)
             }
         }
     }
@@ -277,13 +335,13 @@ struct TestCentreView: View {
                     NoopButton("Send legacy R22 enable sequence", systemImage: "bolt.badge.automatic", kind: .secondary) {
                         model.ble.enableWhoop5DeepData()
                     }
-                    .disabled(!live.encryptedBond || !live.worn)
+                    .disabled(!snapshot.encryptedBond || !snapshot.worn)
                 }
                 NoopButton("Clear legacy R22 flags on strap", systemImage: "bolt.slash", kind: .secondary) {
                     model.ble.disableWhoop5DeepData()
                 }
-                .disabled(!live.encryptedBond || live.r22DisableReport == BLEManager.deviceConfigProbeWaiting)
-                if let result = live.r22DisableReport {
+                .disabled(!snapshot.encryptedBond || snapshot.r22DisableReport == BLEManager.deviceConfigProbeWaiting)
+                if let result = snapshot.r22DisableReport {
                     Text(result).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -302,8 +360,8 @@ struct TestCentreView: View {
                             model.ble.setEcgRawDataGate(false)
                         }
                     }
-                    .disabled(!live.encryptedBond || live.whoop5Variant != Whoop5Variant.mg.label)
-                    if let result = live.ecgRawDataGate {
+                    .disabled(!snapshot.encryptedBond || snapshot.whoop5Variant != Whoop5Variant.mg.label)
+                    if let result = snapshot.ecgRawDataGate {
                         Text(result.summary).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
                     }
                 }
@@ -385,7 +443,7 @@ struct TestCentreView: View {
 
                 // #polar-debug: only when a Polar strap is paired. The caption is the model auto-detected
                 // from the paired record; the toggle also writes it to the strap log on each connect.
-                if let identity = polarIdentity {
+                if let identity = snapshot.polarIdentity {
                     Divider().overlay(StrandPalette.hairline)
                     Toggle(isOn: $polarDebugLogging) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -574,7 +632,7 @@ struct TestCentreView: View {
     /// NORMAL resting state even while enabled) but only as a silent-by-default qualifier, in vocabulary
     /// that cannot be mistaken for another on/off switch — "active"/"searching"/etc, never "on"/"off".
     private func ouraFeatureStatusLabel(_ feature: UInt8) -> String {
-        guard let st = model.ouraFeatureStatuses[Int(feature)] else { return String(localized: "Unknown") }
+        guard let st = snapshot.ouraFeatureStatuses[Int(feature)] else { return String(localized: "Unknown") }
         let mode = ouraFeatureModeLabel(st.mode)
         guard let qualifier = ouraFeatureStatusQualifier(st.status) else { return mode }
         return "\(mode) \u{00B7} \(qualifier)"
@@ -609,7 +667,7 @@ struct TestCentreView: View {
     /// detail) — see the doc comment on `ouraFeatureStatusLabel` for why conflating the two misled a
     /// real hardware test into reading a correctly-enabled SpO2 as still off.
     private func ouraFeatureStatusIsOn(_ feature: UInt8) -> Bool {
-        model.ouraFeatureStatuses[Int(feature)]?.mode == 1
+        snapshot.ouraFeatureStatuses[Int(feature)]?.mode == 1
     }
 
     // MARK: - Section 3: Export and auto-export (manual Report + scheduled export)
@@ -744,53 +802,9 @@ struct TestCentreView: View {
     }
 
     /// The inline, opt-in HRV-readiness reading rendered under the "HRV readiness (Plews/Altini)" toggle when
-    /// the flag is on, so the toggle's own effect is visible in place. Reads the SAME repo-merged nightly
-    /// `DailyMetric.avgHrv` series (oldest-first) the recovery UI has and runs it through the pure
-    /// `HRVReadiness` engine; it never touches the default Charge ring or analyzeDay. Below
-    /// `HRVReadiness.minNights` valid nights it shows the honest calibrating count, never a fabricated tier.
-    /// Twin of the Android `HrvReadinessReadoutTC`.
-    @ViewBuilder private var hrvReadinessReadout: some View {
-        let result = HRVReadiness.evaluate(avgHrv: model.repo.days.map { $0.avgHrv })
-        VStack(alignment: .leading, spacing: 2) {
-            if let r = result {
-                let label = hrvTierLabel(r.tier)
-                Text("HRV readiness (experimental): \(label.word)")
-                    .font(StrandFont.subhead).foregroundStyle(label.color)
-                let base = Int(r.baseline7Ms.rounded())
-                let lo = Int(r.normalLowMs.rounded())
-                let hi = Int(r.normalHighMs.rounded())
-                let watch = r.overreachingWatch ? ", overreaching watch" : ""
-                Text("7-night baseline \(base) ms, normal \(lo) to \(hi) ms\(watch)")
-                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("HRV readiness (experimental)")
-                    .font(StrandFont.subhead).foregroundStyle(StrandPalette.textTertiary)
-                Text("Calibrating (\(hrvValidNightCount)/\(HRVReadiness.minNights) nights)")
-                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
-    }
-
-    /// Tier -> (label word, colour). A plain function (NOT a result-builder switch) so the readiness switch
-    /// never lands inside the `@ViewBuilder` body above. Twin of the Android `when (result.tier)` mapping.
-    private func hrvTierLabel(_ tier: ReadinessTier) -> (word: String, color: Color) {
-        switch tier {
-        case .primed:     return ("primed", StrandPalette.statusPositive)
-        case .normal:     return ("normal", StrandPalette.textPrimary)
-        case .suppressed: return ("suppressed", StrandPalette.statusWarning)
-        }
-    }
-
-    /// Valid-night count for the calibrating readout, counted the same way the engine's gate does (the shared
-    /// `Baselines.hrvCfg` bounds) so the "N/minNights" it shows matches when a reading will first appear.
-    private var hrvValidNightCount: Int {
-        let cfg = Baselines.hrvCfg
-        return model.repo.days.reduce(0) { acc, d in
-            if let v = d.avgHrv, cfg.minVal <= v && v <= cfg.maxVal { return acc + 1 }
-            return acc
-        }
-    }
+    /// the flag is on, so the toggle's own effect is visible in place. Twin of the Android
+    /// `HrvReadinessReadoutTC`.
+    private var hrvReadinessReadout: some View { HrvReadinessReadoutView() }
 
     // MARK: - Shared actions (same calls as the SettingsView controls these re-host)
 
@@ -887,30 +901,66 @@ struct TestCentreView: View {
     }
 }
 
+/// The HRV-readiness reading leaf. Owns `AppModel` so the readout refreshes without the Test Centre
+/// parent observing repo/AppModel changes; reads the SAME repo-merged nightly `DailyMetric.avgHrv`
+/// series (oldest-first) the recovery UI has and runs it through the pure `HRVReadiness` engine; it
+/// never touches the default Charge ring or analyzeDay. Below `HRVReadiness.minNights` valid nights it
+/// shows the honest calibrating count, never a fabricated tier.
+private struct HrvReadinessReadoutView: View {
+    @EnvironmentObject private var model: AppModel
+
+    @ViewBuilder var body: some View {
+        let result = HRVReadiness.evaluate(avgHrv: model.repo.days.map { $0.avgHrv })
+        VStack(alignment: .leading, spacing: 2) {
+            if let r = result {
+                let label = hrvTierLabel(r.tier)
+                Text("HRV readiness (experimental): \(label.word)")
+                    .font(StrandFont.subhead).foregroundStyle(label.color)
+                let base = Int(r.baseline7Ms.rounded())
+                let lo = Int(r.normalLowMs.rounded())
+                let hi = Int(r.normalHighMs.rounded())
+                let watch = r.overreachingWatch ? ", overreaching watch" : ""
+                Text("7-night baseline \(base) ms, normal \(lo) to \(hi) ms\(watch)")
+                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("HRV readiness (experimental)")
+                    .font(StrandFont.subhead).foregroundStyle(StrandPalette.textTertiary)
+                Text("Calibrating (\(hrvValidNightCount)/\(HRVReadiness.minNights) nights)")
+                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+    }
+
+    /// Tier -> (label word, colour). A plain function (NOT a result-builder switch) so the readiness switch
+    /// never lands inside the `@ViewBuilder` body above. Twin of the Android `when (result.tier)` mapping.
+    private func hrvTierLabel(_ tier: ReadinessTier) -> (word: String, color: Color) {
+        switch tier {
+        case .primed:     return ("primed", StrandPalette.statusPositive)
+        case .normal:     return ("normal", StrandPalette.textPrimary)
+        case .suppressed: return ("suppressed", StrandPalette.statusWarning)
+        }
+    }
+
+    /// Valid-night count for the calibrating readout, counted the same way the engine's gate does (the shared
+    /// `Baselines.hrvCfg` bounds) so the "N/minNights" it shows matches when a reading will first appear.
+    private var hrvValidNightCount: Int {
+        let cfg = Baselines.hrvCfg
+        return model.repo.days.reduce(0) { acc, d in
+            if let v = d.avgHrv, cfg.minVal <= v && v <= cfg.maxVal { return acc + 1 }
+            return acc
+        }
+    }
+}
+
 /// One domain-test-mode row: icon + title + status + blurb, a toggle wired to TestCentre, and a Report
 /// action. Toggling calls TestCentre.activate/deactivate (the single prefs namespace).
 private struct TestModeRow: View {
     let mode: TestMode
     @ObservedObject var report: TestCentreReport
-    @EnvironmentObject var live: LiveState
-    @EnvironmentObject var model: AppModel
+    let live: LiveState
+    let model: AppModel
     @State private var on: Bool = false
-
-    private var elapsed: Double? {
-        TestCentre.startedAt(mode.domain).map { Date().timeIntervalSince($0) }
-    }
-
-    /// The HONEST per-mode captured-day count for a guided row (#965): distinct days THIS mode produced its
-    /// own trace on, read from the same shareable log the report exports, so each active mode accumulates
-    /// its OWN count instead of every guided row sharing one elapsed-clock number. nil for a toggle mode
-    /// (no "K of N") and when the mode is off. Recomputes with `live.log`, which the coalesced `logRevision` invalidates (#2547), so the row updates as
-    /// new capture days land.
-    private var capturedUnits: Int? {
-        guard on, case .guided = mode.capture else { return nil }
-        return CaptureAccumulator.capturedDays(domain: mode.domain,
-                                               reportText: live.exportableLogText(),
-                                               tzOffsetSeconds: TimeZone.current.secondsFromGMT())
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -919,9 +969,7 @@ private struct TestModeRow: View {
                     .foregroundStyle(StrandPalette.accent).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(mode.title).font(StrandFont.body).foregroundStyle(StrandPalette.textPrimary)
-                    Text(TestCentreLayout.statusText(for: mode, active: on, elapsedSeconds: elapsed,
-                                                     capturedUnits: capturedUnits))
-                        .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+                    TestModeStatusText(mode: mode, active: on)
                 }
                 Spacer()
                 Toggle("", isOn: $on)
@@ -1008,6 +1056,36 @@ private struct TestModeRow: View {
             await model?.repo.dataVolumeSnapshot()
         }
         DisplayPerformanceMonitor.shared.start()
+    }
+}
+
+/// The per-mode status line. Owns `LiveState` so elapsed/captured-day updates refresh only this text,
+/// never the whole Test Centre row; the row itself no longer observes the live stream.
+private struct TestModeStatusText: View {
+    let mode: TestMode
+    let active: Bool
+    @EnvironmentObject private var live: LiveState
+
+    private var elapsed: Double? {
+        TestCentre.startedAt(mode.domain).map { Date().timeIntervalSince($0) }
+    }
+
+    /// The HONEST per-mode captured-day count for a guided row (#965): distinct days THIS mode produced its
+    /// own trace on, read from the same shareable log the report exports, so each active mode accumulates
+    /// its OWN count instead of every guided row sharing one elapsed-clock number. nil for a toggle mode
+    /// (no "K of N") and when the mode is off. Recomputes with `live.log`, which the coalesced `logRevision` invalidates (#2547), so the row updates as
+    /// new capture days land.
+    private var capturedUnits: Int? {
+        guard active, case .guided = mode.capture else { return nil }
+        return CaptureAccumulator.capturedDays(domain: mode.domain,
+                                               reportText: live.exportableLogText(),
+                                               tzOffsetSeconds: TimeZone.current.secondsFromGMT())
+    }
+
+    var body: some View {
+        Text(TestCentreLayout.statusText(for: mode, active: active, elapsedSeconds: elapsed,
+                                         capturedUnits: capturedUnits))
+            .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
     }
 }
 

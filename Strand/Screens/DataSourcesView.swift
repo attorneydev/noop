@@ -6,10 +6,139 @@ import StrandAnalytics
 import WhoopStore
 import WhoopProtocol   // #137: Streams / HRSample, to persist an imported activity's per-sample HR
 
+/// The slow facts Data Sources reads off `LiveState`, `AppModel` and `Repository`. Passing this
+/// value snapshot into the Equatable heavy screen keeps ~1 Hz streaming ticks from re-evaluating its
+/// body; the one genuinely live readout (broadcast HR) is a leaf below.
+struct DataSourcesSnapshot: Equatable {
+    var connected: Bool
+    var bonded: Bool
+    var encryptedBond: Bool
+    var isImportingWhoop: Bool
+    var hasActiveImport: Bool
+    var whoopImportSummary: String?
+    var whoopImportFailed: Bool
+    var isImportingAppleHealth: Bool
+    var appleHealthImportSummary: String?
+    var appleHealthImportFailed: Bool
+    var isImportingXiaomi: Bool
+    var xiaomiImportSummary: String?
+    var xiaomiImportFailed: Bool
+    var daysCount: Int
+    var sleepsCount: Int
+
+    @MainActor
+    init(live: LiveState,
+         isImportingWhoop: Bool = false,
+         hasActiveImport: Bool = false,
+         whoopImportSummary: String? = nil,
+         whoopImportFailed: Bool = false,
+         isImportingAppleHealth: Bool = false,
+         appleHealthImportSummary: String? = nil,
+         appleHealthImportFailed: Bool = false,
+         isImportingXiaomi: Bool = false,
+         xiaomiImportSummary: String? = nil,
+         xiaomiImportFailed: Bool = false,
+         daysCount: Int = 0,
+         sleepsCount: Int = 0) {
+        connected = live.connected
+        bonded = live.bonded
+        encryptedBond = live.encryptedBond
+        self.isImportingWhoop = isImportingWhoop
+        self.hasActiveImport = hasActiveImport
+        self.whoopImportSummary = whoopImportSummary
+        self.whoopImportFailed = whoopImportFailed
+        self.isImportingAppleHealth = isImportingAppleHealth
+        self.appleHealthImportSummary = appleHealthImportSummary
+        self.appleHealthImportFailed = appleHealthImportFailed
+        self.isImportingXiaomi = isImportingXiaomi
+        self.xiaomiImportSummary = xiaomiImportSummary
+        self.xiaomiImportFailed = xiaomiImportFailed
+        self.daysCount = daysCount
+        self.sleepsCount = sleepsCount
+    }
+}
+
+/// Thin shell: observes `LiveState`, `AppModel` and `Repository` only to build the slow snapshot for
+/// the Equatable screen below, and owns the HR broadcaster lifecycle.
 struct DataSourcesView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var live: LiveState
+    @AppStorage(HrBroadcaster.defaultsKey) private var broadcastHrEnabled = false
+
+    // The broadcaster's diagnostic sink forwards to THIS box, which `onAppear` points at the screen's
+    // `live`. A reference box lets the `@StateObject` capture a stable target at init even though the
+    // `@EnvironmentObject` `live` isn't available until the view runs — so the broadcast-out lifecycle
+    // lines (advertised / who subscribed / why the radio refused) reach the SAME exported strap log the
+    // WHOOP path writes, mirroring Android's `HrBroadcaster(log = { ble.externalLog(it) })`. Every line is
+    // already prefixed "HR-out: " inside HrBroadcaster; privacy-safe (statuses + a subscriber COUNT only).
+    private final class LogSink { weak var live: LiveState? }
+    private let broadcastLogSink: LogSink
+    @StateObject private var hrBroadcaster: HrBroadcaster
+
+    init() {
+        let sink = LogSink()
+        self.broadcastLogSink = sink
+        _hrBroadcaster = StateObject(wrappedValue: HrBroadcaster(log: { [weak sink] line in
+            // HrBroadcaster is @MainActor, so it only ever calls this closure from the main actor — assume
+            // that isolation to forward straight into LiveState (also @MainActor) without an extra runloop
+            // hop, matching Android's synchronous `ble.externalLog(it)`.
+            MainActor.assumeIsolated { sink?.live?.append(log: line) }
+        }))
+    }
+
+    var body: some View {
+        DataSourcesScreen(
+            snapshot: DataSourcesSnapshot(
+                live: live,
+                isImportingWhoop: model.isImporting(.whoop),
+                hasActiveImport: model.hasActiveImport,
+                whoopImportSummary: model.whoopImportSummary,
+                whoopImportFailed: model.whoopImportFailed,
+                isImportingAppleHealth: model.isImporting(.appleHealth),
+                appleHealthImportSummary: model.appleHealthImportSummary,
+                appleHealthImportFailed: model.appleHealthImportFailed,
+                isImportingXiaomi: model.isImporting(.xiaomi),
+                xiaomiImportSummary: model.xiaomiImportSummary,
+                xiaomiImportFailed: model.xiaomiImportFailed,
+                daysCount: repo.days.count,
+                sleepsCount: repo.sleeps.count),
+            model: model,
+            repo: repo,
+            live: live,
+            hrBroadcaster: hrBroadcaster)
+            .equatable()
+            .onAppear {
+                // Point the broadcaster's diagnostic sink at this screen's `live` so its broadcast-out
+                // lifecycle lines land in the same exported strap log the WHOOP path uses (issue #421 parity).
+                broadcastLogSink.live = live
+                // Bind the broadcaster to the live HR once, and resume broadcasting if the user left it on.
+                hrBroadcaster.bind(to: live)
+                if broadcastHrEnabled { hrBroadcaster.start() }
+            }
+            .onDisappear {
+                // The broadcast is a foreground convenience tied to this screen's owned object — release the
+                // radio when the screen goes away; toggling it back on (or revisiting) re-starts it.
+                hrBroadcaster.stop()
+            }
+    }
+}
+
+private struct DataSourcesScreen: View, Equatable {
+    let snapshot: DataSourcesSnapshot
+    /// Not observed: only action calls and the live-HR leaf read it.
+    let model: AppModel
+    /// Not observed: only action calls read it.
+    let repo: Repository
+    /// Not observed: only action calls read it; the live HR leaf owns its own observation.
+    let live: LiveState
+    @ObservedObject var hrBroadcaster: HrBroadcaster
+
+    static func == (a: DataSourcesScreen, b: DataSourcesScreen) -> Bool {
+        a.snapshot == b.snapshot && a.model === b.model && a.repo === b.repo
+            && a.live === b.live && a.hrBroadcaster === b.hrBroadcaster
+    }
+
     @State private var showingImporter = false
     @State private var importTarget: ImportTarget = .whoop
     // Nutrition CSV import state — local to this screen (the import is a quick, self-contained
@@ -57,27 +186,6 @@ struct DataSourcesView: View {
     @AppStorage(HrBroadcaster.defaultsKey) private var broadcastHrEnabled = false
     @AppStorage(PuffinExperiment.broadcastHrKey) private var strapBroadcastHrEnabled = false
 
-    // The broadcaster's diagnostic sink forwards to THIS box, which `onAppear` points at the screen's
-    // `live`. A reference box lets the `@StateObject` capture a stable target at init even though the
-    // `@EnvironmentObject` `live` isn't available until the view runs — so the broadcast-out lifecycle
-    // lines (advertised / who subscribed / why the radio refused) reach the SAME exported strap log the
-    // WHOOP path writes, mirroring Android's `HrBroadcaster(log = { ble.externalLog(it) })`. Every line is
-    // already prefixed "HR-out: " inside HrBroadcaster; privacy-safe (statuses + a subscriber COUNT only).
-    private final class LogSink { weak var live: LiveState? }
-    private let broadcastLogSink: LogSink
-    @StateObject private var hrBroadcaster: HrBroadcaster
-
-    init() {
-        let sink = LogSink()
-        self.broadcastLogSink = sink
-        _hrBroadcaster = StateObject(wrappedValue: HrBroadcaster(log: { [weak sink] line in
-            // HrBroadcaster is @MainActor, so it only ever calls this closure from the main actor — assume
-            // that isolation to forward straight into LiveState (also @MainActor) without an extra runloop
-            // hop, matching Android's synchronous `ble.externalLog(it)`.
-            MainActor.assumeIsolated { sink?.live?.append(log: line) }
-        }))
-    }
-
     var body: some View {
         ScreenScaffold(title: "Data Sources",
                        subtitle: "Everything stays on \(Platform.deviceNounPhrase). Bring your history in once, then it's yours.",
@@ -86,9 +194,7 @@ struct DataSourcesView: View {
                        // lifting, activity files, wearables, Oura cloud, broadcast-out, live strap). The LazyVStack
                        // path is byte-identical layout. The cards stay in their inner VStack(sectionSpacing)
                        // for pixel-identical spacing, so the lazy win is partial until they're promoted to
-                       // direct children. NOTE: this screen still observes `LiveState` for the broadcaster
-                       // lifecycle binding in onAppear/onDisappear, so a ~1 Hz tick still re-evaluates the
-                       // built cards — that observation can't be removed here (see the lane-B2 note).
+                       // direct children.
                        lazy: true) {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
                 whoopCard.staggeredAppear(index: 0)
@@ -104,19 +210,6 @@ struct DataSourcesView: View {
                 broadcastHrCard.staggeredAppear(index: 8)
                 liveCard.staggeredAppear(index: 9)
             }
-        }
-        .onAppear {
-            // Point the broadcaster's diagnostic sink at this screen's `live` so its broadcast-out
-            // lifecycle lines land in the same exported strap log the WHOOP path uses (issue #421 parity).
-            broadcastLogSink.live = live
-            // Bind the broadcaster to the live HR once, and resume broadcasting if the user left it on.
-            hrBroadcaster.bind(to: live)
-            if broadcastHrEnabled { hrBroadcaster.start() }
-        }
-        .onDisappear {
-            // The broadcast is a foreground convenience tied to this screen's owned object — release the
-            // radio when the screen goes away; toggling it back on (or revisiting) re-starts it.
-            hrBroadcaster.stop()
         }
         // A single target-aware importer avoids SwiftUI collapsing competing importers on the same screen.
         .fileImporter(isPresented: $showingImporter,
@@ -134,13 +227,13 @@ struct DataSourcesView: View {
     }
 
     private var whoopCard: some View {
-        let hasWhoop = !repo.days.isEmpty
+        let hasWhoop = snapshot.daysCount > 0
         return card(title: String(localized: "WHOOP Export"), icon: "square.and.arrow.down.fill",
              tint: StrandPalette.accent,
              status: StatePill(hasWhoop ? "Imported" : "Nothing imported",
                                tone: hasWhoop ? .accent : .neutral),
              subtitle: String(localized: "Import your full WHOOP history (recovery, strain, sleep, workouts) from a data export (.zip). Works for WHOOP 4.0, 5.0 and MG. Get one at app.whoop.com → Data Management.")) {
-            let importingWhoop = model.isImporting(.whoop)
+            let importingWhoop = snapshot.isImportingWhoop
             HStack(spacing: NoopMetrics.space3) {
                 Button {
                     presentImporter(.whoop)
@@ -149,14 +242,14 @@ struct DataSourcesView: View {
                           systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
                 if importingWhoop { ProgressView().controlSize(.small) }
             }
-            if let s = model.whoopImportSummary {
+            if let s = snapshot.whoopImportSummary {
                 Text(s).font(StrandFont.subhead)
-                    .foregroundStyle(model.whoopImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
+                    .foregroundStyle(snapshot.whoopImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
             }
-            Text("\(repo.days.count) days · \(repo.sleeps.count) sleeps stored")
+            Text("\(snapshot.daysCount) days · \(snapshot.sleepsCount) sleeps stored")
                 .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
         }
     }
@@ -165,18 +258,18 @@ struct DataSourcesView: View {
         card(title: "Apple Health", icon: "heart.fill",
              tint: StrandPalette.metricCyan,
              subtitle: String(localized: "Import an Apple Health export (Health app → profile → Export All Health Data → export.zip). 7 years of HR, HRV, sleep, SpO₂, steps and more, streamed locally. Large exports take a minute or two.")) {
-            let importingAppleHealth = model.isImporting(.appleHealth)
+            let importingAppleHealth = snapshot.isImportingAppleHealth
             HStack(spacing: NoopMetrics.space3) {
                 Button { presentImporter(.appleHealth) } label: {
                     Label(importingAppleHealth ? "Working…" : "Choose export.zip…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting || appleHealthDeleting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting || appleHealthDeleting)
                 if importingAppleHealth { ProgressView().controlSize(.small) }
             }
-            if let s = model.appleHealthImportSummary {
+            if let s = snapshot.appleHealthImportSummary {
                 Text(s).font(StrandFont.subhead)
-                    .foregroundStyle(model.appleHealthImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
+                    .foregroundStyle(snapshot.appleHealthImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
             }
             // ah-delete (#616): a destructive "Remove imported data" action wired to
             // DeviceRegistryStore.deleteAllData(deviceId: "apple-health"). Always offered (the user may
@@ -189,7 +282,7 @@ struct DataSourcesView: View {
                     Label(appleHealthDeleting ? "Removing…" : "Remove imported data", systemImage: "trash")
                 }
                 .buttonStyle(NoopButtonStyle(.destructive))
-                .disabled(model.hasActiveImport || appleHealthDeleting)
+                .disabled(snapshot.hasActiveImport || appleHealthDeleting)
                 .accessibilityLabel("Remove Apple Health imported data")
                 if appleHealthDeleting { ProgressView().controlSize(.small) }
             }
@@ -204,18 +297,18 @@ struct DataSourcesView: View {
         card(title: "Xiaomi Smart Band (Mi Band)", icon: "figure.walk.motion",
              tint: StrandPalette.metricAmber,
              subtitle: String(localized: "Import your Mi Band history (steps, heart rate, resting HR, sleep stages, SpO₂, stress and sleep score) straight from the Mi Fitness app. On your iPhone: Files → On My iPhone → Mi Fitness, long-press the folder → Compress, then choose the .zip here. Fully offline; no Xiaomi account or Bluetooth needed. Smart Band 8/9/10.")) {
-            let importingXiaomi = model.isImporting(.xiaomi)
+            let importingXiaomi = snapshot.isImportingXiaomi
             HStack(spacing: NoopMetrics.space3) {
                 Button { presentImporter(.xiaomi) } label: {
                     Label(importingXiaomi ? "Importing…" : "Choose Mi Fitness export…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
                 if importingXiaomi { ProgressView().controlSize(.small) }
             }
-            if let s = model.xiaomiImportSummary {
+            if let s = snapshot.xiaomiImportSummary {
                 Text(s).font(StrandFont.subhead)
-                    .foregroundStyle(model.xiaomiImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
+                    .foregroundStyle(snapshot.xiaomiImportFailed ? StrandPalette.statusWarning : StrandPalette.statusPositive)
             }
         }
     }
@@ -229,7 +322,7 @@ struct DataSourcesView: View {
                     Label(nutritionImporting ? "Importing…" : "Choose .csv…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
                 if nutritionImporting { ProgressView().controlSize(.small) }
             }
             if let s = nutritionSummary {
@@ -248,7 +341,7 @@ struct DataSourcesView: View {
                     Label(liftingImporting ? "Importing…" : "Choose export…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
                 if liftingImporting { ProgressView().controlSize(.small) }
             }
             if let s = liftingSummary {
@@ -267,7 +360,7 @@ struct DataSourcesView: View {
                     Label(activityFileImporting ? "Importing…" : "Choose .gpx / .tcx / .fit…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting)
                 if activityFileImporting { ProgressView().controlSize(.small) }
             }
             if let s = activityFileSummary {
@@ -286,7 +379,7 @@ struct DataSourcesView: View {
                     Label(wearableImporting ? "Importing…" : "Choose export…", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(NoopButtonStyle(.primary))
-                .disabled(model.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting || wearableImporting)
+                .disabled(snapshot.hasActiveImport || nutritionImporting || liftingImporting || activityFileImporting || wearableImporting)
                 if wearableImporting { ProgressView().controlSize(.small) }
             }
             if let s = wearableSummary {
@@ -872,14 +965,8 @@ struct DataSourcesView: View {
                                 : "\(n) devices reading your heart rate")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textSecondary)
-                } else if let hr = live.heartRate {
-                    Text("Sharing \(hr) bpm. Waiting for a device to pair.")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
                 } else {
-                    Text("No live heart rate yet. Open Live to pair your strap.")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
+                    BroadcastHrHeartLine()
                 }
             }
         }
@@ -933,18 +1020,18 @@ struct DataSourcesView: View {
         // budget, and it fails in CI rather than here.
         let tone: StrandTone
         let label: LocalizedStringKey
-        if live.encryptedBond {
+        if snapshot.encryptedBond {
             tone = .positive; label = "Bonded, streaming."
-        } else if live.bonded {
+        } else if snapshot.bonded {
             tone = .warning; label = "Live HR (not fully paired)"
-        } else if live.connected {
+        } else if snapshot.connected {
             tone = .warning; label = "Connected."
         } else {
             tone = .critical; label = "Not connected. Open Live to pair."
         }
         return card(title: String(localized: "WHOOP Strap (Live BLE)"), icon: "antenna.radiowaves.left.and.right",
              tint: StrandPalette.accent,
-             status: StatePill(label, tone: tone, pulsing: live.connected && !live.bonded),
+             status: StatePill(label, tone: tone, pulsing: snapshot.connected && !snapshot.bonded),
              subtitle: String(localized: "Pairs directly with your strap over Bluetooth: no WHOOP app, no cloud.")) {
             Toggle(isOn: $strapBroadcastHrEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -990,6 +1077,24 @@ struct DataSourcesView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 content()
             }
+        }
+    }
+}
+
+/// The live heart-rate line under the phone broadcast toggle. Owns `LiveState` so ~1 Hz HR updates
+/// re-render only this text, not the Data Sources screen.
+private struct BroadcastHrHeartLine: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        if let hr = live.heartRate {
+            Text("Sharing \(hr) bpm. Waiting for a device to pair.")
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
+        } else {
+            Text("No live heart rate yet. Open Live to pair your strap.")
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
         }
     }
 }
