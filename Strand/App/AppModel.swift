@@ -16,6 +16,20 @@ enum DataSourceImportKind {
     case xiaomi
 }
 
+/// Why a finished live workout was not saved.
+enum NotSavedReason: Equatable {
+    case tooShort
+    case noData
+}
+
+/// Outcome of saving the last finished live workout.
+enum WorkoutSaveOutcome: Equatable {
+    case saving(sport: String)
+    case saved(WorkoutRow)
+    case failed(WorkoutRow)
+    case notSaved(reason: NotSavedReason)
+}
+
 /// Root app state: owns the live BLE connection state and the CoreBluetooth engine.
 /// More subsystems (Repository, AnalyticsEngine, ImportCoordinator) get wired in here
 /// in later milestones.
@@ -96,6 +110,8 @@ final class AppModel: ObservableObject {
     @Published var activeWorkout: ActiveWorkout?
     /// The just-ended workout, for a brief inline confirmation on Live (cleared on the next start).
     @Published var lastWorkout: WorkoutRow?
+    /// The real save outcome of the last finished workout: saving, saved, failed, or not saved.
+    @Published var workoutSaveOutcome: WorkoutSaveOutcome?
 
     /// Records the GPS route of an in-flight distance-type workout (run / ride / walk / hike) from
     /// CoreLocation (#524) , the Apple analogue of Android's `GpsSession` + foreground `LocationManager`.
@@ -840,6 +856,7 @@ final class AppModel: ObservableObject {
         guard activeWorkout == nil else { return }
         Task { await refreshZoneSet() }
         lastWorkout = nil
+        workoutSaveOutcome = nil
         let name = sport.trimmingCharacters(in: .whitespaces)
         let resolved = name.isEmpty ? WorkoutCatalog.defaultSportName : name
         let started = Date()
@@ -970,6 +987,7 @@ final class AppModel: ObservableObject {
         activeWorkoutIsGps = false
         ActiveWorkoutPersistence.clear()
         lastWorkout = nil
+        workoutSaveOutcome = nil
     }
 
     /// Finish the active workout: finalize the GPS route (#524), score the captured HR window, and save it
@@ -987,8 +1005,24 @@ final class AppModel: ObservableObject {
         elapsedSeconds < minimumWorkoutSeconds
     }
 
+    /// The one save gate shared by `endWorkout` and `activeWorkoutSaveBlocker`; nil means saveable.
+    nonisolated static func saveBlocker(elapsedSeconds: TimeInterval, sampleCount: Int,
+                                        hasRoute: Bool) -> NotSavedReason? {
+        guard sampleCount >= 2 || hasRoute else { return .noData }
+        return isTooShortToSave(elapsedSeconds: elapsedSeconds) ? .tooShort : nil
+    }
+
+    /// Why the active session would not be saved if ended now, or nil when it would save.
+    var activeWorkoutSaveBlocker: NotSavedReason? {
+        guard let w = activeWorkout else { return nil }
+        let hasRoute = activeWorkoutIsGps && gpsRecorder.capturedRoute() != nil
+        return Self.saveBlocker(elapsedSeconds: w.elapsed(), sampleCount: w.samples.count,
+                                hasRoute: hasRoute)
+    }
+
     func endWorkout() {
         guard let w = activeWorkout else { return }
+        workoutSaveOutcome = .saving(sport: w.sport)
         activeWorkout = nil
         let wasGps = activeWorkoutIsGps
         activeWorkoutIsGps = false
@@ -1005,17 +1039,21 @@ final class AppModel: ObservableObject {
             route = gpsRecorder.capturedRoute()
         }
         let samples = w.samples
+        let end = Date()
+        let elapsed = w.elapsed(at: end)
         // Save when there's an HR window OR a real GPS route , a GPS-only walk (HR not streaming) is
         // still a workout (parity with Android's `samples.size < 2 && track.size < 2` discard gate).
-        guard samples.count >= 2 || route != nil else {
+        let blocker = Self.saveBlocker(elapsedSeconds: elapsed, sampleCount: samples.count,
+                                       hasRoute: route != nil)
+        if blocker == NotSavedReason.noData {
             // Workouts & GPS test mode: record WHY a session vanished (too short / no route), tagged `.workouts`.
             emitWorkoutsTrace(WorkoutsTrace.sessionLine(
                 event: "discarded", sportKey: WorkoutSource.traceSportKey(w.sport),
                 hrSamples: samples.count, gpsPoints: route == nil ? 0 : nil))
             lastWorkout = nil
+            workoutSaveOutcome = .notSaved(reason: .noData)
             return
         }
-        let end = Date()
         // A session under a minute is a start/stop the wearer did not mean to keep, and it was the thing
         // that made deletion feel broken: the list filled with 5-30 second entries (#2278). Discarded HERE,
         // at save, rather than retained and pruned later, which is the whole difference between dropping
@@ -1025,8 +1063,7 @@ final class AppModel: ObservableObject {
         //
         // Sits after the sample/route gate above so that gate's meaning is unchanged: a 30-second session
         // can easily carry two HR samples and would otherwise have been saved.
-        let elapsed = w.elapsed(at: end)
-        if Self.isTooShortToSave(elapsedSeconds: elapsed) {
+        if blocker == NotSavedReason.tooShort {
             emitWorkoutsTrace(WorkoutsTrace.sessionLine(
                 event: "discarded", sportKey: WorkoutSource.traceSportKey(w.sport),
                 hrSamples: samples.count, durationSec: Int(elapsed),
@@ -1034,6 +1071,7 @@ final class AppModel: ObservableObject {
             // Drop the route too: keeping a polyline for a session that was never saved would orphan it in
             // RouteStore under a natural key no row claims.
             lastWorkout = nil
+            workoutSaveOutcome = .notSaved(reason: .tooShort)
             return
         }
         let avg = samples.isEmpty ? nil
@@ -1075,14 +1113,45 @@ final class AppModel: ObservableObject {
         buzz(loops: 2, gate: HapticPrefs.workout)
         Task { [weak self] in
             guard let self else { return }
-            // Netto: same active-kcal rule as the Energy screen, so the day total and this workout agree.
-            let row = makeRow(await self.repo.nettoActiveKcal(start: row.startTs, end: row.endTs))
-            self.lastWorkout = row
-            if let store = await self.repo.storeHandle() {
-                _ = try? await store.upsertWorkouts([row], deviceId: self.deviceId)
-                await self.repo.refresh()
-            }
+            // Netto: same active-kcal rule as the Energy screen (Sauna stores no kcal), so the day total
+            // and this workout agree.
+            let kcal: Double? = w.sport == "Sauna" ? nil
+                : await self.repo.nettoActiveKcal(start: row.startTs, end: row.endTs)
+            let savedRow = makeRow(kcal)
+            self.lastWorkout = savedRow
+            await self.persistWorkoutRow(savedRow)
         }
+    }
+
+    /// Persist one finished workout and publish the real saved/failed outcome.
+    private func persistWorkoutRow(_ row: WorkoutRow) async {
+        guard let store = await repo.storeHandle() else {
+            workoutSaveOutcome = .failed(row)
+            return
+        }
+        do {
+            _ = try await store.upsertWorkouts([row], deviceId: deviceId)
+            await repo.refresh()
+            workoutSaveOutcome = .saved(row)
+        } catch {
+            await repo.refresh()
+            workoutSaveOutcome = .failed(row)
+        }
+    }
+
+    /// Retry the failed upsert of the last finished workout.
+    func retrySaveLastWorkout() {
+        guard let outcome = workoutSaveOutcome, case .failed(let row) = outcome else { return }
+        workoutSaveOutcome = .saving(sport: row.sport)
+        Task { [weak self] in
+            guard let self else { return }
+            await self.persistWorkoutRow(row)
+        }
+    }
+
+    /// Clear the last save outcome (after the confirmation is dismissed).
+    func clearWorkoutSaveOutcome() {
+        workoutSaveOutcome = nil
     }
 
     /// Append the current smoothed `bpm` to the active workout and recompute its running strain. Called
