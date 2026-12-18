@@ -5057,10 +5057,12 @@ public final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    /// Request a manual offload and wait for its terminal outcome. Joins an in-flight burst rather
+    /// Request an offload and wait for its terminal outcome. Joins an in-flight burst rather
     /// than starting a second one; the timeout bounds only the wait, never the offload.
+    /// `reason` selects the existing BackfillPolicy throttle (defaults to the manual tier).
     @discardableResult
-    public func requestSyncAndWait(timeout: TimeInterval) async -> StrapSyncOutcome {
+    public func requestSyncAndWait(timeout: TimeInterval,
+                                   reason: BackfillTrigger = .manual) async -> StrapSyncOutcome {
         if backfilling {
             log("Sync wait: joining the offload already in progress")
             return await waitForSyncBurst(timeout: timeout)
@@ -5069,7 +5071,7 @@ public final class BLEManager: NSObject, ObservableObject {
             log("Sync wait: no strap connected — ignored.")
             return .notConnected
         }
-        guard requestSyncAccepted(.manual) else {
+        guard requestSyncAccepted(reason) else {
             log("Sync wait: sync request was not accepted.")
             return .failed
         }
