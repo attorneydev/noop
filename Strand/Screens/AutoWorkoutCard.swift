@@ -33,8 +33,10 @@ struct AutoWorkoutCard: View {
                 card(for: w)
             }
         }
-        // Re-scan whenever the data refreshes (a sync bumps refreshSeq) or the toggle flips on.
-        .task(id: AutoWorkoutLoadKey(seq: repo.refreshSeq, enabled: autoDetectEnabled)) {
+        // Re-scan whenever data refreshes, a suggestion input changes, or the toggle flips on.
+        .task(id: AutoWorkoutLoadKey(seq: repo.refreshSeq,
+                                     revision: repo.suggestionRevision,
+                                     enabled: autoDetectEnabled)) {
             await reload()
         }
     }
@@ -114,18 +116,42 @@ struct AutoWorkoutCard: View {
 
     private func reload() async {
         guard autoDetectEnabled else { candidate = nil; return }
-        let next = await repo.autoDetectCandidate()
-        // A fresh scan resets the session guard so a NEW window can surface after one is handled.
-        if next != candidate { handledThisSession = false }
+        // Drop a stale card whose window now overlaps a dismissal, recording or saved row.
+        if let current = candidate {
+            let stillValid = await repo.isSuggestionValid(current)
+            guard !Task.isCancelled else { return }
+            if !stillValid { candidate = nil }
+        }
+        guard let next = await repo.autoDetectCandidate() else {
+            if !Task.isCancelled { candidate = nil }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        if next != candidate {
+            let valid = await repo.isSuggestionValid(next)
+            guard !Task.isCancelled else { return }
+            guard valid else {
+                candidate = nil
+                return
+            }
+            // A fresh scan resets the session guard so a NEW window can surface after one is handled.
+            handledThisSession = false
+        }
         candidate = next
     }
 
     private func save(_ w: DetectedWorkout) {
         saving = true
         handledThisSession = true
+        candidate = nil
         Task {
-            _ = await repo.saveDetectedWorkout(w)
-            await repo.refresh()   // surfaces the new workout + drops it from re-suggestion
+            let saved = await repo.saveDetectedWorkout(w)
+            if saved {
+                await repo.refresh()   // surfaces the new workout + drops it from re-suggestion
+            } else {
+                handledThisSession = false
+                await reload()
+            }
             saving = false
         }
     }
@@ -151,8 +177,9 @@ struct AutoWorkoutCard: View {
     }()
 }
 
-/// Reload key: a new sync (seq) or a toggle flip re-runs detection.
+/// Reload key: a new sync (seq), suggestion-input revision or toggle flip re-runs detection.
 private struct AutoWorkoutLoadKey: Equatable {
     let seq: Int
+    let revision: Int
     let enabled: Bool
 }

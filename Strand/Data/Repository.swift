@@ -261,7 +261,16 @@ final class Repository: ObservableObject {
     /// Netto: bumped after a workout row is saved / re-scored / re-labelled, because `refresh()` returns early when its
     /// caches are unchanged and workouts are not among them; Today and the detail page re-read when this moves.
     @Published private(set) var workoutSeq = 0
-    func noteWorkoutsChanged() { workoutSeq += 1 }
+    func noteWorkoutsChanged() { workoutSeq += 1; suggestionRevision += 1 }
+
+    /// Bumped whenever suggestion inputs change (dismissal, active/pending exclusion, workout-row write),
+    /// so suggestion cards drop stale results even when `refresh()` skipped publication.
+    @Published private(set) var suggestionRevision = 0
+    /// Start (unix seconds) of the live recording, if any. While set, `[start, now]` is excluded from
+    /// workout suggestions. Main-actor only.
+    private var activeRecordingStart: Int?
+    /// Spans of just-ended workouts still being persisted, keyed by start. Excluded until saved/cleared.
+    private var pendingSavedSpans: [Int: Int] = [:]
 
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
     /// signal to reload their sensitive local history without forcing a full strap-data refresh.
@@ -1173,6 +1182,10 @@ final class Repository: ObservableObject {
         // Generation guard (#review): if a newer refresh() started while this one read/merged, drop
         // this now-stale result so it can't clobber the newer caches or re-fire loadAll out of order.
         guard refreshGate.isCurrent(token) else { return }
+
+        // Imports write workout rows directly to the store and then call `refresh()`; bump the suggestion
+        // revision on every completed refresh (even an unchanged one) so cards re-check against them.
+        suggestionRevision += 1
 
         // DIFF before publishing (FIX 3): if this refresh produced byte-identical caches AND we've already
         // loaded once, skip the re-publish and the `refreshSeq` bump entirely , assigning an equal value to
@@ -3353,21 +3366,23 @@ final class Repository: ObservableObject {
     ///    then retires the stale strap row. A failed write therefore preserves the original;
     ///  - an IMPORTED row is never passed here as `replacing` (duplicating one is a pure add), so its
     ///    history is never touched.
-    func saveManualWorkout(_ row: WorkoutRow, replacing old: WorkoutRow? = nil) async {
-        guard let store = await ensureStore() else { return }
+    /// Returns false when the store could not be opened or the write failed.
+    @discardableResult
+    func saveManualWorkout(_ row: WorkoutRow, replacing old: WorkoutRow? = nil) async -> Bool {
+        guard let store = await ensureStore() else { return false }
         if let old, WorkoutSource.classify(old.source) == .detected {
             // Write the replacement first. If that insert fails, the grandfathered source row and its
             // visibility remain untouched; a failed explicit edit must not turn into data loss.
             do { _ = try await store.upsertWorkouts([row], deviceId: deviceId) }
-            catch { return }
+            catch { return false }
             await dismissDetected(old)
-            return
+            return true
         } else if let old, old.startTs != row.startTs || old.sport != row.sport {
             // Write the replacement before deleting anything. If SQLite rejects the insert, leave both the
             // original row and its route untouched; if the later delete fails, the recoverable result is two
             // rows rather than lost history.
             do { _ = try await store.upsertWorkouts([row], deviceId: deviceId) }
-            catch { return }
+            catch { return false }
             // #10: the GPS route lives in RouteStore keyed by the natural key (startTs + sport), NOT in the
             // DB row. Copy it only after the replacement row is durable. Keep the old copy until the old
             // DB row is successfully retired, so a delete failure preserves both complete versions.
@@ -3386,16 +3401,25 @@ final class Repository: ObservableObject {
             } catch {
                 // Replacement and both route keys remain available; retrying the edit is safe.
             }
-            return
+            suggestionRevision += 1
+            return true
         }
-        _ = try? await store.upsertWorkouts([row], deviceId: deviceId)
+        do { _ = try await store.upsertWorkouts([row], deviceId: deviceId) }
+        catch { return false }
+        suggestionRevision += 1
+        return true
     }
 
     /// Persist the detail page's open-time energy refresh in place, rewriting only `energyKcal` (unlike
     /// `recomputeWorkout`, which rebuilds duration/HR/Effort). Imported lifting rows stay in their own namespace.
     func updateWorkoutEnergyOnly(_ row: WorkoutRow, replacing old: WorkoutRow) async {
         if WorkoutSource.classify(old.source) == .lifting {
-            _ = try? await ensureStore()?.upsertWorkouts([row], deviceId: LiftingImporter.sourceId)
+            if let store = await ensureStore() {
+                do {
+                    _ = try await store.upsertWorkouts([row], deviceId: LiftingImporter.sourceId)
+                    suggestionRevision += 1
+                } catch {}
+            }
         } else {
             await saveManualWorkout(row, replacing: old)
         }
@@ -3429,6 +3453,7 @@ final class Repository: ObservableObject {
         let token = WorkoutSource.dismissedToken(for: row)
         var spans = dismissedDetectedSpans
         if !spans.contains(token) { spans.append(token); dismissedDetectedSpans = spans }
+        suggestionRevision += 1
         guard let store = await ensureStore() else { return }
         // The displayed history is a union across current and archived computed ids; `source` is the
         // detected row's owning id and is therefore the only safe deletion target.
@@ -3459,6 +3484,7 @@ final class Repository: ObservableObject {
             _ = try? await store.deleteWorkouts(deviceId: id, sport: row.sport,
                                                 from: row.startTs, to: row.startTs)
         }
+        suggestionRevision += 1
     }
 
     /// #64: merge two-or-more overlapping / adjacent MANUAL or DETECTED sessions into ONE manual session
@@ -3494,6 +3520,7 @@ final class Repository: ObservableObject {
         guard let store = await ensureStore() else { return }
         do { _ = try await store.upsertWorkouts([merged], deviceId: deviceId) }
         catch { return }
+        suggestionRevision += 1
 
         // Retire each original. Skip any row whose natural key matches the merged row's, so we never
         // dismiss/delete the span the merged row now owns.
@@ -3551,34 +3578,88 @@ final class Repository: ObservableObject {
         "\(w.startSec):\(w.endSec)"
     }
 
-    /// Select the first (best-ranked) published suggestion after applying BOTH durable dismissal contracts. The
-    /// suggestion detector historically used exact span tokens; engine-created rows used half-open overlap
-    /// tombstones because a re-score could shift the inferred boundary by a few seconds. Preserve both
-    /// semantics so neither kind of prior dismissal can reappear during the unification.
+    /// Mark the live workout recording's start (unix seconds), or pass nil when no recording is active.
+    /// While set, the suggestion scan treats `[start, now]` as a saved span.
+    func setActiveRecordingSpan(start: Int?) {
+        guard activeRecordingStart != start else { return }
+        activeRecordingStart = start
+        suggestionRevision += 1
+    }
+
+    /// Exclude a just-ended workout's span while its async save is still in flight.
+    func addPendingSavedSpan(start: Int, end: Int) {
+        guard end > start else { return }
+        if pendingSavedSpans[start] == end { return }
+        pendingSavedSpans[start] = end
+        suggestionRevision += 1
+    }
+
+    /// Release a pending span once the save outcome is final (saved or not saved).
+    func clearPendingSavedSpan(start: Int) {
+        guard pendingSavedSpans.removeValue(forKey: start) != nil else { return }
+        suggestionRevision += 1
+    }
+
+    /// Current exclusion spans: the active recording as `[start, now]` plus pending saved spans.
+    private func currentExclusionSpans(now: Int = Int(Date().timeIntervalSince1970)) -> [(start: Int, end: Int)] {
+        var spans = pendingSavedSpans.map { (start: $0.key, end: $0.value) }
+        if let start = activeRecordingStart {
+            spans.append((start: start, end: max(now, start + 1)))
+        }
+        return spans
+    }
+
+    /// Positive half-open overlap between a candidate and a span.
+    nonisolated private static func candidateOverlaps(
+        _ candidate: DetectedWorkout, _ span: (start: Int, end: Int)
+    ) -> Bool {
+        candidate.startSec < span.end && span.start < candidate.endSec
+    }
+
+    /// Select the first (best-ranked) published suggestion after applying both dismissal contracts and any
+    /// active/pending exclusion spans. Both dismissal stores are spans compared by half-open overlap, so a
+    /// re-scored boundary shift or a growing bout cannot resurrect a dismissed suggestion.
     nonisolated static func selectAutoDetectCandidate(
         _ candidates: [DetectedWorkout],
         autoDismissedTokens: [String],
-        detectedDismissedTokens: [String]
+        detectedDismissedTokens: [String],
+        excludedSpans: [(start: Int, end: Int)] = []
     ) -> DetectedWorkout? {
         // Netto: callers pass candidates best first (`NettoWorkoutCandidates.rank`), not newest first
         selectAutoDetectCandidates(candidates, autoDismissedTokens: autoDismissedTokens,
-                                   detectedDismissedTokens: detectedDismissedTokens).first
+                                   detectedDismissedTokens: detectedDismissedTokens,
+                                   excludedSpans: excludedSpans).first
     }
 
-    /// Every candidate that survives both dismissal contracts, order preserved (best first).
+    /// Every candidate that survives both dismissal contracts and exclusion spans, order preserved (best first).
     nonisolated static func selectAutoDetectCandidates(
         _ candidates: [DetectedWorkout],
         autoDismissedTokens: [String],
-        detectedDismissedTokens: [String]
+        detectedDismissedTokens: [String],
+        excludedSpans: [(start: Int, end: Int)] = []
     ) -> [DetectedWorkout] {
-        let exact = Set(autoDismissedTokens)
-        let legacy = WorkoutSource.parseDismissedSpans(detectedDismissedTokens)
+        let dismissed = WorkoutSource.parseDismissedSpans(autoDismissedTokens)
+            + WorkoutSource.parseDismissedSpans(detectedDismissedTokens)
+        let excluded = excludedSpans.filter { $0.end > $0.start }
         return candidates.filter { candidate in
-            !exact.contains(autoDetectToken(candidate))
-                && !legacy.contains { span in
-                    candidate.startSec < span.end && span.start < candidate.endSec
-                }
+            !dismissed.contains { candidateOverlaps(candidate, $0) }
+                && !excluded.contains { candidateOverlaps(candidate, $0) }
         }
+    }
+
+    /// Re-check a candidate against current dismissal stores, active/pending exclusions and saved rows.
+    func isSuggestionValid(_ w: DetectedWorkout) async -> Bool {
+        let dismissed = WorkoutSource.parseDismissedSpans(autoDetectDismissedSpans)
+            + WorkoutSource.parseDismissedSpans(dismissedDetectedSpans)
+        let exclusions = currentExclusionSpans()
+        if dismissed.contains(where: { Self.candidateOverlaps(w, $0) })
+            || exclusions.contains(where: { Self.candidateOverlaps(w, $0) }) {
+            return false
+        }
+        let now = Int(Date().timeIntervalSince1970)
+        let lookbackDays = max(2, (now - w.startSec) / 86_400 + 2)
+        let saved = await workoutRows(days: lookbackDays)
+        return !saved.contains { $0.startTs < w.endSec && w.startSec < $0.endTs }
     }
 
     /// Hard cap on the dismissed-span list , a backstop so the UserDefaults array can't grow without
@@ -3640,9 +3721,12 @@ final class Repository: ObservableObject {
         let heatWindows = await nettoWindows(from: from, to: now)
         let hrMax = strainProfile.map { Int($0.hrMax) }
 
-        // Exclude every already-saved workout window (any source , strap, manual, imported, detected).
+        // Exclude every already-saved workout window (any source , strap, manual, imported, detected)
+        // plus the active recording and any just-ended session still being saved.
+        let exclusions = currentExclusionSpans(now: now)
         let saved = await workoutRows()
         let savedSpans = saved.map { SavedWorkoutSpan(startSec: $0.startTs, endSec: $0.endTs) }
+            + exclusions.map { SavedWorkoutSpan(startSec: $0.start, endSec: $0.end) }
 
         // Workouts & GPS test mode: the published 12-minute result remains byte-identical. Aggregate,
         // local-only comparisons include that 12-minute baseline plus the 10- and 15-minute alternatives.
@@ -3680,7 +3764,8 @@ final class Repository: ObservableObject {
         return Self.selectAutoDetectCandidates(
             candidates,
             autoDismissedTokens: autoDetectDismissedSpans,
-            detectedDismissedTokens: dismissedDetectedSpans)
+            detectedDismissedTokens: dismissedDetectedSpans,
+            excludedSpans: currentExclusionSpans())
     }
 
     /// Netto: the ONE energy resolver for a workout window (rest / active / heat split, and how many minutes the
@@ -3745,7 +3830,12 @@ final class Repository: ObservableObject {
             zonesJSON: nil, notes: edited != nil ? edited?.notes : old.notes, steps: nil)
         if WorkoutSource.classify(old.source) == .lifting {
             // Imported Hevy / Liftosaur rows live in their own namespace; enrich in place (never a strap-id copy).
-            _ = try? await ensureStore()?.upsertWorkouts([new], deviceId: LiftingImporter.sourceId)
+            if let store = await ensureStore() {
+                do {
+                    _ = try await store.upsertWorkouts([new], deviceId: LiftingImporter.sourceId)
+                    suggestionRevision += 1
+                } catch {}
+            }
         } else {
             await saveManualWorkout(new, replacing: old)
         }
@@ -3805,8 +3895,9 @@ final class Repository: ObservableObject {
 
     /// SAVE a suggested window as a manual-style "Workout" (generic sport , we don't claim a sport we
     /// didn't classify). Built through the same `WorkoutSource.buildManualRow` the manual sheet uses, so
-    /// it persists exactly like a hand-entered session under the strap source. After saving, the screen
-    /// re-queries (the new saved span now excludes this window from re-suggestion).
+    /// it persists exactly like a hand-entered session under the strap source. Re-checks the candidate
+    /// against current dismissals, exclusions and saved rows right before saving; returns false when it
+    /// now overlaps or the write fails.
     @discardableResult
     func saveDetectedWorkout(_ w: DetectedWorkout, sport: String = "Workout") async -> Bool {
         let durationMin = max(1, w.durationMin)
@@ -3816,8 +3907,8 @@ final class Repository: ObservableObject {
         guard let row = WorkoutSource.buildManualRow(start: start, durationMin: durationMin,
                                                      sport: sport, avgHr: w.avgBpm,
                                                      energyKcal: kcal) else { return false }
-        await saveManualWorkout(row)
-        return true
+        guard await isSuggestionValid(w) else { return false }
+        return await saveManualWorkout(row)
     }
 
     /// DISMISS a suggested window: record its span durably so it never re-prompts. Idempotent.
@@ -3826,9 +3917,11 @@ final class Repository: ObservableObject {
     func dismissDetectedSuggestion(_ w: DetectedWorkout) {
         let token = Self.autoDetectToken(w)
         var spans = autoDetectDismissedSpans
-        guard !spans.contains(token) else { return }
-        spans.append(token)
-        autoDetectDismissedSpans = prunedAutoDetectSpans(spans, now: Int(Date().timeIntervalSince1970))
+        if !spans.contains(token) {
+            spans.append(token)
+            autoDetectDismissedSpans = prunedAutoDetectSpans(spans, now: Int(Date().timeIntervalSince1970))
+        }
+        suggestionRevision += 1
     }
 
     // MARK: - Workout detail (read-only helpers, additive) , #410
