@@ -68,8 +68,7 @@ private struct EnergyScreen: View {
     let ble: BLEManager
     @EnvironmentObject var repo: Repository
     #if os(iOS)
-    // Injected at StrandiOSApp root, so it reaches every pushed screen.
-    @EnvironmentObject private var health: HealthKitBridge
+    @EnvironmentObject private var coordinator: RefreshCoordinator
     #endif
 
     @State private var summary = EnergySummary(netKcal: 0, countedDays: 0)
@@ -81,6 +80,7 @@ private struct EnergyScreen: View {
     @State private var loadedFrom = ""
     @State private var today = ""
     @State private var loaded = false
+    @State private var loadedGeneration = -1
     @State private var refreshing = false
 
     private static let windowDays = 90
@@ -127,19 +127,19 @@ private struct EnergyScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task { await reload() }
+        .task(id: dataGeneration) {
+            guard !refreshing, loadedGeneration != dataGeneration else { return }
+            await reload()
+        }
         .onChange(of: kind) { k in
             period = EnergyPeriod(containing: isCurrent ? today : period.start, kind: k) ?? period
         }
         .onChange(of: period) { _ in Task { await reload(force: false) } }
         .onChange(of: repo.nettoHeatSeq) { _ in Task { await reload() } }
+        .onChange(of: repo.energyIntakeSeq) { _ in Task { await reload() } }
         .onChange(of: offset) { v in
             NettoSettings.offsetKcalPerDay = v
             Task { await reload() }
-        }
-        // An offload that just ended may have banked old heart rate; re-read so burned catches up.
-        .onChange(of: flags.backfilling) { busy in
-            if !busy { Task { await repo.refresh(); await reload() } }
         }
     }
 
@@ -284,20 +284,51 @@ private struct EnergyScreen: View {
 
     // MARK: - Data
 
+    private var pullCoordinator: RefreshCoordinator? {
+        #if os(iOS)
+        coordinator
+        #else
+        AppModel.shared?.refreshCoordinator
+        #endif
+    }
+
+    private var dataGeneration: Int {
+        #if os(iOS)
+        screenDataGeneration(repositoryGeneration: repo.refreshSeq,
+                             settledGeneration: coordinator.settledGeneration)
+        #else
+        repo.refreshSeq
+        #endif
+    }
+
     /// Loads from the earlier of the selected period's start and the 90-day window; stepping to a period
     /// already loaded only re-slices.
     private func reload(force: Bool = true) async {
+        let generation = dataGeneration
         let now = Date()
-        today = Repository.dayString(now)
+        let day = Repository.dayString(now)
         let windowStart = Repository.dayString(now.addingTimeInterval(-Double(Self.windowDays - 1) * 86_400))
         let from = min(period.start, windowStart)
+        let attempt = ScreenLoadAttempt(EnergyLoadKey(generation: generation, day: day, from: from))
+        var fetched: [EnergyDay]?
         if force || loadedFrom.isEmpty || from < loadedFrom {
             let lookback = (EnergyView.date(from).flatMap { Calendar.current.dateComponents([.day], from: $0, to: now).day } ?? Self.windowDays) + 2
-            allDays = await repo.energyDays(from: from, to: today, lookback: lookback, profile: profile)
+            fetched = await repo.energyDays(from: from, to: day, lookback: lookback, profile: profile)
+        }
+        let currentNow = Date()
+        let currentWindowStart = Repository.dayString(currentNow.addingTimeInterval(-Double(Self.windowDays - 1) * 86_400))
+        let current = EnergyLoadKey(generation: dataGeneration,
+                                    day: Repository.dayString(currentNow),
+                                    from: min(period.start, currentWindowStart))
+        guard attempt.accepts(current, cancelled: Task.isCancelled) else { return }
+        today = day
+        if let fetched {
+            allDays = fetched
             loadedFrom = from
         }
         updateSummary()
         loaded = true
+        loadedGeneration = generation
     }
 
     private func updateSummary() {
@@ -306,14 +337,11 @@ private struct EnergyScreen: View {
                                         today: today, todayElapsedHours: elapsedHoursToday(), loggingStarted: started)
     }
 
-    /// Fetch fresh data (Apple Health on iOS, then the store), then reload.
+    /// Run the coordinated pull refresh (sync, scoring, publication), then reload the screen.
     private func refresh() async {
         guard !refreshing else { return }
         refreshing = true
-        #if os(iOS)
-        if health.auth == .authorized { await health.sync(days: 7) }
-        #endif
-        await repo.refresh()
+        await performScreenPullRefresh(repo: repo, coordinator: pullCoordinator)
         await reload()
         refreshing = false
     }
@@ -322,6 +350,12 @@ private struct EnergyScreen: View {
         let s = String(format: "%.2f", abs(kg))
         return (kg > 0 ? "+" : kg < 0 ? "−" : "") + s + " kg"
     }
+}
+
+struct EnergyLoadKey: Equatable {
+    let generation: Int
+    let day: String
+    let from: String
 }
 
 extension ProfileStore {

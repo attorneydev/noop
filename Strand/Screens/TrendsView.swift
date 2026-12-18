@@ -14,6 +14,9 @@ import Foundation
 
 struct TrendsView: View {
     @EnvironmentObject var repo: Repository
+    #if os(iOS)
+    @EnvironmentObject private var coordinator: RefreshCoordinator
+    #endif
     @Environment(\.locale) private var locale
     // NOTE: deliberately does NOT observe LiveState — Trends shows historical data only, and
     // observing it forced a full re-render of this subtree on every ~1 Hz live-HR tick.
@@ -59,6 +62,8 @@ struct TrendsView: View {
     /// it once (mirroring TodayView's restScore source) and key by day for `resolve` below.
     @State private var sleepPerfByDay: [String: Double] = [:]
     @State private var sleepPerfRevision = 0
+    @State private var sleepPerfLoadedGeneration = -1
+    @State private var pulling = false
     @State private var resolvedCache = ResolvedCache()
 
     // #710 — browse previous weeks in the Week-in-review digest. 0 = the week containing today; each step
@@ -125,7 +130,7 @@ struct TrendsView: View {
     @MainActor private final class ResolvedCache {
         private struct Key: Equatable {
             let repo: ObjectIdentifier
-            let refreshSeq: Int
+            let generation: Int
             let range: Range
             let restRevision: Int
             let day: String
@@ -136,8 +141,8 @@ struct TrendsView: View {
         private var value: ResolvedMetrics?
 
         func get(repo: Repository, range: Range, restRevision: Int, day: String, locale: String,
-                 build: () -> ResolvedMetrics) -> ResolvedMetrics {
-            let next = Key(repo: ObjectIdentifier(repo), refreshSeq: repo.refreshSeq,
+                 generation: Int, build: () -> ResolvedMetrics) -> ResolvedMetrics {
+            let next = Key(repo: ObjectIdentifier(repo), generation: generation,
                            range: range, restRevision: restRevision, day: day, locale: locale)
             if key == next, let value { return value }
             let result = build()
@@ -149,7 +154,8 @@ struct TrendsView: View {
 
     private var resolvedMetrics: ResolvedMetrics {
         resolvedCache.get(repo: repo, range: range, restRevision: sleepPerfRevision,
-                          day: Repository.localDayKey(Date()), locale: locale.identifier) {
+                          day: Repository.localDayKey(Date()), locale: locale.identifier,
+                          generation: dataGeneration) {
             ResolvedMetrics(recovery: resolve { $0.recovery },
                             hrv: resolve { $0.avgHrv },
                             rhr: resolve { $0.restingHr.map(Double.init) },
@@ -294,7 +300,7 @@ struct TrendsView: View {
                        // PERF (scroll): lazy column — byte-identical layout (LazyVStack == eager VStack
                        // alignment/spacing/header). The content is one inner eager VStack, so the staggered
                        // section reveal is unchanged; this only defers building that stack until it scrolls in.
-                       onRefresh: { await repo.refresh() },
+                       onRefresh: { await refreshPull() },
                        lazy: true,
                        topBackground: liquidScaffoldSky()) {
             if repo.days.isEmpty {
@@ -339,14 +345,49 @@ struct TrendsView: View {
             TrendsReportSheet(days: repo.days)
         }
         // #732 — load the resolved sleep_performance series so Rest plots the SAME composite the Today
-        // Rest score uses (not raw efficiency). Mirrors TodayView's restScore read. Keyed on the day
-        // count so a newly-banked/-scored night refreshes Rest reactively, like the other metrics that
-        // read `repo.days` directly (and like the Android LaunchedEffect(days) twin).
-        .task(id: repo.days.count) {
-            let s = await repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
-            sleepPerfByDay = Dictionary(s.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
-            sleepPerfRevision += 1
+        // Rest score uses (not raw efficiency). Keyed on the data generation so same-day corrections
+        // refresh Rest reactively, not only a new day count.
+        .task(id: TrendsRestSeriesTaskKey(generation: dataGeneration)) {
+            guard !pulling else { return }
+            await loadRestSeriesIfNeeded()
         }
+    }
+
+    private var pullCoordinator: RefreshCoordinator? {
+        #if os(iOS)
+        coordinator
+        #else
+        AppModel.shared?.refreshCoordinator
+        #endif
+    }
+
+    private var dataGeneration: Int {
+        #if os(iOS)
+        screenDataGeneration(repositoryGeneration: repo.refreshSeq,
+                             settledGeneration: coordinator.settledGeneration)
+        #else
+        repo.refreshSeq
+        #endif
+    }
+
+    private func refreshPull() async {
+        guard !pulling else { return }
+        pulling = true
+        await performScreenPullRefresh(repo: repo, coordinator: pullCoordinator)
+        await loadRestSeriesIfNeeded()
+        pulling = false
+    }
+
+    private func loadRestSeriesIfNeeded() async {
+        let generation = dataGeneration
+        guard sleepPerfLoadedGeneration != generation else { return }
+        let attempt = ScreenLoadAttempt(TrendsRestSeriesTaskKey(generation: generation))
+        let s = await repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
+        guard attempt.accepts(TrendsRestSeriesTaskKey(generation: dataGeneration),
+                              cancelled: Task.isCancelled) else { return }
+        sleepPerfByDay = Dictionary(s.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
+        sleepPerfRevision += 1
+        sleepPerfLoadedGeneration = generation
     }
 
     // MARK: Week-in-review digest with prev/next week browsing (#710)
@@ -856,6 +897,10 @@ struct TrendsView: View {
     }
 }
 
+struct TrendsRestSeriesTaskKey: Equatable {
+    let generation: Int
+}
+
 #if DEBUG
 @MainActor
 private func previewRepo() -> Repository {
@@ -892,6 +937,7 @@ private func previewRepo() -> Repository {
 #Preview("Trends") {
     TrendsView()
         .environmentObject(previewRepo())
+        .environmentObject(RefreshCoordinator())
         .environmentObject(LiveState())
         .frame(width: 960, height: 960)
         .preferredColorScheme(.dark)
