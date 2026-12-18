@@ -66,6 +66,21 @@ enum TodayValues {
         var rest: Double?
     }
 
+    /// Names of the snapshot fields whose values differ, for the banner's slow-reload log line.
+    static func changedFieldNames(from old: Snapshot, to new: Snapshot) -> [String] {
+        var names: [String] = []
+        if old.steps != new.steps { names.append("steps") }
+        if old.calories != new.calories { names.append("calories") }
+        if old.netKcal != new.netKcal { names.append("net") }
+        if old.hrv != new.hrv { names.append("hrv") }
+        if old.restingHr != new.restingHr { names.append("restingHr") }
+        if old.respiratory != new.respiratory { names.append("respiratory") }
+        if old.charge != new.charge { names.append("charge") }
+        if old.effort != new.effort { names.append("effort") }
+        if old.rest != new.rest { names.append("rest") }
+        return names
+    }
+
     /// Today's day key, as `LiquidTodayView.selectedDayKey` resolves it at offset 0.
     @MainActor static func dayKey(_ repo: Repository) -> String {
         repo.today?.day ?? Repository.localDayKey(Repository.logicalDay(Date()))
