@@ -84,6 +84,9 @@ final class AppModel: ObservableObject {
     /// On-device WHOOP-style recovery/strain/sleep computation from raw strap streams.
     let intelligence: IntelligenceEngine
 
+    /// The one refresh pipeline every trigger (launch, foreground, pull, post-offload) joins.
+    let refreshCoordinator = RefreshCoordinator()
+
     /// Opt-in AI coach (bring-your-own-key) , the one networked feature, off until the user enables it.
     let coach: AICoachEngine
 
@@ -463,6 +466,7 @@ final class AppModel: ObservableObject {
         // inert (one UserDefaults bool read) when the mode is off. `live` is captured strongly, as above.
         self.repo.workoutsLog = { [live] line in live.append(log: line, domain: .workouts) }
         self.gpsRecorder.workoutsLog = { [live] line in live.append(log: line, domain: .workouts) }
+        configureRefreshCoordinator()
         // #961: give the read model the user's HRmax + sex so it can backfill a strap-native workout's
         // Effort on display when the stored value is nil (a live/manual session that ended with sparse HR).
         // Seed it now and keep it in step with any profile edit (objectWillChange fires just before a
@@ -910,12 +914,52 @@ final class AppModel: ObservableObject {
     var healthWriteBack: (() async -> Void)?
     #endif
 
+    /// Wire the shared half of the refresh coordinator. The iOS Health closure is installed by
+    /// `StrandiOSApp` because HealthKit is iOS-only; everything else lives here.
+    private func configureRefreshCoordinator() {
+        refreshCoordinator.isStrapConnected = { [weak self] in
+            self?.ble.state.connected == true
+        }
+        refreshCoordinator.requestStrapSync = { [weak self] reason in
+            guard let self else { return .notConnected }
+            return await self.ble.requestSyncAndWait(timeout: RefreshCoordinator.strapSyncTimeout,
+                                                     reason: reason.backfillTrigger)
+        }
+        refreshCoordinator.isHealthAuthorized = { [weak self] in
+            self?.repo.appleHealthAuthorized() ?? false
+        }
+        refreshCoordinator.score = { [weak self] reason in
+            guard let self else { return .failed }
+            switch reason {
+            case .afterOffload:
+                // #1196/#1146: only the post-offload pass opts into the fingerprint gate.
+                return await self.intelligence.analyzeRecentAndWait(skipIfUnchanged: true,
+                                                                   triggerLabel: "post-offload")
+            case .pull:
+                return await self.intelligence.analyzeRecentAndWait()
+            case .foreground:
+                // Same gate the owed-rescore resume used: a killed pass never advanced the
+                // watermark so it still runs; a completed pass's debt asked the fingerprint.
+                await self.intelligence.runSleepWearRescoreIfNeeded()
+                return await self.intelligence.analyzeRecentAndWait(force: false,
+                                                                   triggerLabel: "foreground")
+            case .launch:
+                return await self.intelligence.analyzeRecentAndWait(force: false,
+                                                                   triggerLabel: "launch")
+            }
+        }
+        refreshCoordinator.refreshRepository = { [weak self] in
+            guard let self else { return 0 }
+            return await self.repo.refreshAndWait()
+        }
+    }
+
     /// Settle a re-score that is owed (#1538) — one an earlier attempt started and was killed partway
     /// through, or one a background trigger deferred rather than start where it could not finish.
     ///
     /// Called from the iOS `BGProcessingTask` handler, which gets minutes rather than the seconds a
-    /// bluetooth-central background wake is worth, and from foreground entry, whichever comes first. A
-    /// no-op unless something is actually owed, so both callers are safe to invoke unconditionally.
+    /// bluetooth-central background wake is worth. Foreground entry reaches the same resume through
+    /// `RefreshCoordinator`'s `.foreground` scoring step. A no-op unless something is actually owed.
     ///
     /// Forced rather than `skipIfUnchanged`: an interrupted pass never advanced the watermark — by design,
     /// so that it cannot mark unscored data as scored — so gating on the fingerprint here would be asking
@@ -952,27 +996,14 @@ final class AppModel: ObservableObject {
 
     private func refreshAfterCompletedBackfill() async {
         live.append(log: "Backfill: refreshing dashboard cache from completed sync")
-        await repo.refresh(days: 120)
-        // Score the freshly-offloaded raw data RIGHT NOW rather than waiting for the next 15-minute
-        // analyzeRecent tick , otherwise a just-synced night's Charge / Effort / Rest can take up to
-        // 15 minutes to appear on a strap-only (no-import) dashboard. analyzeRecent no-ops if a tick is
-        // already running and refreshes the dashboard itself once the new scores persist. (PR #218)
-        // #1196/#1146: `skipIfUnchanged` gates THIS post-offload pass on the complete raw-input fingerprint — an empty/
-        // duplicate offload (nothing new banked, common on a flapping link) skips the whole-window rescore
-        // instead of churning it, which was surfacing as a Trends/streak "0 days" flicker. Only this
-        // post-offload caller opts in; every other analyzeRecent path still forces unconditionally.
-        // #1538: this offload routinely completes while the app is BACKGROUNDED — it stays alive as a
-        // bluetooth-central to receive the offload at all — and the pass is all-or-nothing, so on a heavy
-        // install iOS suspends the process minutes before it can finish and every scored night is lost.
-        // Worse, the watermark advances only on completion, so the next trigger still sees new data and
-        // starts another doomed pass: a livelock that burned nearly eight minutes of CPU per attempt in
-        // the #1538 report while never producing a score. Decide first whether this pass can finish here,
-        // and hand it to a background-processing task when it cannot. A no-op on macOS, and on iOS a
-        // foreground pass is never deferred.
-        await RescoreBackgroundScheduler.run(passInProgress: intelligence.computing,
-                                             log: { [live] line in live.append(log: line) }) {
-            await intelligence.analyzeRecent(skipIfUnchanged: true)
-        }
+        // #1196/#1146 + #1538: the coordinator's `.afterOffload` run scores the freshly-offloaded
+        // raw data RIGHT NOW with the fingerprint gate, deferring to the background-processing task
+        // when backgrounded, then publishes the dashboard. Every completed offload (including one
+        // started by a background reconnect) lands here through the 2 s quiet-period sink above, so
+        // chunked offloads still collapse into one run and overlapping triggers join it.
+        _ = await refreshCoordinator.refresh(reason: .afterOffload)
+        // Derived outputs stay outside the coordinator's awaited phases: they read the freshly
+        // scored/published store and must not hold the UI's loading state open.
         await refreshV5Signals()
         #if os(iOS)
         // #980: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a

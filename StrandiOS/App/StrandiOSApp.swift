@@ -184,6 +184,14 @@ struct StrandiOSApp: App {
             guard let bridge, bridge.auth == .authorized else { return nil }
             return await bridge.sync(days: 7)
         }
+        // The coordinator's Health step: shared code cannot import HealthKit, so it reaches the
+        // bridge through this closure. Await the sync pass, then let the source/device wiring follow.
+        model.refreshCoordinator.syncHealth = { [weak bridge, weak model] _ in
+            guard let bridge, bridge.auth == .authorized else { return .notAuthorized }
+            let outcome = await bridge.syncAndWait(days: 30)
+            await model?.refreshAfterAppleHealthSync(authorized: bridge.auth == .authorized)
+            return outcome
+        }
         // Re-timed workout: its Health copy is keyed by the old start, so drop it before the write-back.
         model.repo.healthWorkoutRetimed = { [weak bridge] oldStart in
             await bridge?.removeWorkoutCopy(startTs: oldStart)
@@ -240,6 +248,7 @@ struct StrandiOSApp: App {
                 .environmentObject(model.behavior)
                 .environmentObject(model.intelligence)
                 .environmentObject(model.coach)
+                .environmentObject(model.refreshCoordinator)
                 .environmentObject(health)
                 .environmentObject(router)
                 .environmentObject(UpdateStore.shared)
@@ -372,38 +381,20 @@ struct StrandiOSApp: App {
                 // Re-arm the strap's smart alarm on foreground: the firmware alarm is a single instant
                 // and iOS can't re-arm it while suspended, so it would otherwise fire once and stop.
                 model.applySmartAlarm()
-                // #267: pull a reasonably fresh sync on open rather than waiting for the 900s periodic
-                // timer or an incidental reconnect. Floored at 90s and never clock/empty-streak-suppressed
-                // (BackfillPolicy.shouldRun's .foreground case), so this is a safe no-op on rapid re-opens.
-                model.ble.requestSync(.foreground)
-                // #1538: settle a re-score an earlier background attempt could not finish, rather than
-                // waiting on the 15-minute idle tick now that there is a foreground with no suspension
-                // deadline. A no-op unless one is genuinely outstanding.
-                //
-                // Its OWN task, deliberately. This pass is minutes long on the installs that need it —
-                // that is the whole reason it was deferred — and the sequential block below owns Health
-                // sync, the widget snapshot and the watch push. Awaiting it there would leave the widget
-                // and the watch showing stale numbers for the entire re-score every time the app is
-                // opened, which is a worse regression than the bug being fixed. `analyzeRecent`
-                // serialises itself, so overlapping with the sync this foreground also kicks off is safe.
-                // Launch frame budget: the heavy foreground work (re-score, Health sync, widget and watch pushes)
-                // waits ~1.5 s so the first frames of Today render at full rate; the hero data does not depend on it.
+                // Prime existing Apple Health authorization before the coordinator reads it. This only
+                // reads share status (never prompts), so a returning user's background syncs resume.
+                health.refreshAuthIfPreviouslyGranted()
+                HealthWritebackBackgroundScheduler.updateSchedule(
+                    isAuthorized: health.auth == .authorized)
+                // #267 + #1538: ONE coordinated foreground refresh replaces the old independent trio
+                // (fire-and-forget strap kick, 1.5 s deferred rescore, 1.5 s Health sync). The
+                // coordinator awaits the strap offload under the existing .foreground 90 s throttle,
+                // then Health, scoring and the dashboard publication as a single joinable run.
                 Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await model.runDeferredRescoreIfOwed()
-                }
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    health.refreshAuthIfPreviouslyGranted()
-                    HealthWritebackBackgroundScheduler.updateSchedule(
-                        isAuthorized: health.auth == .authorized)
-                    await HealthSyncRefreshCoordinator.run(
-                        sync: { await health.sync() },
-                        refresh: {
-                            await model.refreshAfterAppleHealthSync(
-                                authorized: health.auth == .authorized)
-                        }
-                    )
+                    await model.refreshCoordinator.refresh(reason: .foreground)
+                    // Derived outputs stay outside the coordinator's phases: they read the freshly
+                    // published caches after the run settles, and a slow WatchConnectivity push must
+                    // not hold the UI's loading state open.
                     await WidgetSnapshot.publish(from: model)
                     // Push the wrist on the SAME refresh as the Home-screen widget so the watch, the
                     // widget and Today never disagree about which day they describe. Without this the
