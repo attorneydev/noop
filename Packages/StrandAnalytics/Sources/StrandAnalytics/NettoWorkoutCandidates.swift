@@ -1,5 +1,13 @@
 import Foundation
 
+/// Live workout calorie state: waiting for the first heart-rate-backed window, counting active/total,
+/// or a heat sport where activity is not counted.
+public enum LiveEnergyState: Equatable, Sendable {
+    case waiting
+    case counting(active: Int, total: Int)
+    case heat
+}
+
 /// Netto fork: feeds the UNCHANGED `AutoWorkoutDetector` with a stricter floor, heat-masked samples and gap-split
 /// series, then ranks what it finds. App-layer suggestion only; nothing here is stored or has a Kotlin twin.
 public enum NettoWorkoutCandidates {
@@ -91,5 +99,13 @@ public enum NettoWorkoutCandidates {
     public static func activeKcal(windows: [NettoWindow], start: Int, end: Int,
                                   confirmedHeat: [NettoSpan] = []) -> Double {
         energySplit(windows: windows, start: start, end: end, bmrPerDay: 0, confirmedHeat: confirmedHeat).active
+    }
+
+    /// Live workout state from the same split the saved row uses. A split with no heart-rate-covered
+    /// seconds yet is still waiting; otherwise active and total are rounded for display.
+    public static func liveEnergyState(_ split: EnergySplit, isHeatSport: Bool) -> LiveEnergyState {
+        if isHeatSport { return .heat }
+        if split.creditedSec + split.stillSec + split.lowHrSec == 0 { return .waiting }
+        return .counting(active: Int(split.active.rounded()), total: Int(split.total.rounded()))
     }
 }
