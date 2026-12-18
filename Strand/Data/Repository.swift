@@ -3223,6 +3223,16 @@ final class Repository: ObservableObject {
         _ = try? await store.upsertWorkouts([row], deviceId: deviceId)
     }
 
+    /// Persist the detail page's open-time energy refresh in place, rewriting only `energyKcal` (unlike
+    /// `recomputeWorkout`, which rebuilds duration/HR/Effort). Imported lifting rows stay in their own namespace.
+    func updateWorkoutEnergyOnly(_ row: WorkoutRow, replacing old: WorkoutRow) async {
+        if WorkoutSource.classify(old.source) == .lifting {
+            _ = try? await ensureStore()?.upsertWorkouts([row], deviceId: LiftingImporter.sourceId)
+        } else {
+            await saveManualWorkout(row, replacing: old)
+        }
+    }
+
     /// Re-label a legacy detected bout: copy it to a manual strap row with the chosen sport, then delete
     /// the detected original. The analytics detector may still enrich this real row on a later pass, but
     /// it no longer recreates a generic detected twin. (#107/#2187)

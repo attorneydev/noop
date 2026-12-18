@@ -28,6 +28,7 @@ struct ManualWorkoutSheet: View {
     let onSave: (_ row: WorkoutRow, _ replacing: WorkoutRow?) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var sport: String
     @State private var start: Date
@@ -39,6 +40,8 @@ struct ManualWorkoutSheet: View {
     @State private var kcalText: String
     /// Distance as ENTERED, in the user's unit (km or mi) — converted to stored metres on save (#1195).
     @State private var distanceText: String
+    /// The initial pre-fill for `distanceText`, so an untouched edit keeps the stored metres exactly.
+    private let initialDistanceText: String
 
     /// Exercise-distance choice. Unset follows the original combined setting for existing installs.
     @AppStorage(UnitPrefs.systemKey) private var unitSystemRaw = UnitSystem.metric.rawValue
@@ -95,7 +98,9 @@ struct ManualWorkoutSheet: View {
         let sys = UnitPrefs.resolveDistance(
             system: bodySystem,
             override: UserDefaults.standard.string(forKey: UnitPrefs.distanceSystemKey) ?? "")
-        _distanceText = State(initialValue: e?.distanceM.map { Self.distanceEntryString($0, system: sys) } ?? "")
+        let initialDistance = e?.distanceM.map { Self.distanceEntryString($0, system: sys) } ?? ""
+        _distanceText = State(initialValue: initialDistance)
+        self.initialDistanceText = initialDistance
     }
 
     /// The stored metres shown as a clean editable number in `system`'s unit (km/mi) — trailing zeros and a
@@ -183,20 +188,39 @@ struct ManualWorkoutSheet: View {
                     numberInput(String(localized: "optional"), text: $distanceText, unit: distanceUnit, field: .distance)
                         .accessibilityLabel("Distance, optional")
                 }
-                HStack(spacing: 14) {
-                    field(String(localized: "Avg HR")) {
-                        numberInput(String(localized: "optional"), text: $avgHrText, unit: "bpm", field: .avgHr)
-                            .accessibilityLabel("Average heart rate in beats per minute, optional")
+                if dynamicTypeSize >= .accessibility1 {
+                    VStack(alignment: .leading, spacing: NoopMetrics.space4) {
+                        avgHrField
+                        activeKcalField
                     }
-                    field(String(localized: "Calories")) {
-                        numberInput(String(localized: "optional"), text: $kcalText, unit: "kcal", field: .calories)
-                            .accessibilityLabel("Calories in kilocalories, optional")
+                } else {
+                    HStack(spacing: 14) {
+                        avgHrField
+                        activeKcalField
                     }
                 }
             }
+            Text("Stored strap data may fill in heart rate and Effort.")
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
             if let validationNote { noteRow(validationNote) }
             if avgHrEditedNote { noteRow(String(localized: "Avg HR is shown as typed. The HR graph, zones and Effort stay from the recorded session.")) }
             footer
+        }
+    }
+
+    private var avgHrField: some View {
+        field(String(localized: "Avg HR")) {
+            numberInput(String(localized: "optional"), text: $avgHrText, unit: "bpm", field: .avgHr)
+                .accessibilityLabel("Average heart rate in beats per minute, optional")
+        }
+    }
+
+    private var activeKcalField: some View {
+        field(String(localized: "Active kcal")) {
+            numberInput(String(localized: "optional"), text: $kcalText, unit: "kcal", field: .calories)
+                .accessibilityLabel("Active kcal, optional")
         }
     }
 
@@ -219,8 +243,8 @@ struct ManualWorkoutSheet: View {
     }
 
     /// #297: the user's last selections, one tap away above the full catalogue. Raw stored names —
-    /// this picker allows free text, so an off-catalogue recent stays selectable here (it just
-    /// carries no GPS hint). Only rendered while the field is empty (typing means searching).
+    /// this picker allows free text, so an off-catalogue recent stays selectable here. Only rendered
+    /// while the field is empty (typing means searching).
     private var recentSports: [String] { RecentSportsPrefs.recent() }
 
     private var showRecentSports: Bool {
@@ -265,13 +289,13 @@ struct ManualWorkoutSheet: View {
                     Text("Recent").strandOverline()
                         .padding(.horizontal, 12).padding(.top, 8)
                     ForEach(recentSports, id: \.self) { name in
-                        suggestionRow(name, isDistance: WorkoutCatalog.sport(named: name)?.isDistanceSport == true)
+                        suggestionRow(name)
                     }
                     Text("All activities").strandOverline()
                         .padding(.horizontal, 12).padding(.top, 8)
                 }
                 ForEach(sportSuggestions) { sp in
-                    suggestionRow(sp.name, isDistance: sp.isDistanceSport)
+                    suggestionRow(sp.name)
                 }
             }
             .background(GeometryReader { geo in
@@ -293,7 +317,7 @@ struct ManualWorkoutSheet: View {
     }
 
     /// One tappable suggestion row — shared by the #297 Recent block and the full catalogue list.
-    private func suggestionRow(_ name: String, isDistance: Bool) -> some View {
+    private func suggestionRow(_ name: String) -> some View {
         Button {
             sport = name
             sportFocused = false
@@ -302,11 +326,6 @@ struct ManualWorkoutSheet: View {
                 Text(name)
                     .font(StrandFont.body)
                     .foregroundStyle(StrandPalette.textPrimary)
-                if isDistance {
-                    Text("· GPS")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                }
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
@@ -432,6 +451,8 @@ struct ManualWorkoutSheet: View {
     /// Parsed distance in stored METRES — nil for blank (no distance), or when the typed value can't be a
     /// non-negative number. The user enters km/mi; convert to metres for the row. (#1195)
     private var distanceMeters: Double? {
+        // Untouched edit keeps the stored metres: the display string is rounded for entry, not storage.
+        if let editing, distanceText == initialDistanceText { return editing.distanceM }
         let t = distanceText.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty, let v = Double(t), v >= 0 else { return nil }
         let km = distanceUnitSystem == .imperial ? v / UnitFormatter.milesPerKilometer : v
