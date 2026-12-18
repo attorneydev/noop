@@ -125,6 +125,17 @@ struct SleepDeletionSnapshot: Equatable {
     var sleepState: [Int]?
 }
 
+/// Immutable copy of the last published dashboard caches, so `refresh()` can diff off the main actor.
+private struct RepositoryPublishedSnapshot: Equatable {
+    let loaded: Bool
+    let importedSleep: [String: ImportedSleepFigures]
+    let days: [DailyMetric]
+    let chargeBaselines: ChargeBaselines.Resolved?
+    let sleeps: [CachedSleepSession]
+    let vitalRows: [SourcedDailyMetric]
+    let freshness: RepositoryFreshness
+}
+
 /// Read model over the on-device WhoopStore. Opens its own handle (WAL + busy-timeout makes the
 /// two-handle BLEManager+Repository pattern safe) and publishes the dashboard caches the screens bind to.
 @MainActor
@@ -181,29 +192,58 @@ final class Repository: ObservableObject {
     var activeDeviceIsOura: Bool { DeviceBrandCatalog.isOura(deviceId) }
     private var store: WhoopStore?
 
+    /// True while `refresh()` is assigning its published caches; the non-`@Published` caches below skip
+    /// their individual notifications so the whole publish emits one `objectWillChange` (plus the
+    /// projected-value properties `days`/`refreshSeq` that readers subscribe to directly).
+    private var batchingPublishedWrites = false
+
+    /// Send `objectWillChange` for a plain published property unless the refresh batch owns the emit.
+    private func notifyPublishedChange() {
+        if !batchingPublishedWrites { objectWillChange.send() }
+    }
+
     /// Daily metrics (recovery/strain/sleep/HRV/RHR…) over the recent window, oldest→newest.
+    /// Stays `@Published` because `AppModel` subscribes to the projected `$days` publisher.
     @Published var days: [DailyMetric] = []
     /// The Charge baselines (HRV, resting HR, respiration) resolved from the imported and own daily rows
     /// with the engine's own rule (#2525), recomputed on every `refresh()`. The single funnel every Charge
     /// readout below the headline reads (the "What shaped it" rows, the calibration count, the confidence
     /// tier), so none of them can fold a different history than the score was computed against. nil until
     /// the first refresh.
-    @Published private(set) var chargeBaselines: ChargeBaselines.Resolved?
+    private(set) var chargeBaselines: ChargeBaselines.Resolved? {
+        didSet { notifyPublishedChange() }
+    }
     /// Cached sleep sessions over the recent window, oldest→newest.
-    @Published var sleeps: [CachedSleepSession] = []
+    var sleeps: [CachedSleepSession] = [] {
+        didSet { notifyPublishedChange() }
+    }
     /// Imported (export-verbatim) sleep figures by day. Empty until a WHOOP import lands.
-    @Published var importedSleep: [String: ImportedSleepFigures] = [:]
-    @Published var loaded = false
+    var importedSleep: [String: ImportedSleepFigures] = [:] {
+        didSet { notifyPublishedChange() }
+    }
+    var loaded = false {
+        didSet { notifyPublishedChange() }
+    }
     /// How much history each source currently holds, recomputed on every `refresh()`. Powers the
     /// Data Sources "Freshness Pipeline" card so the user can see imported vs computed vs Apple coverage.
-    @Published private(set) var freshness: RepositoryFreshness = .empty
+    private(set) var freshness: RepositoryFreshness = .empty {
+        didSet { notifyPublishedChange() }
+    }
     /// Daily metric rows with source provenance, used by vital-sign surfaces that need honest
     /// "WHOOP import / NOOP computed / Apple Health" captions instead of a silent merged row.
-    @Published private(set) var vitalRows: [SourcedDailyMetric] = []
+    private(set) var vitalRows: [SourcedDailyMetric] = [] {
+        didSet { notifyPublishedChange() }
+    }
     /// Monotonic counter bumped on every successful `refresh()`. Intraday-updating views key their
     /// data load on this so they reload when fresh strap data lands , `today?.day` alone is a stable
     /// date string within a day and would freeze e.g. the Today HR trend until the date rolls over.
+    /// Stays `@Published` because the iOS widget hook subscribes to `$refreshSeq`.
     @Published private(set) var refreshSeq = 0
+    /// Monotonic counter bumped once for every `refresh()` that actually published a changed snapshot.
+    /// Stays put when a refresh was unchanged or superseded. Not `@Published` (pure ordering, read via
+    /// `refreshAndWait()`); a caller can compare it with the generation returned to know which snapshot it
+    /// is reading.
+    private(set) var publishedGeneration = 0
 
     /// #989: bumped by every hydration mutation (log / edit / delete). Today's hydration card re-reads on
     /// this instead of waiting for a full `refreshSeq` data refresh, which a hydration write never causes,
@@ -272,6 +312,9 @@ final class Repository: ObservableObject {
         let trimmed = id.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed != deviceId else { return false }
         deviceId = trimmed
+        // A device switch moves the registry union's active-first order and the active device's
+        // metadata, so the cached snapshot and read memos must not survive it.
+        invalidateRegistrySnapshot()
         return true
     }
 
@@ -289,10 +332,11 @@ final class Repository: ObservableObject {
     /// data", and historical timelines must not orphan their retained samples. The active id remains first
     /// even for a non-WHOOP provider, preserving the pre-multi-strap cross-provider path.
     private func rawPhysiologyReadIds(store: WhoopStore) -> [String] {
-        // Memoised per (active strap, refresh epoch): the registry read is synchronous on main and 27 callers hit it.
-        let key = "\(deviceId)|\(readCacheEpoch)"
+        // Memoised per (active strap, refresh epoch). The registry snapshot itself is loaded off the
+        // main actor by `loadRegistrySnapshot(store:)` before these sync facades read it.
+        let key = registryCacheKey
         if let cached = rawReadIdsCache, cached.key == key { return cached.ids }
-        let paired = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
+        let paired = registrySnapshotCache.cachedDevices(forKey: key) ?? []
         let registeredWhoops = paired.filter {
             $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame
         }.map(\.id)
@@ -301,10 +345,49 @@ final class Repository: ObservableObject {
         return ids
     }
 
-    /// Bumped at the start of every `refresh()` (registry and sleep writers are all followed by one); drops the read memos below.
+    /// Bumped at the start of every `refresh()` and on explicit registry invalidation; drops the read memos below.
     private var readCacheEpoch = 0
     private var rawReadIdsCache: (key: String, ids: [String])?
     private var sleepUnionCache: (key: String, sessions: [CachedSleepSession], habitual: Int?)?
+    private var registrySnapshotCache = RepositoryRegistrySnapshotCache()
+    private var registrySnapshotTask: (key: String, task: Task<[PairedDevice], Never>)?
+
+    private var registryCacheKey: String {
+        RepositoryRegistrySnapshotCache.key(activeDeviceId: deviceId, epoch: readCacheEpoch)
+    }
+
+    /// Drop the cached registry snapshot and dependent read memos. Called on device switch and at the
+    /// start of every refresh; also available to callers that mutate the registry directly.
+    func invalidateRegistrySnapshot() {
+        readCacheEpoch += 1
+        rawReadIdsCache = nil
+        sleepUnionCache = nil
+        registrySnapshotCache.invalidate()
+        registrySnapshotTask = nil
+    }
+
+    /// Load the paired-device registry off the main actor and memoise it for the current key. Concurrent
+    /// callers for the same key join one detached read; a key change while it is running discards the
+    /// stale result instead of caching it.
+    @discardableResult
+    private func loadRegistrySnapshot(store: WhoopStore) async -> [PairedDevice] {
+        let key = registryCacheKey
+        if let cached = registrySnapshotCache.cachedDevices(forKey: key) { return cached }
+        if let inflight = registrySnapshotTask, inflight.key == key {
+            let devices = await inflight.task.value
+            if key == registryCacheKey { registrySnapshotCache.store(devices, forKey: key) }
+            return devices
+        }
+        let writer = store.registryWriter
+        let task = Task.detached(priority: .utility) { () -> [PairedDevice] in
+            (try? DeviceRegistryStore(dbQueue: writer).all()) ?? []
+        }
+        registrySnapshotTask = (key, task)
+        let devices = await task.value
+        if registrySnapshotTask?.key == key { registrySnapshotTask = nil }
+        if key == registryCacheKey { registrySnapshotCache.store(devices, forKey: key) }
+        return devices
+    }
 
     /// Every namespace the Workouts list reads a row out of, in read order, duplicates collapsed.
     ///
@@ -389,6 +472,7 @@ final class Repository: ObservableObject {
     /// because its repository is not device-scoped; this one already knows `importedReadIds`.
     func gravitySamplesUnion(from: Int, to: Int, limit: Int = 200_000) async -> [GravitySample] {
         guard let store = await storeHandle() else { return [] }
+        await loadRegistrySnapshot(store: store)
         var lists: [[GravitySample]] = []
         for id in rawPhysiologyReadIds(store: store) {   // active strap FIRST → it wins any shared timestamp
             lists.append((try? await store.gravitySamples(deviceId: id, from: from, to: to, limit: limit)) ?? [])
@@ -498,7 +582,8 @@ final class Repository: ObservableObject {
     /// night both survive) and collapsing near-identical nights recorded under different union ids.
     /// The downstream `mergeSleep`/`userEditedDays` do the per-day collapse, exactly as before.
     private func unionSleepSessions(store: WhoopStore, from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
-        Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawPhysiologyReadIds(store: store), from: from, to: to, limit: limit))
+        await loadRegistrySnapshot(store: store)
+        return Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawPhysiologyReadIds(store: store), from: from, to: to, limit: limit))
     }
 
     /// One day's own NOOP-scored ("-noop") row, NOT merged with imports (in `days` an import wins field by
@@ -523,7 +608,8 @@ final class Repository: ObservableObject {
     /// Computed ("-noop") sleep sessions across every registered WHOOP source, keeping ALL sessions per day
     /// and collapsing near-identical nights recorded under different computed siblings.
     private func unionComputedSleepSessions(store: WhoopStore, from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
-        Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(store: store), from: from, to: to, limit: limit))
+        await loadRegistrySnapshot(store: store)
+        return Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(store: store), from: from, to: to, limit: limit))
     }
 
     /// ALL sleep blocks across `ids` for a ts range, concatenated (NOT collapsed to one per day, used by
@@ -903,8 +989,10 @@ final class Repository: ObservableObject {
     /// reads and the publish, so two overlapping refresh() calls (e.g. a 120-day backfill refresh and the
     /// 4000-day analyze-tail refresh) could resume + publish OUT OF ORDER, an older stale merge clobbering a
     /// newer one. Each call captures the token at entry and only publishes if it is still the latest. Not
-    /// @Published (pure ordering, never drives the UI); race-free since Repository is @MainActor.
-    private var refreshGen = 0
+    /// Not @Published (pure ordering, never drives the UI); race-free since Repository is @MainActor.
+    private var refreshGate = RepositoryRefreshGate()
+    private var nextRefreshWaiterID = 0
+    private var refreshWaiters: [Int: CheckedContinuation<Int, Never>] = [:]
 
     /// #849: the `refreshSeq` value at which Today last ran its heavy history-wide reload (the ~40 reads +
     /// per-day raw-HR pass). Lives HERE, on the long-lived Repository, not in TodayView's `@State`, so it
@@ -972,10 +1060,32 @@ final class Repository: ObservableObject {
     #endif
 
     func refresh(days nDays: Int = 4000) async {
+        await refreshCore(days: nDays)
+    }
+
+    /// Refresh and return the generation whose snapshot is now published. If another refresh starts
+    /// while this one is in flight, this caller waits for the winning refresh instead of returning
+    /// silently; concurrent callers all receive the same winning generation. An unchanged winning
+    /// refresh returns the still-current generation without bumping it.
+    func refreshAndWait() async -> Int {
+        let id = nextRefreshWaiterID
+        nextRefreshWaiterID += 1
+        Task { @MainActor in await self.refreshCore(days: 4000) }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            refreshWaiters[id] = continuation
+        }
+    }
+
+    private func refreshCore(days nDays: Int) async {
+        let token = refreshGate.begin()
+        defer { finishRefresh(token: token) }
         readCacheEpoch += 1
+        rawReadIdsCache = nil
+        sleepUnionCache = nil
+        registrySnapshotCache.invalidate()
+        registrySnapshotTask = nil
         guard let store = await ensureStore() else { return }
-        refreshGen &+= 1
-        let myGen = refreshGen
+        await loadRegistrySnapshot(store: store)
         let now = Date()
         let fromDay = Self.dayString(now.addingTimeInterval(-Double(nDays) * 86_400))
         let toDay = Self.dayString(now.addingTimeInterval(86_400))
@@ -1006,10 +1116,22 @@ final class Repository: ObservableObject {
         let need = await unionMetricSeries(store: store, key: "sleep_need_min", from: fromDay, to: toDay)
         let debt = await unionMetricSeries(store: store, key: "sleep_debt_min", from: fromDay, to: toDay)
 
+        // Immutable copy of the current caches; the DIFF runs off the main actor with the merge below.
+        let published = RepositoryPublishedSnapshot(
+            loaded: loaded,
+            importedSleep: importedSleep,
+            days: days,
+            chargeBaselines: chargeBaselines,
+            sleeps: sleeps,
+            vitalRows: vitalRows,
+            freshness: freshness
+        )
+
         // Merge + sort OFF the main actor (FIX 3): the figures build, the two O(n log n) daily/sleep merges,
         // the source-row sort, and the freshness counts are all pure over the rows just read, so they run in
-        // a detached task and the main actor stays free for SwiftUI during a deep-history refresh.
-        let merged: MergedCaches = await Task.detached(priority: .utility) {
+        // a detached task and the main actor stays free for SwiftUI during a deep-history refresh. The
+        // history comparison against the immutable snapshot above also runs here.
+        let mergeResult: (caches: MergedCaches, unchanged: Bool) = await Task.detached(priority: .utility) {
             var fig: [String: ImportedSleepFigures] = [:]
             for p in perf { fig[p.day, default: ImportedSleepFigures()].performancePct = p.value }
             for p in cons { fig[p.day, default: ImportedSleepFigures()].consistencyPct = p.value }
@@ -1020,7 +1142,7 @@ final class Repository: ObservableObject {
             // and IntelligenceEngine re-keys the computed DAILY row from it; collect those edited days so the
             // merge lets the computed row's SLEEP fields win there (imports still win on every un-edited day).
             let editedDays = Self.userEditedDays(compSleep)
-            return MergedCaches(
+            let merged = MergedCaches(
                 importedSleep: fig,
                 days: Self.mergeActivityFileSteps(
                     into: Self.mergeDaily(imported: imported, computed: computed, userEditedDays: editedDays),
@@ -1035,34 +1157,44 @@ final class Repository: ObservableObject {
                 vitalRows: Self.sourceRows(imported: imported, computed: computed, apple: apple),
                 freshness: Self.computeFreshness(imported: imported, computed: computed, apple: apple,
                                                  importedSleeps: impSleep, computedSleeps: compSleep))
+            let unchanged = published.loaded
+                && merged.days == published.days
+                && merged.chargeBaselines == published.chargeBaselines
+                && merged.sleeps == published.sleeps
+                && merged.importedSleep == published.importedSleep
+                && merged.vitalRows == published.vitalRows
+                && merged.freshness == published.freshness
+            return (merged, unchanged)
         }.value
+        let merged = mergeResult.caches
+        let unchanged = mergeResult.unchanged
 
-        // Generation guard (#review): if a newer refresh() started while this one merged off-actor, drop
+        // Generation guard (#review): if a newer refresh() started while this one read/merged, drop
         // this now-stale result so it can't clobber the newer caches or re-fire loadAll out of order.
-        guard myGen == refreshGen else { return }
+        guard refreshGate.isCurrent(token) else { return }
 
         // DIFF before publishing (FIX 3): if this refresh produced byte-identical caches AND we've already
         // loaded once, skip the re-publish and the `refreshSeq` bump entirely , assigning an equal value to
         // an @Published prop still fires objectWillChange, so the skip must cover the assignments too. This
         // is what stops the analyze-tail's burst of refresh() calls each re-firing TodayView.loadAll().
-        let unchanged = loaded
-            && merged.days == days
-            && merged.chargeBaselines == chargeBaselines
-            && merged.sleeps == sleeps
-            && merged.importedSleep == importedSleep
-            && merged.vitalRows == vitalRows
-            && merged.freshness == freshness
         guard !unchanged else { return }
+        guard let generation = refreshGate.publish(token: token) else { return }
+        applyPublished(merged, generation: generation)
+    }
 
-        // One consistent publish per refresh: assign every cache, flip `loaded`, then bump `refreshSeq` so
-        // the intraday-updating views reload exactly once for this real change.
-        self.importedSleep = merged.importedSleep
-        self.days = merged.days
-        self.chargeBaselines = merged.chargeBaselines
-        self.sleeps = merged.sleeps
-        self.vitalRows = merged.vitalRows
-        self.freshness = merged.freshness
-        self.loaded = true
+    /// Apply one changed refresh in a single main-actor batch. The six plain caches suppress their
+    /// individual `didSet` notifications while `batchingPublishedWrites` is set; `days` and `refreshSeq`
+    /// stay `@Published` for their projected publishers, and the batch sends one final `objectWillChange`.
+    private func applyPublished(_ merged: MergedCaches, generation: Int) {
+        batchingPublishedWrites = true
+        defer { batchingPublishedWrites = false }
+        if importedSleep != merged.importedSleep { importedSleep = merged.importedSleep }
+        if days != merged.days { days = merged.days }
+        if chargeBaselines != merged.chargeBaselines { chargeBaselines = merged.chargeBaselines }
+        if sleeps != merged.sleeps { sleeps = merged.sleeps }
+        if vitalRows != merged.vitalRows { vitalRows = merged.vitalRows }
+        if freshness != merged.freshness { freshness = merged.freshness }
+        loaded = true
         // Drop the Explorer's cross-catalog memo rather than leaving it to be evicted lazily by a key
         // mismatch: its key is about to go stale, and lazy eviction only frees the memory when the NEXT
         // scan replaces it — so a user who opens Explore once and never returns keeps a whole catalog of
@@ -1073,8 +1205,21 @@ final class Repository: ObservableObject {
         // observe the gap — the assignments are synchronous on the main actor and a @Published bump only
         // schedules SwiftUI work — but "clear every cache, then publish" is the invariant stated above,
         // and an appended line after the bump is how that invariant quietly stops being true.
-        self.exploreAllCache = nil
-        self.refreshSeq += 1
+        exploreAllCache = nil
+        refreshSeq += 1
+        publishedGeneration = generation
+        objectWillChange.send()
+    }
+
+    /// Settle the latest refresh token: resume every waiting caller with the winning generation. A
+    /// superseded token's finish returns nil and leaves waiters for the newer token.
+    private func finishRefresh(token: Int) {
+        guard let generation = refreshGate.finish(token: token) else { return }
+        let waiters = refreshWaiters
+        refreshWaiters.removeAll()
+        for (_, continuation) in waiters {
+            continuation.resume(returning: generation)
+        }
     }
 
     /// Per-source coverage counts for the Freshness Pipeline card. Pure over the rows already read.
@@ -1264,6 +1409,7 @@ final class Repository: ObservableObject {
     /// asserting one, so do not "align" the encodings on the assumption that there is.
     func hrFingerprintUnion(from: Int, to: Int) async -> String {
         guard let store = await ensureStore() else { return "" }
+        await loadRegistrySnapshot(store: store)
         var parts: [String] = []
         for id in rawPhysiologyReadIds(store: store) {
             let fp = (try? await store.hrFingerprint(deviceId: id, from: from, to: to)) ?? (count: 0, maxTs: 0)
@@ -1290,8 +1436,9 @@ final class Repository: ObservableObject {
         guard let store = await ensureStore(),
               let first = Self.dayFormatter.date(from: from),
               let lastDay = Self.dayFormatter.date(from: to) else { return [:] }
+        let registryDevices = await loadRegistrySnapshot(store: store)
         let ids = rawPhysiologyReadIds(store: store)
-        let families = Self.skinTempFamilies(store: store, ids: ids)
+        let families = Self.skinTempFamilies(devices: registryDevices, ids: ids)
         let bmr = Calories.restingKcalPerDay(profile: profile)
         let offset = NettoSettings.offsetKcalPerDay
         let confirmed = NettoSettings.confirmedHeat
@@ -1357,8 +1504,9 @@ final class Repository: ObservableObject {
     /// Windows of every local day touching `[from, to]` (unix seconds), for the workout suggestion.
     private func nettoWindows(from: Int, to: Int) async -> [NettoWindow] {
         guard let store = await ensureStore() else { return [] }
+        let registryDevices = await loadRegistrySnapshot(store: store)
         let ids = rawPhysiologyReadIds(store: store)
-        let families = Self.skinTempFamilies(store: store, ids: ids)
+        let families = Self.skinTempFamilies(devices: registryDevices, ids: ids)
         let cal = Calendar.current
         var cursor = cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(from)))
         var out: [NettoWindow] = []
@@ -1403,6 +1551,7 @@ final class Repository: ObservableObject {
 
     func hrSamples(from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
         guard let store = await ensureStore() else { return [] }
+        await loadRegistrySnapshot(store: store)
         // UNION the active strap + canonical so the HR trend renders whether the landed day's raw sits under
         // the re-added strap (live) or the canonical history. Deduped by ts (active strap wins) so an overlap
         // never double-counts; sorted ascending. Single-device install reads one id (byte-identical).
@@ -1421,6 +1570,7 @@ final class Repository: ObservableObject {
     /// active-first, while same-timestamp distinct beats remain intact.
     func rrIntervals(from: Int, to: Int, limit: Int = 8000) async -> [RRInterval] {
         guard let store = await ensureStore() else { return [] }
+        await loadRegistrySnapshot(store: store)
         // Keep each physical strap's independently filtered history after a device switch. Only the
         // ambiguous canonical alias inherits WHOOP 5's unit guard; a confirmed WHOOP 4 keeps its policy.
         let activeWhoop5 = (try? await store.isWhoop5RRSource(deviceId: deviceId)) == true
@@ -1467,6 +1617,7 @@ final class Repository: ObservableObject {
 
     func hrBuckets(from: Int, to: Int, bucketSeconds: Int = 300) async -> [HRBucket] {
         guard let store = await ensureStore() else { return [] }
+        await loadRegistrySnapshot(store: store)
         // UNION all registered WHOOP straps + canonical for the trend chart. Per bucket-start the active strap wins; a
         // raw HR window almost never overlaps between the two namespaces (different time periods), so the
         // per-bucket mean stays faithful. Single-device install reads one id (byte-identical).
@@ -1554,6 +1705,7 @@ final class Repository: ObservableObject {
     func allSleepSessions(days: Int = 4000) async -> [CachedSleepSession] {
         guard let store = await ensureStore() else { return [] }
         if days == 4000, let c = sleepUnionCache, c.key == "\(deviceId)|\(readCacheEpoch)" { return c.sessions }
+        await loadRegistrySnapshot(store: store)
         let epoch = readCacheEpoch, idKey = deviceId
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
@@ -1607,6 +1759,7 @@ final class Repository: ObservableObject {
     /// A start with no stored series is omitted from the result (its key is absent).
     func sessionMotions(sessions: [CachedSleepSession]) async -> [Int: [Double]] {
         guard !sessions.isEmpty, let store = await ensureStore() else { return [:] }
+        await loadRegistrySnapshot(store: store)
         let rawIds = rawPhysiologyReadIds(store: store)
         let computedIds = rawComputedReadIds(store: store)
         let starts = sessions.map(\.startTs)
@@ -1699,6 +1852,7 @@ final class Repository: ObservableObject {
     func habitualMidsleepSec(days: Int = 4000) async -> Int? {
         guard let store = await ensureStore() else { return nil }
         if days == 4000, let c = sleepUnionCache, c.key == "\(deviceId)|\(readCacheEpoch)" { return c.habitual }
+        await loadRegistrySnapshot(store: store)
         let epoch = readCacheEpoch, idKey = deviceId
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
@@ -2179,6 +2333,7 @@ final class Repository: ObservableObject {
     func timelineSeries(metric: TimelineMetric, from: Int, to: Int,
                         targetPoints: Int = 600, source: String? = nil) async -> TimelineSeries {
         guard to > from, let store = await ensureStore() else { return .empty }
+        let registryDevices = await loadRegistrySnapshot(store: store)
         // Default (no explicit source) → the complete worn WHOOP timeline: active, every registered prior
         // strap, then canonical history. An explicit per-source page still reads that source verbatim.
         let unionIds: [String] = source.map { [$0] } ?? rawPhysiologyReadIds(store: store)
@@ -2218,7 +2373,7 @@ final class Repository: ObservableObject {
         // #938: resolve each source id's strap family ONCE (skin-temp raw→°C is family-specific: 5/MG
         // centidegrees vs a 4.0 v24 raw ADC). Cheap registry snapshot; a positively-identified 4.0 maps to
         // `.whoop4`, everything else (5/MG, imports, unknown) to `.whoop5` — the prior /100 behaviour.
-        let familyById = Self.skinTempFamilies(store: store, ids: unionIds)
+        let familyById = Self.skinTempFamilies(devices: registryDevices, ids: unionIds)
         var perId: [[TrendPoint]] = []
         for id in unionIds {
             perId.append(await timelineRawMetric(metric: metric, store: store, source: id,
@@ -2232,11 +2387,10 @@ final class Repository: ObservableObject {
     }
 
     /// Map each device id to the strap family that wrote its rows (#938), for the family-aware skin-temp
-    /// raw→°C conversion. Reads the registry ONCE; the model-label → family mapping (and the `.whoop5`
-    /// fallback for unknowns) lives in `DeviceFamily.forRegistryDevice` (#171, #1086). Best-effort: an unreadable
-    /// registry yields an empty map, so every caller falls back to `.whoop5`.
-    private static func skinTempFamilies(store: WhoopStore, ids: [String]) -> [String: DeviceFamily] {
-        let devices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
+    /// raw→°C conversion. Reads the registry snapshot ONCE; the model-label → family mapping (and the
+    /// `.whoop5` fallback for unknowns) lives in `DeviceFamily.forRegistryDevice` (#171, #1086). Best-effort:
+    /// an unreadable registry yields an empty map, so every caller falls back to `.whoop5`.
+    private static func skinTempFamilies(devices: [PairedDevice], ids: [String]) -> [String: DeviceFamily] {
         var out: [String: DeviceFamily] = [:]
         for id in ids {
             let d = devices.first(where: { $0.id == id })
@@ -2257,10 +2411,14 @@ final class Repository: ObservableObject {
     /// generic empty copy, which is the safe direction (`strapHasEverProduced` already returns `true`
     /// without a store, so this changes no behaviour for a WHOOP). Twin of Android's `FullDayChartScreen`.
     func activeStrapIsWhoop5() -> Bool {
-        guard let store else { return false }
-        let devices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
-        let d = devices.first(where: { $0.id == deviceId })
+        guard store != nil else { return false }
+        let d = cachedRegistryDevices().first(where: { $0.id == deviceId })
         return DeviceFamily.isWhoop5Registry(model: d?.model, brand: d?.brand)
+    }
+
+    /// Registry devices from the asynchronously loaded snapshot for the current active/epoch key.
+    private func cachedRegistryDevices() -> [PairedDevice] {
+        registrySnapshotCache.cachedDevices(forKey: registryCacheKey) ?? []
     }
 
     /// The active device's registry display name (nickname, else "Brand Model") for a screen that names
@@ -2269,9 +2427,8 @@ final class Repository: ObservableObject {
     /// Reads the registry, not a brand string compare: an active Oura ring must read "Oura …", not the
     /// hardcoded strap label it was shipped with. Twin of Android's `FullDayChartScreen` source pill.
     func activeDeviceDisplayName() -> String? {
-        guard let store else { return nil }
-        let devices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
-        return devices.first(where: { $0.id == deviceId })?.displayName
+        guard store != nil else { return nil }
+        return cachedRegistryDevices().first(where: { $0.id == deviceId })?.displayName
     }
 
     /// Whether the active strap has EVER banked a sample of `metric` (#623) — distinguishes a strap that
@@ -2488,7 +2645,7 @@ final class Repository: ObservableObject {
         metricKey: String
     ) async -> ScoreInputProvider? {
         guard let store = await ensureStore() else { return nil }
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let devices = await loadRegistrySnapshot(store: store)
         let sourceId: String
         if resolvedSource.hasSuffix("-noop") {
             guard let cached = try? await store.scoreInputSource(
@@ -2500,7 +2657,7 @@ final class Repository: ObservableObject {
         } else {
             sourceId = resolvedSource
         }
-        let brand = (try? registry.all())?.first(where: { $0.id == sourceId })?.brand
+        let brand = devices.first(where: { $0.id == sourceId })?.brand
         return ScoreInputProvider(sourceId: sourceId, brand: brand)
     }
 
@@ -2965,6 +3122,7 @@ final class Repository: ObservableObject {
     /// user's prior "not a workout" decisions and the confirmation card cannot resurrect those windows.
     func workoutRows(days: Int = 4000) async -> [WorkoutRow] {
         guard let store = await ensureStore() else { return [] }
+        await loadRegistrySnapshot(store: store)
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
         // UNION every registered WHOOP + canonical (and computed siblings) so workouts banked before a
@@ -3274,6 +3432,7 @@ final class Repository: ObservableObject {
     func deleteWorkout(_ row: WorkoutRow) async {
         if WorkoutSource.classify(row.source) == .detected { await dismissDetected(row); return }
         guard let store = await ensureStore() else { return }
+        await loadRegistrySnapshot(store: store)
         // Sweep every STRAP namespace, not just the active one. A manual row banked under a retained
         // strap or a computed sibling is shown by `workoutRows` and was previously undeletable: the
         // delete touched one namespace, the reload re-read the row from another, and it reappeared
@@ -3621,8 +3780,9 @@ final class Repository: ObservableObject {
     /// Wrist skin temperature (degrees C) over `[from, to]`, unioned over the raw HR namespaces (active strap first).
     func workoutSkinTemp(from: Int, to: Int) async -> [(ts: Int, celsius: Double)] {
         guard let store = await ensureStore() else { return [] }
+        let registryDevices = await loadRegistrySnapshot(store: store)
         let ids = rawPhysiologyReadIds(store: store)
-        let families = Self.skinTempFamilies(store: store, ids: ids)
+        let families = Self.skinTempFamilies(devices: registryDevices, ids: ids)
         var byTs: [Int: Double] = [:]
         for id in ids {
             for s in (try? await store.skinTempSamples(deviceId: id, from: from, to: to, limit: 20_000)) ?? []
@@ -3756,6 +3916,7 @@ final class Repository: ObservableObject {
         var nightly: [(day: String, value: Double)] = []
         var peaks: [(day: String, maxHR: Double)] = []
         if let store = await ensureStore(), let end = Self.dayFormatter.date(from: asOfDay) {
+            await loadRegistrySnapshot(store: store)
             let from = Self.dayString(end.addingTimeInterval(-40 * 86_400))
             nightly = (await sleepMeanRHRByDay(from: from, to: asOfDay)).map { (day: $0.key, value: $0.value) }
             let lo = Int(end.addingTimeInterval(-366 * 86_400).timeIntervalSince1970)
