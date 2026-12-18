@@ -660,6 +660,14 @@
       "identity_sha256": "5a62fe85d99730483244970da69bd700781eb5cf528324698dcf3fada7a5ac93",
       "platform": "swift",
       "rationale": "Netto fork helper that maps the Energy burn split of a running workout to the live-sheet calorie tile state (waiting / counting / heat); Swift-only app layer, display only, no stored or analytics value changes, so Android has no function to pair with."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/WhoopStore/Sources/WhoopStore/ScoreInputProvenanceStore.swift::updateStrainWithProvenance/4#1",
+      "identity_sha256": "fffb07e7bd7413cbf2c145c4da87412b8b593556f751f78c4c7dfc19bca48d57",
+      "platform": "swift",
+      "rationale": "Netto fork store helper for the iOS Live Activity's background today-only Effort refresh: a targeted strain + provenance update of an existing row, the same value the full pass writes; the Android app has no Lock Screen Live Activity, so there is no function to pair with."
     }
   ]
 }
