@@ -89,20 +89,29 @@ private struct WorkoutTimeAxisModifier: ViewModifier {
     }
 }
 
-/// Find a reading in the date-sorted, full-resolution series retained by both chart initializers.
-/// Binary search avoids scanning every reading on each drag or hover event. Drawing may omit points,
-/// but selection must still return the original reading; an equal-distance tie chooses the earlier one.
-func nearestTrendPoint(to date: Date, in points: [TrendPoint]) -> TrendPoint? {
-    guard !points.isEmpty else { return nil }
-    var lower = 0, upper = points.count
-    while lower < upper {
-        let middle = (lower + upper) / 2
-        if points[middle].date < date { lower = middle + 1 } else { upper = middle }
+/// Nearest-point lookup over a date-sorted series.
+public enum TrendChartSelection {
+    /// Index of the date nearest `date`, or nil for an empty series. Binary search keeps scrubbing O(log n),
+    /// boundaries clamp to the first/last date, and an equal-distance tie chooses the earlier date.
+    public static func nearestIndex(in dates: [Date], to date: Date) -> Int? {
+        guard !dates.isEmpty else { return nil }
+        var lower = 0, upper = dates.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if dates[middle] < date { lower = middle + 1 } else { upper = middle }
+        }
+        if lower == 0 { return 0 }
+        if lower == dates.count { return dates.count - 1 }
+        return date.timeIntervalSince(dates[lower - 1]) <= dates[lower].timeIntervalSince(date)
+            ? lower - 1 : lower
     }
-    if lower == 0 { return points[0] }
-    if lower == points.count { return points[lower - 1] }
-    let before = points[lower - 1], after = points[lower]
-    return date.timeIntervalSince(before.date) <= after.date.timeIntervalSince(date) ? before : after
+}
+
+/// Find a reading in the date-sorted, full-resolution series retained by both chart initializers.
+/// Drawing may omit points, but selection must still return the original reading.
+func nearestTrendPoint(to date: Date, in points: [TrendPoint]) -> TrendPoint? {
+    guard let index = TrendChartSelection.nearestIndex(in: points.map(\.date), to: date) else { return nil }
+    return points[index]
 }
 
 public struct TrendChart: View {
@@ -121,7 +130,7 @@ public struct TrendChart: View {
     public var yAxisStep: Double?
     public var showsBarValues: Bool
     public var largeSelection: Bool
-    @State private var selectedPoint: TrendPoint?
+    @State private var selectedIndex: Int?
     @State private var holdingBar = false
 
     /// Optional personal-baseline reference, drawn as a dashed rule UNDER the series.
@@ -190,6 +199,7 @@ public struct TrendChart: View {
         self.touchScrub = touchScrub
         let sorted = points.sorted { $0.date < $1.date }
         self.points = sorted
+        self.pointDates = sorted.map(\.date)
         self.gradient = gradient
         self.valueRange = valueRange
         self.showsArea = showsArea
@@ -239,6 +249,9 @@ public struct TrendChart: View {
     /// accessibility stay on the full-resolution `points` so those readouts are unchanged.
     private let displayPoints: [TrendPoint]
 
+    /// Full-resolution sorted dates, computed once so selection and change tracking reuse one array.
+    private let pointDates: [Date]
+
     private static let sharedDateFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "EEE d MMM"; return f
     }()
@@ -253,13 +266,13 @@ public struct TrendChart: View {
         value.formatted(.number.precision(.fractionLength(0)))
     }
 
-    /// The point nearest a given chart-local x, using the proxy to map back.
-    private func nearestPoint(toX x: CGFloat, proxy: ChartProxy, plot: CGRect) -> TrendPoint? {
+    /// Index of the point nearest a given chart-local x, using the proxy to map back.
+    private func nearestIndex(toX x: CGFloat, proxy: ChartProxy, plot: CGRect) -> Int? {
         guard !points.isEmpty else { return nil }
         // Map the cursor x (relative to the plot area) back to a Date.
         let relX = x - plot.minX
         guard let date: Date = proxy.value(atX: relX) else { return nil }
-        return nearestTrendPoint(to: date, in: points)
+        return TrendChartSelection.nearestIndex(in: pointDates, to: date)
     }
 
     /// The days the x-axis marks, so the marks and their label format agree about which days are shown.
@@ -299,7 +312,7 @@ public struct TrendChart: View {
 
     public var body: some View {
         // Resolve against current data so the marker and readout never refer to a removed date.
-        let currentSelection = selectedPoint.flatMap { selected in points.first { $0.date == selected.date } }
+        let currentSelection = selectedIndex.flatMap { points.indices.contains($0) ? points[$0] : nil }
         // All marks share these styles. Resolve them once per chart update instead of rebuilding
         // the same gradient for every vertex; segment identities and full-resolution data stay intact.
         let stops = gradient.toStops()
@@ -478,30 +491,33 @@ public struct TrendChart: View {
                 ZStack(alignment: .topLeading) {
                     if showsHover,
                        let hx = hoverX,
-                       let p = nearestPoint(toX: hx, proxy: proxy, plot: plot),
-                       let px = proxy.position(forX: p.date),
-                       let py = proxy.position(forY: p.value) {
-                        let cx = px + plot.minX
-                        let cy = py + plot.minY
-                        let color = StrandPalette.sample(stops: gradient.toStops(), at: unit(p.value))
+                       let selectionIndex = nearestIndex(toX: hx, proxy: proxy, plot: plot),
+                       points.indices.contains(selectionIndex) {
+                        let p = points[selectionIndex]
+                        if let px = proxy.position(forX: p.date),
+                           let py = proxy.position(forY: p.value) {
+                            let cx = px + plot.minX
+                            let cy = py + plot.minY
+                            let color = StrandPalette.sample(stops: gradient.toStops(), at: unit(p.value))
 
-                        // Vertical crosshair at the nearest x.
-                        CrosshairRule(x: cx, height: geo.size.height)
+                            // Vertical crosshair at the nearest x.
+                            CrosshairRule(x: cx, height: geo.size.height)
 
-                        // Highlighted dot on the line.
-                        HighlightDot(color: color)
-                            .position(x: cx, y: cy)
+                            // Highlighted dot on the line.
+                            HighlightDot(color: color)
+                                .position(x: cx, y: cy)
 
-                        // Tooltip near the point, kept in bounds.
-                        PositionedTooltip(
-                            anchor: CGPoint(x: cx, y: cy),
-                            container: geo.size,
-                            tooltip: ChartTooltip(
-                                value: valueFormat(p.value),
-                                label: dateFormat(p.date),
-                                accent: color
+                            // Tooltip near the point, kept in bounds.
+                            PositionedTooltip(
+                                anchor: CGPoint(x: cx, y: cy),
+                                container: geo.size,
+                                tooltip: ChartTooltip(
+                                    value: valueFormat(p.value),
+                                    label: dateFormat(p.date),
+                                    accent: color
+                                )
                             )
-                        )
+                        }
                     }
 
                     // "Now" end-cap on the latest point (#458). Positioned with the SAME proxy mapping the
@@ -522,7 +538,8 @@ public struct TrendChart: View {
                     .onChanged { value in
                         guard showsHover, showsBars else { return }
                         let x = min(max(value.location.x, plot.minX), plot.maxX)
-                        selectedPoint = nearestPoint(toX: x, proxy: proxy, plot: plot)
+                        let next = nearestIndex(toX: x, proxy: proxy, plot: plot)
+                        if selectedIndex != next { selectedIndex = next }
                         holdingBar = true
                         hoverX = largeSelection ? nil : x
                     }
@@ -563,8 +580,8 @@ public struct TrendChart: View {
         .accessibilityValue(Text(a11ySummary))
         .accessibilityHidden(!showsHover && accessibilityLabel == nil)
         }
-        .onChange(of: points.map(\.date)) { _ in
-            selectedPoint = nil
+        .onChange(of: pointDates) { _ in
+            selectedIndex = nil
             holdingBar = false
             hoverX = nil
         }
