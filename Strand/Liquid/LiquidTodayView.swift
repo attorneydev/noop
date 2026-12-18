@@ -316,7 +316,7 @@ struct LiquidTodayView: View {
         "\(settledGeneration)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)"
     }
     private var deferredLoadKey: String {
-        "\(launchSettled)-\(settledGeneration)-\(repo.energyIntakeSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(autoDetectEnabled)-\(keyMetricsRaw)"
+        "\(launchSettled)-\(settledGeneration)-\(repo.energyIntakeSeq)-\(selectedDayOffset)-\(repo.nettoHeatSeq)-\(repo.workoutSeq)-\(repo.suggestionRevision)-\(autoDetectEnabled)-\(keyMetricsRaw)"
     }
 
     /// The actual O(days) resolution. Offset 0 prefers live repo.today; past offsets look up. Run ONCE
