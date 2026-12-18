@@ -336,7 +336,7 @@ final class Repository: ObservableObject {
         // main actor by `loadRegistrySnapshot(store:)` before these sync facades read it.
         let key = registryCacheKey
         if let cached = rawReadIdsCache, cached.key == key { return cached.ids }
-        let paired = registrySnapshotCache.cachedDevices(forKey: key) ?? []
+        let paired = registryDevicesOrSyncRead(store: store)
         let registeredWhoops = paired.filter {
             $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame
         }.map(\.id)
@@ -2418,7 +2418,18 @@ final class Repository: ObservableObject {
 
     /// Registry devices from the asynchronously loaded snapshot for the current active/epoch key.
     private func cachedRegistryDevices() -> [PairedDevice] {
-        registrySnapshotCache.cachedDevices(forKey: registryCacheKey) ?? []
+        guard let store else { return [] }
+        return registryDevicesOrSyncRead(store: store)
+    }
+
+    /// The snapshot when warm; on a miss, the synchronous read the code did before the snapshot existed (and
+    /// cache it), because an empty registry here would silently drop other WHOOP namespaces from every read.
+    private func registryDevicesOrSyncRead(store: WhoopStore) -> [PairedDevice] {
+        let key = registryCacheKey
+        if let cached = registrySnapshotCache.cachedDevices(forKey: key) { return cached }
+        let devices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
+        registrySnapshotCache.store(devices, forKey: key)
+        return devices
     }
 
     /// The active device's registry display name (nickname, else "Brand Model") for a screen that names
