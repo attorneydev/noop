@@ -5072,8 +5072,10 @@ public final class BLEManager: NSObject, ObservableObject {
             return .notConnected
         }
         guard requestSyncAccepted(reason) else {
+            // Connected and idle, so the refusal is the backfill policy's floor (synced recently, or an
+            // empty-offload / untrusted-clock back-off): nothing to fetch now, not a failure.
             log("Sync wait: sync request was not accepted.")
-            return .failed
+            return .nothingNew
         }
         return await waitForSyncBurst(timeout: timeout)
     }
