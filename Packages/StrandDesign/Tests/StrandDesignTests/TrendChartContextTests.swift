@@ -73,10 +73,12 @@ final class TrendChartContextTests: XCTestCase {
 
     func testBoundaryGapDoesNotShareAcrossAbsence() {
         let session = points([1_000, 1_100])
-        let context = points([900, 1_300])
+        // 1_300 would sit inside the 1_000...2_000 bounds (dropped), so the after sample is past the end.
+        let context = points([900, 2_300])
         let built = TrendChartContextSeries.build(session: session, context: context, bounds: bounds,
                                                   contextMaxGap: 50, sessionMaxGap: 50)
-        XCTAssertEqual(seconds(built.context), [900, 1_300])
+        XCTAssertEqual(seconds(built.context), [900, 2_300])
+        guard built.context.count == 2 else { return }
         XCTAssertNotEqual(built.context[0].segment, built.context[1].segment)
     }
 
