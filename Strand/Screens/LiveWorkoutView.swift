@@ -41,7 +41,24 @@ struct LiveWorkoutView: View {
     private static let dockBarHeight: CGFloat = 64
     private static let zoneTrackHeight: CGFloat = 40
 
+    /// After End the sheet stays up to show the save outcome; the detail page replaces it on "View details".
+    @State private var showSaved = false
+    @State private var savedDetail: WorkoutRow?
+
     var body: some View {
+        if let row = savedDetail {
+            NavigationStack { WorkoutDetailView(row: row).environmentObject(model.repo) }
+        } else if showSaved {
+            WorkoutSavedView(outcome: model.workoutSaveOutcome ?? .saving(sport: ""),
+                             onViewDetails: { savedDetail = $0; model.clearWorkoutSaveOutcome() },
+                             onDone: { model.clearWorkoutSaveOutcome(); onClose() },
+                             onRetry: { model.retrySaveLastWorkout() })
+        } else {
+            recordingBody
+        }
+    }
+
+    private var recordingBody: some View {
         scrollColumn
             .safeAreaInset(edge: .top, spacing: 0) { header }
             .safeAreaInset(edge: .bottom, spacing: 0) { dock }
@@ -55,7 +72,7 @@ struct LiveWorkoutView: View {
                     .ignoresSafeArea()
             }
             // If the workout ended elsewhere (process restart cleared it), close the screen.
-            .onChangeCompat(of: model.activeWorkout == nil) { gone in if gone { onClose() } }
+            .onChangeCompat(of: model.activeWorkout == nil) { gone in if gone && !showSaved { onClose() } }
             // Arm the realtime HR stream while the in-exercise screen is up (#681). On a WHOOP 5/MG live HR
             // only flows while the puffin realtime stream is armed; previously only the Live tab armed it, so
             // starting a manual workout straight from Workouts (Live never opened) left `model.bpm == nil` —
@@ -80,11 +97,15 @@ struct LiveWorkoutView: View {
                    isPresented: $showEndConfirm) {
                 Button("Cancel", role: .cancel) { }
                 Button("End", role: .destructive) {
+                    showSaved = true
                     model.endWorkout()
-                    onClose()
                 }
             } message: {
-                Text("This stops recording and saves what's captured so far. It can't be resumed.")
+                switch model.activeWorkoutSaveBlocker {
+                case .tooShort?: Text("Shorter than a minute, so it won't be saved.")
+                case .noData?: Text("No heart rate or route was captured, so it won't be saved.")
+                case nil: Text("This stops recording and saves what's captured so far. It can't be resumed.")
+                }
             }
             .confirmationDialog("Delete", isPresented: $showDeleteConfirm,
                                 titleVisibility: .visible) {
@@ -395,7 +416,7 @@ struct LiveWorkoutView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func endWorkoutGlassButton: some View {
+    private var endWorkoutGlassButton: some View {
         Button { showEndConfirm = true } label: {
             Image(systemName: "stop.fill")
                 .font(.system(size: 18, weight: .semibold))

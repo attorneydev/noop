@@ -838,10 +838,11 @@ struct WorkoutDetailView: View {
     /// "160–173 BPM", "174+ BPM" for the top zone, "<106 BPM" for Zone 0; read from the zone set in use.
     private static func bpmRange(zone n: Int, zones: [HRZone]) -> String {
         guard let first = zones.first, let last = zones.last else { return "" }
-        if n == 0 { return String(localized: "<\(Int(first.lower.rounded())) BPM") }
+        if n == 0 { return String(localized: "<\(ZoneRangeText.bounds(first, isTop: false).lower) BPM") }
         guard let z = zones.first(where: { $0.number == n }) else { return "" }
-        if z.number == last.number { return String(localized: "\(Int(z.lower.rounded()))+ BPM") }
-        return String(localized: "\(Int(z.lower.rounded()))–\(Int((z.upper - 1).rounded())) BPM")
+        let b = ZoneRangeText.bounds(z, isTop: z.number == last.number)
+        guard let upper = b.upper else { return String(localized: "\(b.lower)+ BPM") }
+        return String(localized: "\(b.lower)–\(upper) BPM")
     }
 
     // MARK: - Conditional sections
