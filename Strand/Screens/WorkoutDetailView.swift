@@ -14,14 +14,14 @@ import MapKit
 // (NoopCard / ChartCard / SectionHeader / StatTile / SegmentBar idiom) so it sits in the same
 // instrument-grade, Effort-amber colour world as the Workouts list it opens from.
 //
-//   • a header (sport displayName · date · duration) with the source badge,
-//   • a 3-up StatTile strip (avg HR · max HR · calories / distance),
+//   • a header (sport displayName · date · wall-clock range) with the edit menu,
+//   • an ACTIVE TIME hero, with ACTIVE KCAL and EFFORT tiles beside it,
 //   • a GPS route map when the session recorded one on-device (#524) — a MapKit map of the captured
 //     polyline with start/end markers, shown only when points were actually captured,
-//   • an HR-curve ChartCard fed the workout's 5-min-ish HR buckets over [startTs, endTs],
+//   • an HR-curve ChartCard fed the workout's 5-min-ish HR buckets over [startTs, endTs], then avg/peak/min,
 //   • an HR-zones bar — imported per-workout zones when the row carries them, else the window's raw
 //     HR samples binned into age-derived %HRmax zone-minutes (honestly labelled as approximate),
-//   • the session's Effort/strain contribution when one was captured.
+//   • conditional steps, recovery, typical-comparison and Sauna sections, then About energy.
 //
 // Presented as a `.sheet` wrapped in a NavigationStack by WorkoutsView — these screens aren't hosted in
 // a per-screen NavigationStack, so a sheet is the in-app drill-down idiom (mirrors HealthView opening
@@ -90,6 +90,17 @@ struct WorkoutDetailView: View {
     @State private var zoneBands: [ClosedRange<Double>?] = []
 
     private var isSauna: Bool { row.sport == "Sauna" }
+    /// Active (not wall-clock) duration in seconds; saved rows carry it, older rows fall back to their span.
+    private var activeDurationS: Double {
+        max(0, row.durationS ?? Double(max(0, row.endTs - row.startTs)))
+    }
+    /// Imported sources whose kcal column may be a total or a platform estimate, not our active split.
+    private var kcalMeaningIsUnknown: Bool {
+        switch WorkoutSource.classify(row.source) {
+        case .whoop, .apple, .activityFile: return true
+        case .manual, .detected, .lifting: return false
+        }
+    }
     /// Only rows the app wrote itself can be re-timed; imported history stays read-only.
     private var canEditTime: Bool {
         let c = WorkoutSource.classify(row.source)
@@ -111,18 +122,18 @@ struct WorkoutDetailView: View {
                        // needs no extra macOS NavigationStack of its own.
                        topBackground: liquidScaffoldSky()) {
             headerCard
-            statStrip
-            energyCard
-            hrCurveCard
+            activeTimeHero
+            energyNotes
+            routeSection
+            hrSection
             zonesCard
-            skinTempCard
+            stepsCard
             if !isSauna {
                 heartRateRecoveryCard
-                if let strain = row.strain {
-                    effortCard(strain: strain)
-                }
+                typicalCard
             }
-            routeCard
+            skinTempCard
+            aboutEnergyCard
         }
         #if os(iOS)
         // No bar and no close button: the grabber means swipe down to close; Edit sits in the header row.
@@ -286,21 +297,29 @@ struct WorkoutDetailView: View {
             self.loaded = true
         }
 
-        // Keep the stored row in step with the resolver: persist silently when its kcal drifted (>= 1 kcal, or
-        // present vs absent). Saved (manual) rows and imported lifting rows (enriched in place from the strap HR;
-        // a re-import resets them and this restores them); Sauna rows carry no kcal on purpose.
-        let kind = WorkoutSource.classify(row.source)
-        if kind == .manual || kind == .lifting, !isSauna, !tooOldToRetime {
-            let want = energy.active > 0 ? energy.active : nil
-            let have = row.energyKcal
-            let drifted = want != nil && (have == nil || abs((have ?? 0) - (want ?? 0)) >= 1)
-            let unscored = kind == .lifting && row.strain == nil && lowest != nil
-            if drifted || unscored, let new = await repo.recomputeWorkout(row, start: row.startTs, end: row.endTs) {
-                await MainActor.run { current = new }
-                await repo.refresh()
-                repo.noteWorkoutsChanged()
-            }
+        // Open-page refresh: only energyKcal may follow the resolver, never duration/HR/Effort/distance.
+        if let updated = Self.energyOnlyRefresh(row: row, activeKcal: energy.active, isSauna: isSauna,
+                                                tooOldToRetime: tooOldToRetime) {
+            await repo.updateWorkoutEnergyOnly(updated, replacing: row)
+            await MainActor.run { current = updated }
+            await repo.refresh()
+            repo.noteWorkoutsChanged()
         }
+    }
+
+    /// What an open of the detail page may persist: only `energyKcal` (when it drifted by >= 1 kcal) on a
+    /// saved manual/lifting row. Every other field is copied verbatim — an open never re-times or re-scores.
+    static func energyOnlyRefresh(row: WorkoutRow, activeKcal: Double, isSauna: Bool,
+                                  tooOldToRetime: Bool) -> WorkoutRow? {
+        guard !isSauna, !tooOldToRetime else { return nil }
+        let kind = WorkoutSource.classify(row.source)
+        guard kind == .manual || kind == .lifting else { return nil }
+        guard activeKcal > 0 else { return nil }
+        if let have = row.energyKcal, abs(have - activeKcal) < 1 { return nil }
+        return WorkoutRow(startTs: row.startTs, endTs: row.endTs, sport: row.sport, source: row.source,
+                          durationS: row.durationS, energyKcal: activeKcal, avgHr: row.avgHr, maxHr: row.maxHr,
+                          strain: row.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON,
+                          notes: row.notes, steps: row.steps)
     }
 
     /// Median duration / avg HR / Effort of the same sport over the last 90 days (needs at least 3 other rows).
@@ -319,7 +338,7 @@ struct WorkoutDetailView: View {
         if let recovery = heartRateRecovery {
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 SectionHeader("Heart Rate Recovery", overline: "After high-intensity effort",
-                              trailing: String(localized: "Peak \(recovery.endHR) bpm"))
+                              trailing: String(localized: "At finish \(recovery.endHR) bpm"))
                 NoopCard(tint: StrandPalette.metricRose) {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(spacing: 0) {
@@ -382,20 +401,11 @@ struct WorkoutDetailView: View {
                     .foregroundStyle(StrandPalette.textPrimary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    Text("\(Self.shortDateFmt.string(from: Date(timeIntervalSince1970: TimeInterval(row.startTs)))) · \(timeRangeLabel(row.startTs, row.endTs))")
-                        .foregroundStyle(StrandPalette.textTertiary)
-                    if let strain = row.strain {
-                        HStack(spacing: 2) {
-                            Image(systemName: "bolt.fill").accessibilityHidden(true)
-                            Text(verbatim: UnitFormatter.effortDisplay(strain, scale: effortScale))
-                        }
-                        .foregroundStyle(StrandPalette.effortColor)
-                    }
-                }
-                .font(StrandFont.footnote)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                Text("\(dateLabel(row.startTs)) · \(timeRangeLabel(row.startTs, row.endTs))")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 if canEditTime && tooOldToRetime {
                     Text("Older workouts can't be re-timed")
                         .font(StrandFont.footnote)
@@ -416,48 +426,82 @@ struct WorkoutDetailView: View {
         .padding(.top, 4)
     }
 
-    // MARK: - Stat strip
+    // MARK: - Active time, energy, effort
 
-    @ViewBuilder private var statStrip: some View {
-        // Three equal columns that always fit the width; extra tiles wrap to the next row.
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: NoopMetrics.gap), count: 3),
-                  spacing: NoopMetrics.gap) {
-            StatTile(label: "Duration",
-                     value: durationLabel(row.durationS),
-                     caption: String(localized: "active"),
-                     accent: StrandPalette.effortColor)
-            StatTile(label: "Total burn",
-                     value: totalBurn.map { grouped($0) } ?? "–",
-                     caption: split != nil ? "kcal" : nil,
-                     accent: split != nil ? StrandPalette.metricAmber : StrandPalette.textTertiary)
-            StatTile(label: "Avg HR",
-                     value: row.avgHr.map { "\($0)" } ?? "–",
-                     caption: row.avgHr != nil ? "bpm" : nil,
-                     accent: row.avgHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-            StatTile(label: "Max HR",
-                     value: row.maxHr.map { "\($0)" } ?? "–",
-                     caption: row.maxHr != nil ? "bpm" : nil,
-                     accent: row.maxHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-            StatTile(label: "Min HR",
-                     value: minHr.map { "\($0)" } ?? "–",
-                     caption: minHr != nil ? "bpm" : nil,
-                     accent: minHr != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
-            if row.distanceM != nil {
-                StatTile(label: "Distance",
-                         value: distanceLabel(row.distanceM),
-                         caption: String(localized: "covered"),
-                         accent: StrandPalette.metricCyan)
+    private var activeTimeHero: some View {
+        let clock = ActiveWorkoutClock.clock(Int(activeDurationS))
+        return VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                Text("ACTIVE TIME").strandOverline()
+                Text(clock)
+                    .font(StrandFont.number(56))
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
-            // Steps for an on-foot sport (#398). Shown for the on-foot set even before the value lands, so
-            // the tile doesn't pop in; "–" until a source has data. Caption is honest about the source.
-            if WorkoutCatalog.isOnFoot(row.sport) {
-                StatTile(label: "Steps",
-                         value: steps.map { grouped(Double($0.count)) } ?? "–",
-                         caption: steps.map { $0.fromStrap ? String(localized: "strap")
-                                                          : String(localized: "phone") },
-                         accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(String(localized: "Active time \(clock)"))
+            HStack(alignment: .top, spacing: NoopMetrics.gap) {
+                activeKcalTile
+                effortTile
             }
         }
+    }
+
+    private var activeKcalTile: some View {
+        metricTile(label: kcalMeaningIsUnknown ? "Reported kcal" : "Active kcal",
+                   icon: "flame.fill", iconTint: StrandPalette.metricAmber,
+                   value: row.energyKcal.map { grouped($0) } ?? "–",
+                   caption: totalBurn.map { String(localized: "\(grouped($0)) total · estimate") },
+                   accent: row.energyKcal != nil ? StrandPalette.metricAmber : StrandPalette.textTertiary)
+    }
+
+    private var effortTile: some View {
+        let strain = row.strain
+        let scaleMax = effortScale == .whoop ? 21.0 : 100.0
+        let caption: String? = strain.map { s in
+            let value = UnitFormatter.effortValue(s, scale: effortScale)
+            let state = StrainGauge.stateLabel(forFraction: max(0, min(1, value / scaleMax)))
+            let scaleText = String(localized: "of \(UnitFormatter.effortScaleMax(effortScale))")
+            return "\(state) · \(scaleText)"
+        }
+        return metricTile(label: "EFFORT", icon: "bolt.fill", iconTint: StrandPalette.effortColor,
+                          value: strain.map { UnitFormatter.effortDisplay($0, scale: effortScale) } ?? "–",
+                          caption: caption,
+                          accent: strain != nil ? StrandPalette.effortColor : StrandPalette.textTertiary)
+    }
+
+    private func metricTile(label: LocalizedStringKey, icon: String, iconTint: Color, value: String,
+                            caption: String?, accent: Color) -> some View {
+        NoopCard(padding: 14, tint: accent) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: NoopMetrics.space1) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(iconTint)
+                        .accessibilityHidden(true)
+                    Text(label).strandOverline()
+                    Spacer(minLength: 0)
+                }
+                Spacer(minLength: 4)
+                Text(value)
+                    .font(StrandFont.number(26))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                if let caption {
+                    Text(caption)
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .frame(minHeight: NoopMetrics.tileHeight, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Energy (Netto)
@@ -470,10 +514,10 @@ struct WorkoutDetailView: View {
         return split.total
     }
 
-    /// Short data-quality notes under the stat strip; the burn itself is the "Total burn" tile. A Sauna row
-    /// names the heart-rate estimate it deliberately does not count as activity.
-    @ViewBuilder private var energyCard: some View {
-        if let e = split {
+    /// Data-quality notes beside the energy tiles. A Sauna row names the heart-rate estimate it does not
+    /// count as activity; sparse windows name their missing strap coverage.
+    @ViewBuilder private var energyNotes: some View {
+        if let e = split, isSauna || (e.noHrSec >= 120 && hrPoints.count > 1) {
             VStack(alignment: .leading, spacing: 4) {
                 if isSauna {
                     Text("Heart-rate estimate \(grouped(e.heat)) kcal, counted as heat, not activity")
@@ -530,14 +574,12 @@ struct WorkoutDetailView: View {
 
     // MARK: - GPS route (#524)
 
-    /// The captured-route card: a MapKit map of the polyline with start/end markers, plus distance and
-    /// pace read off the route. Shown ONLY when ≥2 points were captured — honest "no map" otherwise (a
-    /// Mac with no GPS, denied permission, or a non-distance sport never produce a route).
-    @ViewBuilder private var routeCard: some View {
+    /// The captured-route card: a MapKit map of the polyline with start/end markers, plus ONE distance
+    /// and pace pair. A route needs ≥2 points; distance without a route shows the pair alone.
+    @ViewBuilder private var routeSection: some View {
         if route.count >= 2 {
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                SectionHeader("Route", overline: routeOriginLabel,
-                              trailing: distanceLabel(row.distanceM))
+                SectionHeader("Route", overline: routeOriginLabel)
                 NoopCard(padding: 0, tint: StrandPalette.effortColor) {
                     VStack(alignment: .leading, spacing: 0) {
                         WorkoutRouteMap(points: route)
@@ -545,13 +587,8 @@ struct WorkoutDetailView: View {
                             .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius,
                                                         style: .continuous))
                             .accessibilityLabel(routeAccessibilityLabel)
-                        HStack(spacing: 0) {
-                            routeStat(String(localized: "Distance"), distanceLabel(row.distanceM),
-                                      tint: StrandPalette.metricCyan)
-                            routeStat(String(localized: "Avg pace"), paceLabel, tint: StrandPalette.effortBright)
-                            routeStat(String(localized: "Points"), "\(route.count)", tint: StrandPalette.textSecondary)
-                        }
-                        .padding(NoopMetrics.cardPadding)
+                        distancePacePair
+                            .padding(NoopMetrics.cardPadding)
                     }
                 }
                 Text(routeDescription)
@@ -573,6 +610,18 @@ struct WorkoutDetailView: View {
                     Text("Save this route as a standard file you can import into Strava, Garmin Connect, and other apps.")
                 }
             }
+        } else if row.distanceM != nil {
+            NoopCard {
+                distancePacePair
+            }
+        }
+    }
+
+    private var distancePacePair: some View {
+        HStack(spacing: 0) {
+            routeStat(String(localized: "Distance"), distanceLabel(row.distanceM),
+                      tint: StrandPalette.metricCyan)
+            routeStat(String(localized: "Avg pace"), paceLabel, tint: StrandPalette.effortBright)
         }
     }
 
@@ -614,7 +663,7 @@ struct WorkoutDetailView: View {
     /// "m:ss /mi" (imperial). "–" when distance or duration is missing/zero (pace undefined — honest).
     private var paceLabel: String {
         guard let m = row.distanceM, m > 0 else { return "–" }
-        let secs = row.durationS ?? Double(row.endTs - row.startTs)
+        let secs = activeDurationS
         guard secs > 0 else { return "–" }
         let km = m / 1000.0
         return UnitFormatter.paceFromSecPerKm(secs / km, system: distanceUnitSystem)
@@ -653,7 +702,46 @@ struct WorkoutDetailView: View {
         }
     }
 
-    // MARK: - HR curve
+    // MARK: - HR curve + stats
+
+    private var hrSection: some View {
+        VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+            hrCurveCard
+            NoopCard(tint: StrandPalette.metricRose) {
+                HStack(spacing: 0) {
+                    hrStat(String(localized: "AVG"), row.avgHr)
+                    hrStatDivider
+                    hrStat(String(localized: "PEAK"), row.maxHr)
+                    hrStatDivider
+                    hrStat(String(localized: "MIN"), minHr)
+                }
+            }
+        }
+    }
+
+    private func hrStat(_ label: String, _ bpm: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).strandOverline()
+            Text(bpm.map { "\($0)" } ?? "–")
+                .font(StrandFont.number(26))
+                .foregroundStyle(bpm != nil ? StrandPalette.metricRose : StrandPalette.textTertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if bpm != nil {
+                Text(verbatim: "bpm")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var hrStatDivider: some View {
+        Rectangle()
+            .fill(StrandPalette.hairline)
+            .frame(width: 1, height: 48)
+    }
 
     @ViewBuilder private var hrCurveCard: some View {
         if hrPoints.count > 1 {
@@ -684,7 +772,7 @@ struct WorkoutDetailView: View {
                 // the typed average disagrees materially with this trace's own mean AND the row carries that
                 // captured strain/zones, say so plainly. We do NOT re-score from the typed number.
                 if avgHrEditedDisclosure(traceMean: values.reduce(0, +) / Double(values.count)) {
-                    Text("The average above was edited. The graph, zones and Effort stay from the recorded session.")
+                    Text("The average shown was edited. The graph, zones and Effort stay from the recorded session.")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -718,15 +806,12 @@ struct WorkoutDetailView: View {
                 SectionHeader("HR Zones")
                 NoopCard(tint: StrandPalette.effortColor) {
                     VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .strokeBorder(StrandPalette.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                                    .frame(width: 14, height: 10)
-                                Text("TYPICAL RANGE")
-                            }
-                            Spacer()
-                            Text("DURATION \(Self.clock(row.durationS ?? Double(row.endTs - row.startTs)))")
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(StrandPalette.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                .frame(width: 14, height: 10)
+                            Text("TYPICAL RANGE")
+                            Spacer(minLength: 0)
                         }
                         .font(StrandFont.overline)
                         .tracking(StrandFont.overlineTracking)
@@ -759,56 +844,34 @@ struct WorkoutDetailView: View {
         return String(localized: "\(Int(z.lower.rounded()))–\(Int((z.upper - 1).rounded())) BPM")
     }
 
-    /// h:mm:ss clock string.
-    fileprivate static func clock(_ s: Double) -> String {
-        let t = Int(s.rounded())
-        return String(format: "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
+    // MARK: - Conditional sections
+
+    @ViewBuilder private var stepsCard: some View {
+        if WorkoutCatalog.isOnFoot(row.sport) {
+            StatTile(label: "Steps",
+                     value: steps.map { grouped(Double($0.count)) } ?? "–",
+                     caption: steps.map { $0.fromStrap ? String(localized: "strap")
+                                                      : String(localized: "phone") },
+                     accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
+        }
     }
 
-    // MARK: - Effort contribution
-
-    private func effortCard(strain: Double) -> some View {
-        // The session's Effort as the signature liquid gauge: a `LiquidVessel` tinted Effort, filled to the
-        // session's contribution on the user's selected scale, with the value counting up over it — the
-        // same hero language as the Workouts list's Typical Effort gauge and the Sleep Rest hero. The
-        // explanatory sentence keeps its place beside the gauge.
-        let displayValue = UnitFormatter.effortValue(strain, scale: effortScale)
-        let scaleMax: Double = effortScale == .whoop ? 21 : 100
-        let fraction = max(0, min(1, displayValue / scaleMax))
-        return VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-            SectionHeader("Effort", overline: "This session")
-            NoopCard(tint: StrandPalette.effortColor) {
-                HStack(alignment: .center, spacing: 18) {
-                    ZStack {
-                        // Static (posed) vessel — a compact liquid gauge inside a card, so it costs a single
-                        // cached frame rather than a live canvas (same call as Trends' pip vessels).
-                        LiquidVessel(value: fraction, tint: StrandPalette.effortColor, animated: false)
-                            .frame(width: 88, height: 88)
-                        VStack(spacing: 0) {
-                            // The session's Effort contribution ticks up to its value — the NOOP signature.
-                            CountUpText(value: displayValue,
-                                        format: { String(format: "%.1f", $0) },
-                                        font: StrandFont.rounded(28),
-                                        color: StrandPalette.textPrimary)
-                                .shadow(color: .black.opacity(0.5), radius: 5, y: 1)
-                            Text(effortScale == .whoop ? "of 21" : "of 100")
-                                .font(StrandFont.caption)
-                                .foregroundStyle(StrandPalette.textSecondary)
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(String(localized: "Effort \(UnitFormatter.effortDisplay(strain, scale: effortScale)) \(effortScale == .whoop ? "of 21" : "of 100")"))
-                    Spacer(minLength: 0)
-                    Text("This session's contribution to the day's Effort, as captured during the workout.")
-                        .font(StrandFont.subhead)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 240, alignment: .leading)
-                }
-            }
-            if let line = typicalLine {
+    @ViewBuilder private var typicalCard: some View {
+        if let line = typicalLine {
+            NoopCard {
                 Text(line)
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var aboutEnergyCard: some View {
+        NoopCard {
+            VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                Text("About energy").strandOverline()
+                Text("Active energy is the estimated energy used above rest. Total energy includes resting energy during the workout. Estimates may update after your strap syncs.")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -850,11 +913,17 @@ struct WorkoutDetailView: View {
     /// let`, which would have frozen the reader's choice at first use until the app relaunched.
     private static var tooltipTime: DateFormatter { AppClock.hourMinuteFormatter() }
 
+    private func dateLabel(_ ts: Int) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ts))
+        if Calendar.current.isDateInToday(date) { return String(localized: "Today") }
+        if Calendar.current.isDateInYesterday(date) { return String(localized: "Yesterday") }
+        return Self.shortDateFmt.string(from: date)
+    }
     private func timeLabel(_ ts: Int) -> String {
         Self.timeFmt.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }
     private func timeRangeLabel(_ start: Int, _ end: Int) -> String {
-        end > start ? "\(timeLabel(start))-\(timeLabel(end))" : timeLabel(start)
+        end > start ? "\(timeLabel(start))–\(timeLabel(end))" : timeLabel(start)
     }
     private func durationLabel(_ s: Double?) -> String {
         guard let s, s > 0 else { return "–" }
@@ -1000,13 +1069,13 @@ struct WorkoutRouteMap: RouteMapRepresentable {
     #endif
 }
 
-/// The route stroke colour as a platform colour (MapKit's renderer can't take a SwiftUI `Color`). A fixed
-/// Effort-amber so it reads in the same colour world as the rest of the screen on both platforms.
+/// The route stroke colour as a platform colour (MapKit's renderer can't take a SwiftUI `Color`), bridged
+/// from the Effort palette token so it stays in the same colour world as the rest of the screen.
 private enum RoutePlatformColor {
     #if canImport(UIKit)
-    static let effort = UIColor(red: 0.98, green: 0.62, blue: 0.16, alpha: 1.0)
+    static var effort: UIColor { UIColor(StrandPalette.effortColor) }
     #elseif canImport(AppKit)
-    static let effort = NSColor(red: 0.98, green: 0.62, blue: 0.16, alpha: 1.0)
+    static var effort: NSColor { NSColor(StrandPalette.effortColor) }
     #endif
 }
 #else
@@ -1034,8 +1103,8 @@ struct WorkoutRouteMap: View {
 #endif
 
 
-/// One zone row of the workout zones card: "ZONE n", its BPM range, the share in the zone colour, the
-/// h:mm:ss duration (seconds dimmer), and the typical-range bar beneath.
+/// One zone row of the workout zones card: "ZONE n", its BPM range, the h:mm:ss duration (seconds dimmer),
+/// and the typical-range bar beneath.
 private struct WorkoutZoneRow: View {
     let zone: Int
     let bpm: String
@@ -1044,10 +1113,6 @@ private struct WorkoutZoneRow: View {
     let typical: ClosedRange<Double>?
 
     private var color: Color { zone == 0 ? StrandPalette.textTertiary : StrandPalette.hrZoneColor(zone) }
-    private var pct: String {
-        if seconds <= 0 { return "0%" }
-        return share < 0.01 ? "<1%" : "\(Int((share * 100).rounded()))%"
-    }
 
     var body: some View {
         let t = Int(seconds.rounded())
@@ -1058,7 +1123,6 @@ private struct WorkoutZoneRow: View {
                     .tracking(StrandFont.overlineTracking)
                     .foregroundStyle(StrandPalette.textPrimary)
                 Text(bpm).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                Text(pct).font(StrandFont.captionNumber).foregroundStyle(color)
                 Spacer()
                 (Text(String(format: "%d:%02d", t / 3600, (t % 3600) / 60)).foregroundColor(StrandPalette.textPrimary)
                  + Text(String(format: ":%02d", t % 60)).font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary))
