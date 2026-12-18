@@ -1,34 +1,67 @@
 import Foundation
 
-/// The steps one Today pull-to-refresh runs, in order, and the line shown while each is being awaited.
-/// Pure so the sequencing (which steps run given what is connected / authorized) is testable without a strap.
+/// Pure presentation and loading bookkeeping for Liquid Today: the single status line driven by the
+/// coordinated refresh phase, the stale-result guard, and the read-window bounds.
 enum TodayRefreshPlan {
-    enum Step: Equatable { case strapRequest, appleHealth, recalculate, energy }
-
-    /// The strap step runs only when the strap can serve a history offload; Health only when authorized.
-    /// Recalculation and the view reload always run, so a pull with nothing connected still refreshes.
-    static func steps(strapReady: Bool, healthAuthorized: Bool) -> [Step] {
-        var out: [Step] = []
-        if strapReady { out.append(.strapRequest) }
-        if healthAuthorized { out.append(.appleHealth) }
-        return out + [.recalculate, .energy]
-    }
-
-    static func message(for step: Step) -> String {
-        switch step {
-        case .strapRequest: return String(localized: "Asking strap to sync…")
-        case .appleHealth: return String(localized: "Reading Apple Health…")
-        case .recalculate: return String(localized: "Recalculating all metrics…")
-        case .energy: return String(localized: "Updating energy balance…")
+    /// The line shown while the coordinator is running that phase; nil when idle.
+    static func phaseMessage(for phase: RefreshCoordinator.Phase) -> String? {
+        switch phase {
+        case .idle: return nil
+        case .syncingStrap: return String(localized: "Syncing strap…")
+        case .readingHealth: return String(localized: "Reading Health…")
+        case .calculating: return String(localized: "Calculating…")
+        case .updatingDashboard: return String(localized: "Updating…")
         }
     }
 
-    /// "Done · updated 12:41", plus any step that was skipped or failed, so the line never overstates.
-    static func doneMessage(time: String, notes: [String]) -> String {
-        let base = String(localized: "Done · updated \(time)")
-        return notes.isEmpty ? base : base + " · " + notes.joined(separator: ", ")
+    /// The honest one-line result after a coordinator run, never "Done" while scoring is deferred.
+    static func outcomeMessage(for outcome: RefreshOutcome) -> String {
+        if outcome.scoringDeferred { return String(localized: "Calculating continues in the background") }
+        if outcome.strapNotConnected { return String(localized: "Strap not connected") }
+        return String(localized: "Up to date")
     }
 
-    static var strapSkippedNote: String { String(localized: "strap not connected") }
-    static var healthFailedNote: String { String(localized: "Apple Health not synced") }
+    static func isUpToDate(_ outcome: RefreshOutcome) -> Bool {
+        !outcome.scoringDeferred && !outcome.strapNotConnected
+    }
+
+    /// The one line under Today's header: the active phase, else an independent strap backfill, else the
+    /// brief run result.
+    static func statusText(phase: RefreshCoordinator.Phase,
+                           lastOutcome: RefreshOutcome?,
+                           strapBackfilling: Bool = false,
+                           showsOutcome: Bool = true,
+                           backfillText: String? = nil) -> String? {
+        if let active = phaseMessage(for: phase) { return active }
+        if strapBackfilling {
+            return backfillText ?? String(localized: "Catching up on strap data…")
+        }
+        guard showsOutcome, let lastOutcome else { return nil }
+        return outcomeMessage(for: lastOutcome)
+    }
+
+    /// A result is publishable only while both the loader key and the settled repository generation it
+    /// started from are still current.
+    static func isCurrent(capturedKey: String, currentKey: String,
+                          capturedGeneration: Int, currentGeneration: Int) -> Bool {
+        capturedKey == currentKey && capturedGeneration == currentGeneration
+    }
+
+    /// Trailing days needed for exact-window reads of the selected logical day (its day-cycle markers,
+    /// workout window and sleep blocks), with boundary margin.
+    static func dayWindowLookbackDays(selectedDayOffset: Int) -> Int {
+        max(0, selectedDayOffset) + 3
+    }
+
+    /// Trailing days needed for the selected day's 30-day Key Metrics spark window plus the 2-day carry
+    /// tail, with boundary margin.
+    static func seriesLookbackDays(selectedDayOffset: Int) -> Int {
+        max(0, selectedDayOffset) + 32
+    }
+
+    /// Maximum raw HR rows a per-device query can return in `[from, to]`: the store holds at most one
+    /// sample per second, so bounding the limit to the window keeps every sample without asking for 200k.
+    static func hrSampleLimit(from: Int, to: Int) -> Int {
+        min(200_000, max(1, to - from + 1))
+    }
 }
