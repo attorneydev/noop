@@ -45,8 +45,9 @@ final class RepositoryRegistrySnapshotTests: XCTestCase {
         try registry.setActive("whoop-b")
         XCTAssertTrue(repo.adoptActiveDeviceId("whoop-b"))
 
-        // The old snapshot is gone immediately; the next async read reloads for the new active strap.
-        XCTAssertNil(repo.activeDeviceDisplayName())
+        // The old snapshot is gone immediately; a cold-cache sync read falls back to the registry
+        // (29821143) so the new active strap's name is already available, and the async read agrees.
+        XCTAssertEqual(repo.activeDeviceDisplayName(), "WHOOP 4.0")
         _ = await repo.hrSamples(from: 0, to: 1)
         XCTAssertEqual(repo.activeDeviceDisplayName(), "WHOOP 4.0")
     }

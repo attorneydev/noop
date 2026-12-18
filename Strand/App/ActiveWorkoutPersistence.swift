@@ -99,11 +99,14 @@ enum ActiveWorkoutCaptureCadence {
         return now.timeIntervalSince(lastScoredAt) >= strainRescoreInterval
     }
 
-    /// Whether the snapshot should be written at `now`. `force` covers start, pause/resume and
-    /// background transitions.
-    static func shouldPersist(lastPersistedAt: Date?, now: Date, force: Bool = false) -> Bool {
+    /// Whether a snapshot write should be attempted at `now`. `force` covers the lifecycle checkpoints
+    /// (start, pause/resume and background transitions). `lastScheduledAt` throttles periodic attempts;
+    /// `lastSucceededAt` is tracked separately so a skipped/failed write never counts as a persisted one.
+    static func shouldPersist(lastScheduledAt: Date?, lastSucceededAt: Date?,
+                              now: Date, force: Bool = false) -> Bool {
         if force { return true }
-        guard let lastPersistedAt else { return true }
-        return now.timeIntervalSince(lastPersistedAt) >= persistInterval
+        if let lastScheduledAt, now.timeIntervalSince(lastScheduledAt) < persistInterval { return false }
+        if let lastSucceededAt, now.timeIntervalSince(lastSucceededAt) < persistInterval { return false }
+        return true
     }
 }

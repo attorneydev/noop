@@ -821,17 +821,22 @@ final class IntelligenceEngine: ObservableObject {
     func analyzeRecent(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false,
                        triggerLabel: String? = nil, preserveUnscoredHistory: Bool = false,
                        onPersisted: (() -> Void)? = nil) async {
-        // #899-A: a concurrent pass already holds the lock. A NON-forced idle tick is safe to drop (the
-        // in-flight pass already covers the same window). But a FORCED call is a real update path (a
-        // post-backfill rescore after a sync) , queue one follow-up instead of dropping it.
-        let wasPending = scoringGate.pendingForcedRescore
-        let owned = scoringGate.begin(force: force)
+        let request = ScoringRequestGate.Request(maxDays: maxDays, force: force,
+                                                 preserveUnscoredHistory: preserveUnscoredHistory)
+        // #899-A: a concurrent pass already holds the lock. Only coalesce into it when it covers this
+        // request; otherwise queue a merged follow-up. A forced request always needs a fresh pass.
+        let wasPending = scoringGate.hasPendingFollowUp
+        let owned = scoringGate.begin(request: request)
         guard owned else {
+            let disposition = scoringGate.join(request)
             // Said once per running pass, not per trigger: a pass that holds the lock for hours otherwise
             // turns every post-offload re-score into a silent no-op, and the log shows syncs but no scores.
-            if force, !wasPending, let started = runningPassStart {
+            if disposition == .queuedFollowUp, !wasPending, let started = runningPassStart {
                 let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
                 diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
+            }
+            if let onPersisted {
+                scoringGate.addWaiter(request: request, onPersisted: onPersisted)
             }
             return
         }
@@ -839,19 +844,24 @@ final class IntelligenceEngine: ObservableObject {
         // Even a pass that exits through a gate must release the claim and honor a forced
         // trigger queued while that gate was suspended.
         computing = true
+        if let onPersisted {
+            scoringGate.addWaiter(request: request, onPersisted: onPersisted)
+        }
         _ = await runScoringPassChain(maxDays: maxDays, force: force,
                                       skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
-                                      preserveUnscoredHistory: preserveUnscoredHistory,
-                                      onPersisted: onPersisted)
+                                      preserveUnscoredHistory: preserveUnscoredHistory)
     }
 
-    /// Wait for scoring to really settle: joins an in-flight pass, waits for a queued follow-up, and
-    /// reports whether a pass persisted (and its generation), found nothing changed, was deferred, or failed.
+    /// Wait for scoring to really settle: joins an in-flight pass (queuing a covering follow-up when
+    /// needed), waits for queued follow-up work, and reports whether a pass persisted (and its
+    /// generation), found nothing changed, was deferred, or failed.
     func analyzeRecentAndWait(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false,
                               triggerLabel: String? = nil, preserveUnscoredHistory: Bool = false,
                               onPersisted: (() -> Void)? = nil) async -> ScoringOutcome {
+        let request = ScoringRequestGate.Request(maxDays: maxDays, force: force,
+                                                 preserveUnscoredHistory: preserveUnscoredHistory)
         if scoringGate.computing {
-            return await joinScoringRequest(force: force)
+            return await joinScoringRequest(request: request, onPersisted: onPersisted)
         }
         let runResult = await RescoreBackgroundScheduler.runReporting(
             owesOnDefer: force,
@@ -859,9 +869,8 @@ final class IntelligenceEngine: ObservableObject {
             log: { [weak self] line in self?.diagnosticSink?(line, nil) }
         ) {
             await self.analyzeRecentAndWaitOnce(
-                maxDays: maxDays, force: force, skipIfUnchanged: skipIfUnchanged,
-                triggerLabel: triggerLabel, preserveUnscoredHistory: preserveUnscoredHistory,
-                onPersisted: onPersisted)
+                request: request, skipIfUnchanged: skipIfUnchanged,
+                triggerLabel: triggerLabel, onPersisted: onPersisted)
         }
         if let outcome = ScoringRequestGate.outcomeWhenNotStarted(runResult) { return outcome }
         if case let .ran(outcome) = runResult { return outcome }
@@ -869,75 +878,73 @@ final class IntelligenceEngine: ObservableObject {
     }
 
     /// Runs the pass chain for a caller the scheduler allowed to start; joins if another pass got there first.
-    private func analyzeRecentAndWaitOnce(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
-                                          triggerLabel: String?, preserveUnscoredHistory: Bool,
+    private func analyzeRecentAndWaitOnce(request: ScoringRequestGate.Request,
+                                          skipIfUnchanged: Bool, triggerLabel: String?,
                                           onPersisted: (() -> Void)?) async -> ScoringOutcome {
-        let wasPending = scoringGate.pendingForcedRescore
-        let owned = scoringGate.begin(force: force)
+        let wasPending = scoringGate.hasPendingFollowUp
+        let owned = scoringGate.begin(request: request)
         guard owned else {
-            if force, !wasPending, let started = runningPassStart {
+            let disposition = scoringGate.join(request)
+            if disposition == .queuedFollowUp, !wasPending, let started = runningPassStart {
                 let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
                 diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
             }
-            return await awaitScoringSettlement()
+            return await awaitScoringSettlement(request: request, onPersisted: onPersisted)
         }
         computing = true
-        return await runScoringPassChain(maxDays: maxDays, force: force,
-                                         skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
-                                         preserveUnscoredHistory: preserveUnscoredHistory,
-                                         onPersisted: onPersisted)
-    }
-
-    /// Join an in-flight pass (queuing its follow-up when forced) and wait until the chain settles.
-    private func joinScoringRequest(force: Bool) async -> ScoringOutcome {
-        let wasPending = scoringGate.pendingForcedRescore
-        if force {
-            if !wasPending, let started = runningPassStart {
-                let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
-                diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
-            }
-            scoringGate.queueFollowUp()
+        if let onPersisted {
+            scoringGate.addWaiter(request: request, onPersisted: onPersisted)
         }
-        return await awaitScoringSettlement()
+        return await runScoringPassChain(maxDays: request.maxDays, force: request.force,
+                                         skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
+                                         preserveUnscoredHistory: request.preserveUnscoredHistory)
     }
 
-    private func awaitScoringSettlement() async -> ScoringOutcome {
+    /// Join an in-flight pass (queuing a covering follow-up when needed) and wait until it settles.
+    private func joinScoringRequest(request: ScoringRequestGate.Request,
+                                    onPersisted: (() -> Void)?) async -> ScoringOutcome {
+        let wasPending = scoringGate.hasPendingFollowUp
+        let disposition = scoringGate.join(request)
+        if disposition == .queuedFollowUp, !wasPending, let started = runningPassStart {
+            let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
+            diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
+        }
+        return await awaitScoringSettlement(request: request, onPersisted: onPersisted)
+    }
+
+    private func awaitScoringSettlement(request: ScoringRequestGate.Request,
+                                        onPersisted: (() -> Void)?) async -> ScoringOutcome {
         await withCheckedContinuation { (continuation: CheckedContinuation<ScoringOutcome, Never>) in
-            scoringGate.addWaiter { outcome in continuation.resume(returning: outcome) }
+            scoringGate.addWaiter(request: request, onPersisted: onPersisted,
+                                  handler: { outcome in continuation.resume(returning: outcome) })
         }
     }
 
     /// Run one pass and any queued follow-up without dropping `computing` between them.
     private func runScoringPassChain(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
-                                     triggerLabel: String?, preserveUnscoredHistory: Bool,
-                                     onPersisted: (() -> Void)?) async -> ScoringOutcome {
+                                     triggerLabel: String?, preserveUnscoredHistory: Bool) async -> ScoringOutcome {
         var passMaxDays = maxDays
         var passForce = force
         var passSkipIfUnchanged = skipIfUnchanged
         var passTriggerLabel = triggerLabel
         var passPreserveUnscoredHistory = preserveUnscoredHistory
-        var passOnPersisted = onPersisted
         while true {
             runningPassStart = DispatchTime.now().uptimeNanoseconds
             runningPassDays = passMaxDays
             let result = await analyzeRecentPass(maxDays: passMaxDays, force: passForce,
                                                  skipIfUnchanged: passSkipIfUnchanged,
                                                  triggerLabel: passTriggerLabel,
-                                                 preserveUnscoredHistory: passPreserveUnscoredHistory,
-                                                 onPersisted: passOnPersisted)
-            let completion = scoringGate.completePass(result)
+                                                 preserveUnscoredHistory: passPreserveUnscoredHistory)
+            let completion = scoringGate.completePass(
+                result, notifyPersisted: result == .scored && !Task.isCancelled)
             if scoringGeneration != scoringGate.generation { scoringGeneration = scoringGate.generation }
             switch completion {
-            case .runFollowUp:
-                // A forced update queued during the upgrade repair owes a normal recent pass,
-                // not another full-history repair (#2606).
-                let followUpDays = passPreserveUnscoredHistory ? 21 : passMaxDays
-                passMaxDays = followUpDays
-                passForce = true
+            case let .runFollowUp(followUp):
+                passMaxDays = followUp.maxDays
+                passForce = followUp.force
                 passSkipIfUnchanged = false
                 passTriggerLabel = nil
-                passPreserveUnscoredHistory = false
-                passOnPersisted = nil
+                passPreserveUnscoredHistory = followUp.preserveUnscoredHistory
             case let .settled(outcome):
                 computing = false
                 runningPassStart = nil
@@ -949,8 +956,7 @@ final class IntelligenceEngine: ObservableObject {
 
     /// One scoring pass body; locking, joins and follow-up queueing live in `ScoringRequestGate`.
     private func analyzeRecentPass(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
-                                   triggerLabel: String?, preserveUnscoredHistory: Bool,
-                                   onPersisted: (() -> Void)?) async -> ScoringRequestGate.PassResult {
+                                   triggerLabel: String?, preserveUnscoredHistory: Bool) async -> ScoringRequestGate.PassResult {
         guard let store = await repo.storeHandle() else {
             note = String(localized: "No on-device store yet.")
             return .failed
@@ -3209,8 +3215,8 @@ final class IntelligenceEngine: ObservableObject {
                             + "was running, so the mark stays and another pass will run (#1681)", nil)
         }
         // New-data debt does not invalidate the repair writes that just succeeded (#2606).
-        // Cancellation and persistence failures still leave the repair flags unset.
-        if !Task.isCancelled { onPersisted?() }
+        // Cancellation and persistence failures still leave the repair flags unset; the gate calls
+        // every satisfied waiter's onPersisted only after a scored, non-cancelled pass.
         return .scored
     }
 

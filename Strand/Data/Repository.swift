@@ -991,7 +991,6 @@ final class Repository: ObservableObject {
     /// newer one. Each call captures the token at entry and only publishes if it is still the latest. Not
     /// Not @Published (pure ordering, never drives the UI); race-free since Repository is @MainActor.
     private var refreshGate = RepositoryRefreshGate()
-    private var nextRefreshWaiterID = 0
     private var refreshWaiters: [Int: CheckedContinuation<Int, Never>] = [:]
 
     /// #849: the `refreshSeq` value at which Today last ran its heavy history-wide reload (the ~40 reads +
@@ -1068,16 +1067,18 @@ final class Repository: ObservableObject {
     /// silently; concurrent callers all receive the same winning generation. An unchanged winning
     /// refresh returns the still-current generation without bumping it.
     func refreshAndWait() async -> Int {
-        let id = nextRefreshWaiterID
-        nextRefreshWaiterID += 1
-        Task { @MainActor in await self.refreshCore(days: 4000) }
+        // Claim the token synchronously so an older in-flight refresh finishing before our task starts
+        // cannot drain this waiter with stale data.
+        let token = refreshGate.begin()
+        let waiterID = refreshGate.addWaiter(minToken: token)
         return await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
-            refreshWaiters[id] = continuation
+            refreshWaiters[waiterID] = continuation
+            Task { @MainActor in await self.refreshCore(days: 4000, claimedToken: token) }
         }
     }
 
-    private func refreshCore(days nDays: Int) async {
-        let token = refreshGate.begin()
+    private func refreshCore(days nDays: Int, claimedToken: Int? = nil) async {
+        let token = claimedToken ?? refreshGate.begin()
         defer { finishRefresh(token: token) }
         readCacheEpoch += 1
         rawReadIdsCache = nil
@@ -1211,14 +1212,12 @@ final class Repository: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Settle the latest refresh token: resume every waiting caller with the winning generation. A
-    /// superseded token's finish returns nil and leaves waiters for the newer token.
+    /// Settle the latest refresh token: resume every waiter whose minimum token it satisfies with the
+    /// winning generation. A superseded token's finish returns nil and leaves waiters for the newer token.
     private func finishRefresh(token: Int) {
-        guard let generation = refreshGate.finish(token: token) else { return }
-        let waiters = refreshWaiters
-        refreshWaiters.removeAll()
-        for (_, continuation) in waiters {
-            continuation.resume(returning: generation)
+        guard let settlement = refreshGate.finish(token: token) else { return }
+        for id in settlement.waiterIDs {
+            refreshWaiters.removeValue(forKey: id)?.resume(returning: settlement.generation)
         }
     }
 

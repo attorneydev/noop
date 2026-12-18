@@ -177,17 +177,26 @@ final class ActiveWorkoutCaptureTests: XCTestCase {
 
     func testPersistThrottleDecisionIsPure() {
         let t0 = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(lastPersistedAt: nil, now: t0))
         XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(
-            lastPersistedAt: nil, now: t0, force: false))
+            lastScheduledAt: nil, lastSucceededAt: nil, now: t0))
+        XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(
+            lastScheduledAt: nil, lastSucceededAt: nil, now: t0, force: false))
         XCTAssertFalse(ActiveWorkoutCaptureCadence.shouldPersist(
-            lastPersistedAt: t0, now: t0.addingTimeInterval(9.999)))
+            lastScheduledAt: t0, lastSucceededAt: t0, now: t0.addingTimeInterval(9.999)))
         XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(
-            lastPersistedAt: t0, now: t0.addingTimeInterval(10)))
+            lastScheduledAt: t0, lastSucceededAt: t0, now: t0.addingTimeInterval(10)))
         XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(
-            lastPersistedAt: t0, now: t0.addingTimeInterval(1), force: true))
+            lastScheduledAt: t0, lastSucceededAt: t0, now: t0.addingTimeInterval(1), force: true))
         XCTAssertFalse(ActiveWorkoutCaptureCadence.shouldPersist(
-            lastPersistedAt: t0.addingTimeInterval(20), now: t0.addingTimeInterval(5)))
+            lastScheduledAt: t0.addingTimeInterval(20), lastSucceededAt: t0.addingTimeInterval(20),
+            now: t0.addingTimeInterval(5)))
+        // A scheduled write that has not succeeded does not count as a successful checkpoint; a
+        // recent success still blocks even when the last schedule attempt was longer ago.
+        XCTAssertTrue(ActiveWorkoutCaptureCadence.shouldPersist(
+            lastScheduledAt: t0, lastSucceededAt: nil, now: t0.addingTimeInterval(10)))
+        XCTAssertFalse(ActiveWorkoutCaptureCadence.shouldPersist(
+            lastScheduledAt: t0, lastSucceededAt: t0.addingTimeInterval(5),
+            now: t0.addingTimeInterval(12)))
     }
 
     func testStrainRescoreThrottleDecisionIsPure() {
