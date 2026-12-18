@@ -75,6 +75,11 @@ struct WorkoutsView: View {
     /// rows. Empty until loaded / when there's no daily-calorie data (the heatmap then hides itself).
     @State private var dailyKcal: [String: Double] = [:]
 
+    // Revision bumped on every `allRows` assignment so the derived-rows memo rebuilds after local
+    // reloads/edits too, not only when the repository's refresh sequence changes.
+    @State private var allRowsRevision = 0
+    @State private var derivedCache = DerivedRowsCache()
+
     /// Local `yyyy-MM-dd` formatter for the heatmap's day keys + "today" anchor (matches the stored keys).
     private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -169,14 +174,13 @@ struct WorkoutsView: View {
     }
 
     var body: some View {
-        // Compute the windowed (unscoped) rows ONCE per body evaluation and thread them into both the
-        // session list below AND the HR-recovery trend `.task(id:)` further down this modifier chain.
-        // SwiftUI re-runs `body` on hover/animation/1Hz HR ticks; `sessions(for:)` was independently
-        // re-derived by `windowRows` here AND by `recoveryTrendRows` (via `recoveryTrendInputKey`, read on
-        // every body pass as the `.task(id:)` argument) — the same unscoped filter run twice per pass.
-        let resolved = effectiveRange
-        let unscopedRows = sessions(for: resolved)
-        let trendRows = recoveryTrendRows(from: unscopedRows)
+        // Reuse the derived rows across body passes: SwiftUI re-runs `body` on unrelated Repository
+        // publications and animations, and re-filtering/sorting the loaded history each time dropped
+        // frames on large imports. The memo is keyed on the cheap row identity + range/filter/scope, so
+        // it rebuilds once when any input actually changes.
+        let derivedRows = derived
+        let resolved = derivedRows.resolvedRange
+        let trendRows = derivedRows.trendRows
         return ScreenScaffold(title: "Workouts", subtitle: "Every session, threaded together.",
                        onRefresh: { await repo.refresh() },
                        // PERF: the column ends in the full "All Sessions" log (the breakdown grid, the
@@ -197,15 +201,12 @@ struct WorkoutsView: View {
                     }
                 }
             } else {
-                // Compute the per-sport groups ONCE per body evaluation, then thread them into every
-                // section — same idea as `unscopedRows` above, applied to the rest of the fan-out
-                // (rows → sportGroups → …) that used to rebuild several times per render.
                 // Current / Archived applies to what the LIST and its summaries show. `unscopedRows`
                 // itself stays unscoped so the HR-recovery trend and the auto-widen probe keep seeing the
                 // whole window.
-                let windowRows = Self.scopedRows(unscopedRows, scope: scope)
-                let groups = sportGroups(from: windowRows)
-                let zonesSummary = WorkoutZones.summary(from: windowRows)
+                let windowRows = derivedRows.windowRows
+                let groups = derivedRows.groups
+                let zonesSummary = derivedRows.zonesSummary
 
                 workoutActionRow
                 scopeBar
@@ -214,7 +215,7 @@ struct WorkoutsView: View {
                 effortHero(rows: windowRows, effectiveRange: resolved, groups: groups)
                 summarySection(rows: windowRows, effectiveRange: resolved, groups: groups)
                 heatmapSection()
-                breakdownSection(groups: groups, rows: windowRows)
+                breakdownSection(groups: groups, zoneSummaries: derivedRows.zoneSummariesBySport)
                 if let z = zonesSummary {
                     zonesSection(z, totalSessions: windowRows.count)
                 }
@@ -227,6 +228,7 @@ struct WorkoutsView: View {
             // #797: read only the currently-loaded window (bounded on first paint), not the whole history.
             let r = await repo.workoutRows(days: loadedWindowDays ?? 4000)
             allRows = r
+            allRowsRevision += 1
             let wasLoaded = loaded
             loaded = true
             if !wasLoaded {
@@ -256,7 +258,7 @@ struct WorkoutsView: View {
         .onChange(of: range) { newRange in
             Task { await expandWindowIfNeeded(for: newRange == .all ? .all : effectiveRange) }
         }
-        .task(id: recoveryTrendInputKey(rows: trendRows)) {
+        .task(id: recoveryTrendTaskID(derived: derivedRows)) {
             await loadRecoveryTrend(rows: trendRows)
         }
         .sheet(item: $sheet) { target in
@@ -321,25 +323,107 @@ struct WorkoutsView: View {
     /// (`effectiveRange`) still covers a now-empty window.
     private func reload() async {
         allRows = await repo.workoutRows(days: loadedWindowDays ?? 4000)
+        allRowsRevision += 1
+    }
+
+    // MARK: - Derived rows cache
+
+    private struct DerivedRows {
+        let resolvedRange: Range
+        let trendRows: [WorkoutRow]
+        let windowRows: [WorkoutRow]
+        let groups: [SportGroup]
+        let zonesSummary: WorkoutZones.Summary?
+        let zoneSummariesBySport: [String: WorkoutZones.Summary]
+        let availableSports: [String]
+        let latestTs: Int?
+    }
+
+    private struct DerivedRowsKey: Equatable {
+        let allRowsRevision: Int
+        let rowCount: Int
+        let firstStartTs: Int?
+        let lastStartTs: Int?
+        let range: Range
+        let filter: WorkoutFilter
+        let scope: Scope
+    }
+
+    /// Reference-type memo that deliberately does not publish: redraws of unrelated updates reuse the
+    /// previously filtered/sorted rows without scheduling another body pass.
+    @MainActor private final class DerivedRowsCache {
+        private var key: DerivedRowsKey?
+        private var value: DerivedRows?
+
+        func get(key next: DerivedRowsKey, build: () -> DerivedRows) -> DerivedRows {
+            if key == next, let value { return value }
+            let result = build()
+            key = next
+            value = result
+            return result
+        }
+    }
+
+    private var derived: DerivedRows {
+        let key = DerivedRowsKey(
+            allRowsRevision: allRowsRevision,
+            rowCount: allRows.count,
+            firstStartTs: allRows.first?.startTs,
+            lastStartTs: allRows.last?.startTs,
+            range: range,
+            filter: filter,
+            scope: scope)
+        return derivedCache.get(key: key) {
+            let last = allRows.map(\.startTs).max()
+            let activeFilter = filter
+            let resolved = Self.resolvedRange(rows: allRows, latestTs: last,
+                                              selected: range, filter: activeFilter)
+            let unscoped = Self.sessions(rows: allRows, latestTs: last,
+                                         range: resolved, filter: activeFilter)
+            let trend = Self.recoveryTrendRows(from: unscoped, latestTs: last)
+            let window = Self.scopedRows(unscoped, scope: scope)
+            return DerivedRows(
+                resolvedRange: resolved,
+                trendRows: trend,
+                windowRows: window,
+                groups: Self.sportGroups(from: window),
+                zonesSummary: WorkoutZones.summary(from: window),
+                zoneSummariesBySport: Self.zoneSummariesBySport(from: window),
+                availableSports: Self.availableSports(from: allRows),
+                latestTs: last)
+        }
+    }
+
+    private struct RecoveryTrendTaskID: Equatable {
+        let refreshSeq: Int
+        let hrMax: Int
+        let allRowsRevision: Int
+        let rowCount: Int
+        let newestStartTs: Int?
+        let resolvedRange: Range
+        let filter: WorkoutFilter
+    }
+
+    private func recoveryTrendTaskID(derived: DerivedRows) -> RecoveryTrendTaskID {
+        RecoveryTrendTaskID(
+            refreshSeq: repo.refreshSeq,
+            hrMax: profile.hrMax,
+            allRowsRevision: allRowsRevision,
+            rowCount: allRows.count,
+            newestStartTs: derived.latestTs,
+            resolvedRange: derived.resolvedRange,
+            filter: filter)
     }
 
     // MARK: - Heart-rate recovery trend (#516)
 
-    /// Apply the screen's 90-day cap to the already-`sessions(for:)`-filtered `unscopedRows` `body`
-    /// computes once. PERF: this used to re-derive `sessions(for: effectiveRange)` from scratch (the SAME
-    /// unscoped filter `body`'s `windowRows` already ran), so a body pass — routinely once per second on
-    /// a ~1 Hz HR tick before the `WorkoutStartControl` isolation above — filtered `allRows` twice.
-    /// Reusing the caller's rows removes the second pass; taking them as a parameter (rather than a
-    /// computed property reading `effectiveRange` again) is what makes the reuse possible.
-    private func recoveryTrendRows(from unscopedRows: [WorkoutRow]) -> [WorkoutRow] {
+    /// Apply the screen's 90-day cap to the already-filtered `unscopedRows` and sort oldest-first. Pure
+    /// and reused by the derived-rows memo; taking `latestTs` explicitly keeps the window anchor tied to
+    /// the full loaded list rather than the filtered set.
+    nonisolated static func recoveryTrendRows(from unscopedRows: [WorkoutRow], latestTs: Int?) -> [WorkoutRow] {
         guard let last = latestTs else { return [] }
         let cutoff = last - 90 * 86_400
         return unscopedRows.filter { $0.startTs >= cutoff }.sorted { $0.startTs < $1.startTs }
-    }
-
-    /// Stable task identity: changing the range/filter/rows or HRmax cancels and rebuilds the trend.
-    private func recoveryTrendInputKey(rows: [WorkoutRow]) -> String {
-        "\(repo.refreshSeq)|\(profile.hrMax)|" + rows.map { "\($0.startTs):\($0.endTs)" }.joined(separator: ",")
     }
 
     private var recoveryTrendCaption: String {
@@ -406,6 +490,7 @@ struct WorkoutsView: View {
         if let pickedDays = picked.days, pickedDays <= (loadedWindowDays ?? 0) { return }
         loadedWindowDays = nil
         allRows = await repo.workoutRows(days: 4000)
+        allRowsRevision += 1
     }
 
     // MARK: - Post-log activity-cost note (#439)
@@ -636,19 +721,12 @@ struct WorkoutsView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The latest session start (anchors every window — windows are relative to the
-    /// most recent session, not "now", so an old log still resolves).
-    private var latestTs: Int? { allRows.map(\.startTs).max() }
-
     /// The active filter (#64), composed once. Sport / source / search all apply AFTER the window cut,
     /// so the effort hero, tiles, breakdown, zones and list all read one filtered set.
     private var filter: WorkoutFilter {
         WorkoutFilter(sport: sportFilter, sourceClass: sourceFilter, search: searchText)
     }
 
-    /// Sessions inside a given range, RELATIVE TO THE LATEST session, then passed through the active
-    /// filter. `.all` = all. The window anchor (`latestTs`) is the newest of ALL loaded rows so the
-    /// window doesn't shift when a filter narrows the set.
     /// Which slice of the history the list is showing.
     ///
     /// A VIEW split, never a delete. Archived rows stay in the database untouched and are one tap away,
@@ -691,37 +769,49 @@ struct WorkoutsView: View {
         return rows.filter { scope == .current ? newest.contains(key($0)) : !newest.contains(key($0)) }
     }
 
-    private func sessions(for r: Range) -> [WorkoutRow] {
+    /// Sessions inside a given range, RELATIVE TO THE LATEST session, then passed through the active
+    /// filter. `.all` = all. The window anchor (`latestTs`) is the newest of ALL loaded rows so the
+    /// window doesn't shift when a filter narrows the set. Deliberately NOT scoped: this feeds the
+    /// HR-recovery trend (a 90-day analysis) and the auto-widen probe as well as the list, and cutting
+    /// those to the ten most recent sessions would quietly change what they measure. The Current/Archived
+    /// split is applied to the LIST rows only.
+    nonisolated static func sessions(rows: [WorkoutRow], latestTs: Int?, range r: Range,
+                                     filter: WorkoutFilter) -> [WorkoutRow] {
         let windowed: [WorkoutRow]
         if let days = r.days {
             guard let last = latestTs else { return [] }
             let cutoff = last - days * 86_400
-            windowed = allRows.filter { $0.startTs >= cutoff }
+            windowed = rows.filter { $0.startTs >= cutoff }
         } else {
-            windowed = allRows
+            windowed = rows
         }
-        // Deliberately NOT scoped. This feeds the HR-recovery trend (a 90-day analysis) and the
-        // auto-widen probe as well as the list, and cutting those to the ten most recent sessions would
-        // quietly change what they measure. The Current/Archived split is applied to the LIST rows only.
         return filter.apply(windowed)
     }
 
     /// The set of displayed-sport names present across ALL loaded rows, for the sport-filter menu.
     /// Ordered by frequency (desc) so the common sports sit at the top.
-    private var availableSports: [String] {
+    nonisolated static func availableSports(from rows: [WorkoutRow]) -> [String] {
         var counts: [String: Int] = [:]
-        for r in allRows { counts[WorkoutSource.displaySport(r.sport), default: 0] += 1 }
+        for r in rows { counts[WorkoutSource.displaySport(r.sport), default: 0] += 1 }
         return counts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
     }
+
+    private var availableSports: [String] { derived.availableSports }
 
     /// The range actually shown: the SELECTED range when it holds ≥1 session, else
     /// the smallest LARGER range that does — so switching ranges stays visibly
     /// distinct and only an empty window widens.
-    private var effectiveRange: Range {
-        guard !allRows.isEmpty else { return range }
-        for r in range.widening where !sessions(for: r).isEmpty { return r }
+    nonisolated static func resolvedRange(rows: [WorkoutRow], latestTs: Int?, selected: Range,
+                                          filter: WorkoutFilter) -> Range {
+        guard !rows.isEmpty else { return selected }
+        for r in selected.widening
+        where !Self.sessions(rows: rows, latestTs: latestTs, range: r, filter: filter).isEmpty {
+            return r
+        }
         return .all
     }
+
+    private var effectiveRange: Range { derived.resolvedRange }
 
     /// "N sessions · <range>" near the control, flagging an auto-widen. Appends "· filtered" (#64) when a
     /// sport/source/search filter is narrowing the list. Takes the already-resolved range / windowed rows
@@ -1049,7 +1139,8 @@ struct WorkoutsView: View {
 
     // MARK: - Activity breakdown (per-sport NoopCards, identical layout)
 
-    private func breakdownSection(groups: [SportGroup], rows: [WorkoutRow]) -> some View {
+    private func breakdownSection(groups: [SportGroup],
+                                  zoneSummaries: [String: WorkoutZones.Summary]) -> some View {
         VStack(alignment: .leading, spacing: NoopMetrics.gap) {
             SectionHeader("Activity Breakdown",
                           overline: "By sport",
@@ -1059,7 +1150,7 @@ struct WorkoutsView: View {
             LazyVGrid(columns: breakdownColumns, alignment: .leading, spacing: NoopMetrics.gap) {
                 ForEach(groups) { g in
                     // This sport's own sessions, so the card can carry an HR-zone mini-bar.
-                    sportCard(g, zones: WorkoutZones.summary(from: rows.filter { WorkoutSource.sportKey($0.sport) == WorkoutSource.sportKey(g.sport) }))
+                    sportCard(g, zones: zoneSummaries[WorkoutSource.sportKey(g.sport)])
                 }
             }
         }
@@ -1714,8 +1805,8 @@ struct WorkoutsView: View {
     }
 
     /// Sessions grouped by sport, ordered by count (desc), then total time.
-    /// Takes the already-windowed rows so `body` builds the groups exactly once.
-    private func sportGroups(from rows: [WorkoutRow]) -> [SportGroup] {
+    /// Takes the already-windowed rows so the memo builds the groups exactly once per input change.
+    nonisolated private static func sportGroups(from rows: [WorkoutRow]) -> [SportGroup] {
         // Netto: grouped by `sportKey` (so "Weightlifting" and "weightlifting" are one sport), labelled by the first row seen.
         var bySport: [String: (sport: String, count: Int, time: Double, kcal: Double)] = [:]
         for r in NettoWeekCounts.dedupedSessions(rows) {   // same overlap rule as the Today header
@@ -1731,6 +1822,23 @@ struct WorkoutsView: View {
             .sorted { ($0.count, $0.totalTimeS) > ($1.count, $1.totalTimeS) }
     }
 
+    /// Per-sport HR-zone summaries for the breakdown cards, computed once per derived-rows build instead
+    /// of re-filtering the window rows for every card. Rows keep their relative order within each sport
+    /// so the duration-weighted totals stay byte-identical.
+    nonisolated private static func zoneSummariesBySport(from rows: [WorkoutRow]) -> [String: WorkoutZones.Summary] {
+        var grouped: [String: [WorkoutRow]] = [:]
+        for r in rows {
+            grouped[WorkoutSource.sportKey(r.sport), default: []].append(r)
+        }
+        var out: [String: WorkoutZones.Summary] = [:]
+        for (key, sportRows) in grouped {
+            if let summary = WorkoutZones.summary(from: sportRows) {
+                out[key] = summary
+            }
+        }
+        return out
+    }
+
     /// The most-frequent sport (modal), derived from the already-built groups.
     private func modalSport(from groups: [SportGroup]) -> (sport: String, count: Int) {
         guard let top = groups.first else { return ("–", 0) }
@@ -1739,7 +1847,7 @@ struct WorkoutsView: View {
 
     // MARK: - Range model
 
-    private enum Range: CaseIterable, Hashable {
+    enum Range: CaseIterable, Hashable {
         case week, month, quarter, year, all
         var label: String {
             switch self {

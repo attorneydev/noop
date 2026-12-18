@@ -165,9 +165,24 @@ struct EffortDetailView: View {
         week = out
     }
 
+    /// One reused `HH:mm` formatter for every activity row's window label instead of allocating a
+    /// `DateFormatter` per workout. Same fixed pattern and locale behavior as the old per-call one.
+    private static let windowFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    /// "HH:mm–HH:mm" window for one workout row, formatted by a caller-supplied formatter so the
+    /// production path reuses `windowFormatter` and tests can pin locale behavior.
+    nonisolated static func windowText(_ r: WorkoutRow, using formatter: DateFormatter) -> String {
+        let start = formatter.string(from: Date(timeIntervalSince1970: Double(r.startTs)))
+        let end = formatter.string(from: Date(timeIntervalSince1970: Double(r.endTs)))
+        return "\(start)\u{2013}\(end)"
+    }
+
     private static func windowText(_ r: WorkoutRow) -> String {
-        let f = DateFormatter(); f.dateFormat = "HH:mm"
-        return "\(f.string(from: Date(timeIntervalSince1970: Double(r.startTs))))\u{2013}\(f.string(from: Date(timeIntervalSince1970: Double(r.endTs))))"
+        windowText(r, using: windowFormatter)
     }
 
     // MARK: Week cards
