@@ -32,8 +32,8 @@ public enum NettoWorkoutCandidates {
     ///   - windows: 5-minute windows; those `NettoBurn.isHeatCandidate` flags are masked, the same resolver
     ///     the Energy screen uses, so the two can never disagree about a sauna.
     ///   - extraMasked: further spans (the user's confirmed heat) masked the same way.
-    ///   - savedSpans: saved workouts. Their heart rate is masked here instead of handing them to the detector,
-    ///     which drops a WHOLE merged span that overlaps any saved one and so hides an adjacent real session.
+    ///   - savedSpans: saved workouts. Their samples are skipped and each ends the current run, so no dip or
+    ///     merge bridge can cross one; any candidate that still overlaps a saved span is dropped.
     public static func detect(hr: [(ts: Int, bpm: Int)], restingBpm: Int, hrMax: Int?, windows: [NettoWindow],
                               extraMasked: [NettoSpan] = [], savedSpans: [SavedWorkoutSpan] = []) -> [DetectedWorkout] {
         let floor = floorBpm(restingBpm: restingBpm, hrMax: hrMax)
@@ -42,11 +42,19 @@ public enum NettoWorkoutCandidates {
         let heatSpans = windows.filter(NettoBurn.isHeatCandidate).map { NettoSpan(start: $0.start, end: $0.start + NettoBurn.windowSeconds) }
             + extraMasked
         let masked = NettoHeatVisits.group(heatSpans).map { (lo: $0.start, hi: $0.end + postHeatSeconds) }
-            + savedSpans.map { (lo: $0.startSec, hi: $0.endSec) }
+        let saved = savedSpans.filter { $0.endSec > $0.startSec }
         var segments: [[(ts: Int, bpm: Int)]] = []
         var cur: [(ts: Int, bpm: Int)] = []
         for s in hr.sorted(by: { $0.ts < $1.ts }) {
-            if let l = cur.last, s.ts - l.ts > splitGapSeconds { segments.append(cur); cur = [] }
+            // Saved intervals terminate the run; their samples are skipped.
+            if saved.contains(where: { s.ts >= $0.startSec && s.ts < $0.endSec }) {
+                if !cur.isEmpty { segments.append(cur); cur = [] }
+                continue
+            }
+            if let l = cur.last, s.ts - l.ts > splitGapSeconds
+                || saved.contains(where: { l.ts < $0.endSec && $0.startSec < s.ts }) {
+                segments.append(cur); cur = []
+            }
             let hot = masked.contains { s.ts >= $0.lo && s.ts < $0.hi }
             cur.append((s.ts, hot ? floor - 1 : s.bpm))
         }
@@ -56,7 +64,10 @@ public enum NettoWorkoutCandidates {
             AutoWorkoutDetector.detect(hr: $0, restingBpm: floor - AutoWorkoutDetector.elevatedMarginBPM,
                                        savedSpans: [])
         }
-        return rank(found, floorBpm: floor)
+        let kept = found.filter { w in
+            !saved.contains { w.startSec < $0.endSec && $0.startSec < w.endSec }
+        }
+        return rank(kept, floorBpm: floor)
     }
 
     /// Largest `(avg HR - floor) x minutes` first; ties go to the newer window.
