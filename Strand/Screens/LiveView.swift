@@ -101,6 +101,7 @@ struct LiveView: View {
     /// active. Auto-opens when a workout begins; closing just hides it (the workout keeps recording).
     @State private var showLiveWorkout = false
     @State private var showStartSport = false
+    @State private var pendingStartSport: String?
     @State private var confirmingEndWorkout = false
 
     /// Manual HRV snapshot (#127) — presents the "Take an HRV reading" screen as a sheet. Entry sits in
@@ -176,10 +177,10 @@ struct LiveView: View {
                 .environmentObject(model)
                 .environmentObject(live)
         }
-        // Pick a named sport before starting (#519) — the live workout view then opens
-        // off the activeWorkout change above, so no extra navigation is needed here.
-        .workoutSelectionCover(isPresented: $showStartSport) {
-            StartWorkoutSheet { name in model.startWorkout(sport: name) }
+        // Pick a named sport before starting (#519); start after the picker cover is gone so the
+        // live workout sheet cannot race the dismissing cover.
+        .workoutSelectionCover(isPresented: $showStartSport, onDismiss: startPendingWorkout) {
+            StartWorkoutSheet { name in pendingStartSport = name }
         }
         // Manual HRV snapshot (#127) — a still, seated 60s R-R reading.
         .sheet(isPresented: $showHRVSnapshot) {
@@ -399,7 +400,11 @@ struct LiveView: View {
         }
     }
 
+    @ViewBuilder
     private func activeWorkoutCard(_ w: AppModel.ActiveWorkout) -> some View {
+        #if os(iOS)
+        compactActiveWorkoutCard(w)
+        #else
         card {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
@@ -407,8 +412,7 @@ struct LiveView: View {
                     // "RECORDING" is a factual claim, and while paused nothing IS being recorded — the
                     // sample capture drops every reading. So the label swaps rather than gaining a tag
                     // beside it, which would leave the card asserting both at once. Reuses the "Paused"
-                    // string #1533 already localized. (The Today card says "IN PROGRESS", which stays
-                    // true while paused, so it keeps its label and takes the tag instead.)
+                    // string #1533 already localized.
                     Text(w.isPaused ? "Paused" : "RECORDING WORKOUT").font(StrandFont.overline)
                         .tracking(StrandFont.overlineTracking)
                         .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
@@ -423,9 +427,7 @@ struct LiveView: View {
                 // Live HR / avg / peak / effort — the leaf owns LiveState + the active workout so the
                 // 1 Hz stat refresh re-renders only these tiles, plus a liquid effort tube under them.
                 ActiveWorkoutLive(workout: w, effortScale: effortScale)
-                // The card used to offer End and nothing else, so the only IRREVERSIBLE control was the
-                // one reachable without opening the live view, while Pause — the reversible one — was
-                // not. Pause/Resume is one toggle (a paused session has exactly one sensible action), and
+                // Pause/Resume is one toggle (a paused session has exactly one sensible action), and
                 // End moves to its own row so a destructive tap is not adjacent to a routine one.
                 HStack(spacing: NoopMetrics.rowSpacing) {
                     NoopButton(w.isPaused ? "Resume" : "Pause",
@@ -445,7 +447,39 @@ struct LiveView: View {
                 }
             }
         }
+        #endif
     }
+
+    #if os(iOS)
+    private func compactActiveWorkoutCard(_ w: AppModel.ActiveWorkout) -> some View {
+        card {
+            VStack(alignment: .leading, spacing: NoopMetrics.rowSpacing) {
+                HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space2) {
+                    Text(w.sport)
+                        .font(StrandFont.headline)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: NoopMetrics.space2)
+                    Text(w.isPaused ? "Paused" : "Recording")
+                        .font(StrandFont.overline)
+                        .tracking(StrandFont.overlineTracking)
+                        .foregroundStyle(w.isPaused ? StrandPalette.textSecondary : StrandPalette.metricRose)
+                }
+                HStack(spacing: NoopMetrics.rowSpacing) {
+                    NoopButton(w.isPaused ? "Resume" : "Pause",
+                               systemImage: w.isPaused ? "play.fill" : "pause.fill",
+                               kind: .secondary, fullWidth: true) {
+                        model.toggleWorkoutPause()
+                    }
+                    NoopButton("Open workout", systemImage: "rectangle.expand.vertical",
+                               kind: .secondary, fullWidth: true) {
+                        showLiveWorkout = true
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     private func workoutSavedRow(_ row: WorkoutRow) -> some View {
         let mins = Int((row.durationS ?? 0) / 60)
@@ -785,6 +819,17 @@ struct LiveView: View {
         guard router.presentActiveWorkout else { return }
         router.presentActiveWorkout = false
         if model.activeWorkout != nil { showLiveWorkout = true }
+    }
+
+    private func startPendingWorkout() {
+        guard let name = pendingStartSport else { return }
+        pendingStartSport = nil
+        guard model.activeWorkout == nil else {
+            showLiveWorkout = true
+            return
+        }
+        model.startWorkout(sport: name)
+        showLiveWorkout = true
     }
 
     /// A fresh bond/connection landed while the Live tab is up: re-arm the BLE stream (Apple re-sends
@@ -1214,6 +1259,7 @@ private struct LiveSignalTrustRail: View {
     }
 }
 
+#if os(macOS)
 /// The active-workout live stats (HR / avg / peak / effort) + a liquid effort tube. Owns LiveState +
 /// AppModel so the 1 Hz HR/effort refresh re-renders only this block.
 private struct ActiveWorkoutLive: View {
@@ -1250,6 +1296,7 @@ private struct ActiveWorkoutLive: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+#endif
 
 /// The strap log + export controls + Test Centre link. Wrapped in the liquid frosted card style.
 ///

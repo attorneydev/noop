@@ -754,7 +754,7 @@ struct LiquidTodayView: View {
     /// BETA live-session entry; the live-session screens and `.liveSessionCover` stay in the tree.
     private var workoutStartRow: some View {
         VStack(spacing: 8) {
-            WorkoutStartControl()
+            WorkoutStartControl(hidesWhileActive: true)
         }
     }
 
@@ -1794,7 +1794,7 @@ struct LiquidTodayView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            NoopButton("Add activity", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
+            NoopButton("Log past workout", systemImage: "plus", kind: .secondary, fullWidth: true) { showAddWorkout = true }
         }
     }
 
