@@ -35,6 +35,19 @@ final class HealthKitBridge: ObservableObject {
     /// Without this, a strap offload finishing during the foreground read/write pass was deferred until
     /// the next app open even though the newly-banked rows were already available locally.
     private var writeBackPending = false
+    /// Result handed to `syncAndWait` callers that joined the currently running full sync pass.
+    private struct SyncPassResult {
+        let outcome: HealthSyncOutcome
+        let repositoryPublished: Bool
+    }
+    /// Waiters from `syncAndWait` that joined the in-flight full sync rather than returning false.
+    private var syncWaiters: [CheckedContinuation<SyncPassResult, Never>] = []
+    /// Waiters for a non-sync pass (write-back / cleanup) to release `syncing` so they can start a sync.
+    private var passEndWaiters: [CheckedContinuation<Void, Never>] = []
+    /// True only while `syncing` is owned by a full read/write sync pass (so `syncAndWait` can join it).
+    private var syncingFullPass = false
+    /// Outcome of the full sync pass currently owning `syncing`, captured before `finishHealthPass`.
+    private var inFlightSyncResult: SyncPassResult?
     /// Set when an observer wake needs one more sync after the pass that owns the bridge finishes;
     /// a burst of wakes during that pass collapses into a single follow-up pass.
     private var observerSyncPending = false
@@ -499,23 +512,68 @@ final class HealthKitBridge: ObservableObject {
             writeBackPending = true
             return false
         }
+        let result = await runOwnedSync(days: days, publishRepository: false)
+        return result.outcome == .imported || result.outcome == .unchanged
+    }
+
+    /// Awaitable sync that joins an in-flight full sync instead of returning false immediately. Resumes
+    /// after the pass (and, when it imported data, the repository publication that follows) finishes.
+    func syncAndWait(days: Int = 30) async -> HealthSyncOutcome {
+        while true {
+            guard auth == .authorized else { return .notAuthorized }
+            if syncing {
+                if syncingFullPass {
+                    let result = await withCheckedContinuation { (continuation: CheckedContinuation<SyncPassResult, Never>) in
+                        syncWaiters.append(continuation)
+                    }
+                    return await publishAndReturn(result)
+                }
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    passEndWaiters.append(continuation)
+                }
+                continue
+            }
+            let result = await runOwnedSync(days: days, publishRepository: true)
+            return result.outcome
+        }
+    }
+
+    /// Ensure a sync that joined an older `sync` (which does not publish) still hands the caller a
+    /// published repository snapshot before returning `.imported`.
+    private func publishAndReturn(_ result: SyncPassResult) async -> HealthSyncOutcome {
+        if result.outcome == .imported, !result.repositoryPublished {
+            _ = await repo.refreshAndWait()
+        }
+        return result.outcome
+    }
+
+    private func runOwnedSync(days: Int, publishRepository: Bool) async -> SyncPassResult {
         syncing = true
+        syncingFullPass = true
+        inFlightSyncResult = nil
+        var outcome: HealthSyncOutcome = .failed
+        var repositoryPublished = false
         // #1578: time the whole pass — the ~15 aggregate reads, the upserts and the write-back. Recorded in
         // `defer` so an early or thrown exit still contributes; a pass that cost time and then failed is
         // exactly the one a drain report needs to show.
         let passStart = Date()
         defer {
+            inFlightSyncResult = SyncPassResult(outcome: outcome, repositoryPublished: repositoryPublished)
             HealthSyncStats.recordSync(millis: Int(Date().timeIntervalSince(passStart) * 1000))
             finishHealthPass()
         }
         // Before syncing: pick up any read or share type this version added (#949, #2644).
         // No-op once the stored signature matches, which is every sync after the first.
         await requestNewAuthorizationTypesIfNeeded()
-        guard let store = await repo.storeHandle() else { return false }
+        guard let store = await repo.storeHandle() else {
+            return SyncPassResult(outcome: .failed, repositoryPublished: false)
+        }
 
         let cal = Calendar.current
         let end = Date()
-        guard let start = cal.date(byAdding: .day, value: -days, to: cal.startOfDay(for: end)) else { return false }
+        guard let start = cal.date(byAdding: .day, value: -days, to: cal.startOfDay(for: end)) else {
+            return SyncPassResult(outcome: .failed, repositoryPublished: false)
+        }
 
         var byDay: [String: DayAgg] = [:]
         func agg(_ day: String) -> DayAgg { byDay[day] ?? DayAgg() }
@@ -567,7 +625,7 @@ final class HealthKitBridge: ObservableObject {
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(String(localized: "Steps"))")
-            return false
+            return SyncPassResult(outcome: .failed, repositoryPublished: false)
         }
         let activeEnergyBurnedRead = await collect(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum) { day, v in
             var a = agg(day); a.activeKcal = v; byDay[day] = a
@@ -658,7 +716,7 @@ final class HealthKitBridge: ObservableObject {
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(failedReads.joined(separator: ", "))")
-            return false
+            return SyncPassResult(outcome: .failed, repositoryPublished: false)
         }
 
         // Build + upsert the store rows under the apple-health source.
@@ -718,6 +776,7 @@ final class HealthKitBridge: ObservableObject {
         // reads them live on-device too, so the platforms reach parity. ON-DEVICE ONLY: this is a plain
         // HealthKit read of workouts NOOP did NOT author, never any cloud/3rd-party API. (#835)
         let workoutRows = await collectWorkouts(start: start, end: end)
+        var importedData = !appleRows.isEmpty || !dmRows.isEmpty || !points.isEmpty || !workoutRows.isEmpty
 
         // Persist all the apple-health rows AND write back, advancing lastSync only when the WHOLE
         // round-trip succeeds. The three read-side upserts used to be swallowed by `try?`, so a failed
@@ -764,6 +823,7 @@ final class HealthKitBridge: ObservableObject {
                                             value: -Int(CaffeineLogStore.retentionHours), to: end) {
                 // nil means the READ failed; only an actual empty result is allowed to clear the set.
                 if let imported = await collectCaffeine(start: caffeineStart, end: end) {
+                    if !imported.isEmpty { importedData = true }
                     CaffeineLogStore.shared.replaceImported(imported)
                 }
             }
@@ -781,6 +841,7 @@ final class HealthKitBridge: ObservableObject {
             let hourlyStepsStart: Date = hourlyStepsBackfilled ? start
                 : (cal.date(byAdding: .day, value: -90, to: cal.startOfDay(for: end)) ?? start)
             let hourlySteps = try await collectHourlySteps(start: hourlyStepsStart, end: end)
+            if !hourlySteps.isEmpty { importedData = true }
             // Only mark the backfill done once hourly data actually lands. HealthKit returns EMPTY (not
             // an error) when step read-access is denied, and users grant Health scopes incrementally — so
             // gating on non-empty, not merely on no-throw, stops a deny-then-grant sequence from burning
@@ -801,14 +862,19 @@ final class HealthKitBridge: ObservableObject {
             lastSyncCutoff = end
             lastSyncDays = days
             lastError = nil
-            return true
+            outcome = importedData ? .imported : .unchanged
+            if publishRepository, outcome == .imported {
+                _ = await repo.refreshAndWait()
+                repositoryPublished = true
+            }
+            return SyncPassResult(outcome: outcome, repositoryPublished: repositoryPublished)
         } catch {
             // A failed sync must never let a later wake skip on the strength of it — the rows it would
             // have written are not there. Clearing the window means `window <= lastSyncDays` cannot hold.
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
-            return false
+            return SyncPassResult(outcome: .failed, repositoryPublished: false)
         }
     }
 
@@ -847,6 +913,8 @@ final class HealthKitBridge: ObservableObject {
             return true
         }
         syncing = true
+        syncingFullPass = false
+        inFlightSyncResult = nil
         defer { finishHealthPass() }
         guard let store = await repo.storeHandle() else { return false }
         do {
@@ -863,15 +931,27 @@ final class HealthKitBridge: ObservableObject {
     /// (rather than recursing in the defer) guarantees the current pass has fully returned first.
     private func finishHealthPass() {
         syncing = false
+        let passEnd = passEndWaiters
+        passEndWaiters.removeAll()
+        let syncResult = syncingFullPass ? inFlightSyncResult : nil
+        syncingFullPass = false
+        inFlightSyncResult = nil
         if observerSyncPending {
             observerSyncPending = false
             let days = max(1, observerSyncPendingDays)
             observerSyncPendingDays = 0
             Task { await runPendingObserverSync(days: days) }
         }
-        guard writeBackPending else { return }
-        writeBackPending = false
-        Task { await writeBackAfterNewData() }
+        if writeBackPending {
+            writeBackPending = false
+            Task { await writeBackAfterNewData() }
+        }
+        for continuation in passEnd { continuation.resume() }
+        if let syncResult {
+            let waiters = syncWaiters
+            syncWaiters.removeAll()
+            for continuation in waiters { continuation.resume(returning: syncResult) }
+        }
     }
 
     /// Run the one follow-up observer sync queued while an earlier pass owned the bridge, re-queueing
@@ -1384,6 +1464,8 @@ final class HealthKitBridge: ObservableObject {
               let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return nil }
         syncing = true   // same single-flight gate as writeBackAfterNewData
+        syncingFullPass = false
+        inFlightSyncResult = nil
         defer { finishHealthPass() }
         guard let whoopStore = await repo.storeHandle() else { return nil }
         try? await writeBack(whoopStore: whoopStore)
