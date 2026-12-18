@@ -1075,6 +1075,7 @@ final class AppModel: ObservableObject {
         var startedWorkout = ActiveWorkout(start: started, sport: resolved)
         startedWorkout.zoneSet = zoneSet
         activeWorkout = startedWorkout
+        repo.setActiveRecordingSpan(start: Int(started.timeIntervalSince1970))
         Task { await refreshZoneSet() }
         // #524: arm GPS route recording for a distance-type sport (run / ride / walk / hike), mirroring
         // Android, which defaults GPS on for `isDistanceSport`. Manual-first / opt-in: only these sports
@@ -1217,6 +1218,7 @@ final class AppModel: ObservableObject {
         w.pausedDuration = TimeInterval(snap.pausedDurationSec ?? 0)
         w.rebuildAggregates(zoneSet: zoneSet, preservingAverage: true)
         activeWorkout = w
+        repo.setActiveRecordingSpan(start: snap.startSec)
 
         // Rebuild the transient GPS lifecycle flag as well as the durable workout value. Without this,
         // a distance workout restored after an OS kill resumes as a non-GPS workout: Resume never
@@ -1249,8 +1251,10 @@ final class AppModel: ObservableObject {
 
     /// Abort the active session without saving a workout.
     func discardWorkout() {
-        guard activeWorkout != nil else { return }
+        guard let w = activeWorkout else { return }
         activeWorkout = nil
+        repo.setActiveRecordingSpan(start: nil)
+        repo.clearPendingSavedSpan(start: Int(w.start.timeIntervalSince1970))
         if activeWorkoutIsGps { gpsRecorder.stop() }
         activeWorkoutIsGps = false
         ActiveWorkoutPersistence.clear()
@@ -1290,8 +1294,10 @@ final class AppModel: ObservableObject {
 
     func endWorkout() {
         guard let w = activeWorkout else { return }
+        let startTs = Int(w.start.timeIntervalSince1970)
         workoutSaveOutcome = .saving(sport: w.sport)
         activeWorkout = nil
+        repo.setActiveRecordingSpan(start: nil)
         let wasGps = activeWorkoutIsGps
         activeWorkoutIsGps = false
         // Drop the durable snapshot the instant the session ends , whether it saves below or is discarded
@@ -1320,6 +1326,7 @@ final class AppModel: ObservableObject {
                 hrSamples: samples.count, gpsPoints: route == nil ? 0 : nil))
             lastWorkout = nil
             workoutSaveOutcome = .notSaved(reason: .noData)
+            repo.clearPendingSavedSpan(start: startTs)
             return
         }
         // A session under a minute is a start/stop the wearer did not mean to keep, and it was the thing
@@ -1340,6 +1347,7 @@ final class AppModel: ObservableObject {
             // RouteStore under a natural key no row claims.
             lastWorkout = nil
             workoutSaveOutcome = .notSaved(reason: .tooShort)
+            repo.clearPendingSavedSpan(start: startTs)
             return
         }
         let avg = samples.isEmpty ? nil
@@ -1356,7 +1364,6 @@ final class AppModel: ObservableObject {
             ? StrainScorer.strain(samples, maxHR: Double(profile.hrMax),
                                   restingHR: restingHR,
                                   method: PuffinExperiment.effortMethod, sex: profile.sex) : nil
-        let startTs = Int(w.start.timeIntervalSince1970)
         let makeRow = { (kcal: Double?) in WorkoutRow(
             startTs: startTs, endTs: Int(end.timeIntervalSince1970),
             sport: w.sport, source: "manual", durationS: w.elapsed(at: end),
@@ -1366,6 +1373,7 @@ final class AppModel: ObservableObject {
             // WorkoutRow has no route column on Apple). Only a real route sets distance , honest ",".
             distanceM: route?.distanceM, zonesJSON: nil, notes: nil, steps: nil) }
         let row = makeRow(nil)
+        repo.addPendingSavedSpan(start: row.startTs, end: row.endTs)
         // Persist the route polyline under the row's natural key so WorkoutDetailView can draw it. On
         // device only; mirrors the moments / sleepMarks UserDefaults persistence. (#524)
         if let route { RouteStore.store(route, startTs: startTs, sport: w.sport) }
@@ -1399,6 +1407,7 @@ final class AppModel: ObservableObject {
         }
         do {
             _ = try await store.upsertWorkouts([row], deviceId: deviceId)
+            repo.clearPendingSavedSpan(start: row.startTs)
             await repo.refresh()
             workoutSaveOutcome = .saved(row)
         } catch {

@@ -25,6 +25,7 @@ final class DetectedWorkoutReconciliationTests: XCTestCase {
             PuffinExperiment.experimentalSleepV2Key, PuffinExperiment.motionAwareWakeKey,
             PuffinExperiment.autoDetectWorkoutsKey,
             WorkoutSource.dismissedDefaultsKey,
+            "workouts.autoDetectDismissed",
             "testcentre.active.workouts", "testcentre.active.master",
         ]
         let saved = keys.map { ($0, defaults.object(forKey: $0)) }
@@ -258,6 +259,231 @@ final class DetectedWorkoutReconciliationTests: XCTestCase {
                           "the unpersisted analytics bout should remain locally diagnosable: \(diagnostics)")
             XCTAssertTrue(diagnostics.contains { $0.contains("detectedBout verdict=droppedOverlapBackfilled") },
                           "the retained overlap enrichment should remain locally diagnosable: \(diagnostics)")
+        }
+    }
+
+    // MARK: - Suggestion dismissal spans, exclusions and revision
+
+    private func detected(_ start: Int, _ end: Int) -> DetectedWorkout {
+        DetectedWorkout(startSec: start, endSec: end, avgBpm: 130, peakBpm: 155,
+                        durationMin: max(1, (end - start) / 60))
+    }
+
+    private func seedSuggestionHR(_ store: WhoopStore, start: Int) async throws {
+        let hr = (0...(13 * 60)).map { HRSample(ts: start + $0, bpm: 120) }
+        _ = try await store.insert(Streams(hr: hr), deviceId: deviceId)
+    }
+
+    func testDismissalSpanHidesShiftedGrowingAndEarlierCandidates() {
+        let candidates = [
+            detected(1_120, 2_240),   // shifted start and end
+            detected(1_000, 2_600),   // growing bout
+            detected(880, 1_980),     // shifted earlier
+        ]
+        XCTAssertTrue(Repository.selectAutoDetectCandidates(
+            candidates, autoDismissedTokens: ["1000:2000"], detectedDismissedTokens: []).isEmpty)
+        XCTAssertTrue(Repository.selectAutoDetectCandidates(
+            candidates, autoDismissedTokens: [], detectedDismissedTokens: ["1000:2000"]).isEmpty)
+    }
+
+    func testDismissalSpanHidesBothSplitBouts() {
+        let first = detected(1_000, 1_800)
+        let second = detected(1_900, 2_800)
+        XCTAssertTrue(Repository.selectAutoDetectCandidates(
+            [first, second], autoDismissedTokens: ["950:3000"], detectedDismissedTokens: []).isEmpty)
+    }
+
+    func testTouchingIntervalsDoNotOverlap() {
+        let before = detected(500, 1_000)
+        let after = detected(2_000, 2_500)
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidates(
+                [before, after], autoDismissedTokens: ["1000:2000"],
+                detectedDismissedTokens: ["1000:2000"]),
+            [before, after],
+            "half-open spans that only touch a dismissal boundary stay visible")
+    }
+
+    func testMalformedDismissalTokensAreIgnored() {
+        let candidate = detected(1_000, 2_000)
+        let malformed = ["bad", "9:3", "5:5", "1000:abc", "1000:2000:3000", ""]
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidates(
+                [candidate], autoDismissedTokens: malformed, detectedDismissedTokens: malformed),
+            [candidate])
+    }
+
+    func testDismissedSpanAcrossMidnightHidesBothSides() {
+        let midnight = 3 * 86_400
+        let span = "\(midnight - 600):\(midnight + 600)"
+        let before = detected(midnight - 300, midnight)
+        let after = detected(midnight, midnight + 300)
+        let touchingAfter = detected(midnight + 600, midnight + 900)
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidates(
+                [before, after, touchingAfter],
+                autoDismissedTokens: [span], detectedDismissedTokens: []),
+            [touchingAfter])
+    }
+
+    func testExcludedSpansHideOverlappingCandidates() {
+        let candidate = detected(1_000, 2_000)
+        let touching = detected(2_000, 3_000)
+        XCTAssertTrue(Repository.selectAutoDetectCandidates(
+            [candidate], autoDismissedTokens: [], detectedDismissedTokens: [],
+            excludedSpans: [(start: 900, end: 2_100)]).isEmpty)
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidates(
+                [candidate, touching], autoDismissedTokens: [], detectedDismissedTokens: [],
+                excludedSpans: [(start: 2_000, end: 2_500)]),
+            [candidate])
+    }
+
+    func testActiveRecordingExcludesCandidateUntilCleared() async throws {
+        try await withPreferences {
+            UserDefaults.standard.set(true, forKey: PuffinExperiment.autoDetectWorkoutsKey)
+            let store = try await WhoopStore.inMemory()
+            let start = Int(Date().timeIntervalSince1970) - 2 * 3_600
+            try await seedSuggestionHR(store, start: start)
+            let repo = Repository(deviceId: deviceId)
+            repo.setStoreForTesting(store)
+
+            let scanned = await repo.autoDetectCandidate(daysBack: 1)
+            let candidate = try XCTUnwrap(scanned)
+            XCTAssertEqual(candidate.startSec, start)
+            repo.setActiveRecordingSpan(start: start)
+            let hiddenActive = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertNil(hiddenActive, "an active live recording must exclude its own window")
+            let validWhileActive = await repo.isSuggestionValid(candidate)
+            XCTAssertFalse(validWhileActive)
+
+            repo.setActiveRecordingSpan(start: nil)
+            let released = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertEqual(released, candidate, "clearing the active span (discard) releases the window")
+        }
+    }
+
+    func testPendingSpanExcludesUntilSavedRowLands() async throws {
+        try await withPreferences {
+            UserDefaults.standard.set(true, forKey: PuffinExperiment.autoDetectWorkoutsKey)
+            let store = try await WhoopStore.inMemory()
+            let start = Int(Date().timeIntervalSince1970) - 2 * 3_600
+            try await seedSuggestionHR(store, start: start)
+            let repo = Repository(deviceId: deviceId)
+            repo.setStoreForTesting(store)
+
+            let scanned = await repo.autoDetectCandidate(daysBack: 1)
+            let candidate = try XCTUnwrap(scanned)
+            repo.addPendingSavedSpan(start: candidate.startSec, end: candidate.endSec)
+            let hiddenPending = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertNil(hiddenPending, "a just-ended pending span must stay excluded while saving")
+            let validPending = await repo.isSuggestionValid(candidate)
+            XCTAssertFalse(validPending)
+
+            let row = WorkoutRow(
+                startTs: candidate.startSec, endTs: candidate.endSec, sport: "Workout",
+                source: "manual", durationS: Double(candidate.endSec - candidate.startSec),
+                energyKcal: nil, avgHr: candidate.avgBpm, maxHr: nil, strain: nil,
+                distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+            await repo.saveManualWorkout(row)
+            repo.clearPendingSavedSpan(start: candidate.startSec)
+            let hiddenSaved = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertNil(hiddenSaved, "the saved row keeps excluding the window after the pending span clears")
+            let validSaved = await repo.isSuggestionValid(candidate)
+            XCTAssertFalse(validSaved)
+        }
+    }
+
+    func testClearingPendingSpanWithoutSaveReleasesCandidate() async throws {
+        try await withPreferences {
+            UserDefaults.standard.set(true, forKey: PuffinExperiment.autoDetectWorkoutsKey)
+            let store = try await WhoopStore.inMemory()
+            let start = Int(Date().timeIntervalSince1970) - 2 * 3_600
+            try await seedSuggestionHR(store, start: start)
+            let repo = Repository(deviceId: deviceId)
+            repo.setStoreForTesting(store)
+
+            let scanned = await repo.autoDetectCandidate(daysBack: 1)
+            let candidate = try XCTUnwrap(scanned)
+            repo.addPendingSavedSpan(start: candidate.startSec, end: candidate.endSec)
+            let hidden = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertNil(hidden)
+            repo.clearPendingSavedSpan(start: candidate.startSec)
+            let released = await repo.autoDetectCandidate(daysBack: 1)
+            XCTAssertEqual(released, candidate)
+        }
+    }
+
+    func testSaveDetectedWorkoutRefusesInvalidCandidateAndReportsSuccess() async throws {
+        try await withPreferences {
+            let store = try await WhoopStore.inMemory()
+            let repo = Repository(deviceId: deviceId)
+            repo.setStoreForTesting(store)
+            let now = Int(Date().timeIntervalSince1970)
+            let start = now - 2 * 3_600
+            let candidate = detected(start, start + 13 * 60)
+            repo.dismissDetectedSuggestion(candidate)
+            let refusedDismissed = await repo.saveDetectedWorkout(candidate)
+            XCTAssertFalse(refusedDismissed)
+            let afterDismiss = try await store.workouts(
+                deviceId: deviceId, from: 0, to: now + 3_600, limit: 100)
+            XCTAssertTrue(afterDismiss.isEmpty)
+
+            let overlapped = detected(start + 300, start + 300 + 13 * 60)
+            repo.setActiveRecordingSpan(start: start)
+            let refusedActive = await repo.saveDetectedWorkout(overlapped)
+            XCTAssertFalse(refusedActive)
+            let afterActive = try await store.workouts(
+                deviceId: deviceId, from: 0, to: now + 3_600, limit: 100)
+            XCTAssertTrue(afterActive.isEmpty)
+            repo.setActiveRecordingSpan(start: nil)
+
+            let valid = detected(start + 3_600, start + 3_600 + 13 * 60)
+            let accepted = await repo.saveDetectedWorkout(valid)
+            XCTAssertTrue(accepted)
+            let saved = try await store.workouts(
+                deviceId: deviceId, from: 0, to: now + 3_600, limit: 100)
+            XCTAssertEqual(saved.count, 1)
+            XCTAssertEqual(saved.first?.startTs, valid.startSec)
+        }
+    }
+
+    func testSuggestionRevisionBumpsOnExclusionDismissalAndWorkoutChanges() async throws {
+        try await withPreferences {
+            let store = try await WhoopStore.inMemory()
+            let repo = Repository(deviceId: deviceId)
+            repo.setStoreForTesting(store)
+            let candidate = detected(1_000, 1_900)
+            var previous = repo.suggestionRevision
+
+            repo.setActiveRecordingSpan(start: 1_000)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            repo.setActiveRecordingSpan(start: nil)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            repo.addPendingSavedSpan(start: 1_000, end: 1_900)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            repo.clearPendingSavedSpan(start: 1_000)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            repo.dismissDetectedSuggestion(candidate)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+
+            let row = WorkoutRow(
+                startTs: 2_000, endTs: 2_900, sport: "Running", source: "manual",
+                durationS: 900, energyKcal: nil, avgHr: nil, maxHr: nil, strain: nil,
+                distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+            await repo.saveManualWorkout(row)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            await repo.deleteWorkout(row)
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
+            previous = repo.suggestionRevision
+            repo.noteWorkoutsChanged()
+            XCTAssertGreaterThan(repo.suggestionRevision, previous)
         }
     }
 }
