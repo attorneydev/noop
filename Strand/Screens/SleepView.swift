@@ -38,6 +38,9 @@ struct SleepView: View {
     // their OWN `@EnvironmentObject var live`/`appModel` in a small leaf below (mirrors the Today
     // leaf-scoping pattern and HealthView.swift:17-22), so a tick refreshes only that leaf.
     @EnvironmentObject var intelligence: IntelligenceEngine
+    #if os(iOS)
+    @EnvironmentObject private var coordinator: RefreshCoordinator
+    #endif
 
     /// Memoized snapshot of every expensive derivation (latest Night with its intervals
     /// resolved once, the seven metric series, the trend points, the typical means). Rebuilt
@@ -51,6 +54,7 @@ struct SleepView: View {
     /// when it differs from the current inputs we rebuild the model.
     @State private var modelKey: SleepInputKey?
     @State private var loadedSleepRefresh: Int?
+    @State private var pulling = false
     @State private var resultTracker = SleepResultChangeTracker()
     @State private var resultNoticeVisible = false
     @State private var resultNoticeRevision = 0
@@ -162,7 +166,7 @@ struct SleepView: View {
                        // with dropping the top-level LiveState observation (the sleep-mark card + the
                        // syncing note now own `live` in their own leaves), so a 1 Hz HR tick no longer
                        // re-evaluates this heavy body.
-                       onRefresh: { await repo.refresh() },
+                       onRefresh: { await refreshPull() },
                        lazy: true,
                        topBackground: resolved == nil ? nil : AnyView(sleepNightTopBackground)) {
             Group {
@@ -224,32 +228,9 @@ struct SleepView: View {
             // whose blocks live under the computed source. Re-runs whenever a sync/import bumps
             // refreshSeq; snaps back to the newest day and rebuilds the model so offset 0 reflects
             // the freshly-loaded blocks. (#170)
-            .task(id: repo.refreshSeq) {
-                let refresh = repo.refreshSeq
-                let sessions = await repo.allSleepSessions()
-                // Load the learned habitual midsleep the engine used, so the main-night pick aligns to it
-                // (a shift/late sleeper) instead of only the cold-start band. nil under threshold. (#547)
-                let habitual = await repo.habitualMidsleepSec()
-                // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
-                // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
-                let motions = await repo.sessionMotions(sessions: sessions)
-                // Build off the main actor from value snapshots; the previous model stays visible until it lands.
-                let inputs = SleepModelInputs(days: repo.days, sleeps: repo.sleeps, allSessions: sessions,
-                                              importedSleep: repo.importedSleep, habitualMidsleepSec: habitual,
-                                              motionByStart: motions)
-                let built = await Task.detached(priority: .userInitiated) { SleepModel.build(inputs) }.value
-                guard !Task.isCancelled, refresh == repo.refreshSeq else { return }
-                // Model, key, offset and selection swap in one synchronous block so they never disagree.
-                allSessions = sessions
-                habitualMidsleepSec = habitual
-                motionByStart = motions
-                nightOffset = 0
-                navNight = nil
-                modelKey = dataKey
-                navDaysCache = SleepModel.navDays(navSessions: navSessions)
-                model = built
-                loadedSleepRefresh = refresh
-                observeResultChange()
+            .task(id: SleepRefreshTaskKey(generation: dataGeneration)) {
+                guard !pulling else { return }
+                await reloadSleepIfNeeded()
             }
             .sheet(item: $wakeEdit) { edit in
                 // The night's RECORDED coverage for the #940 guards: from the immutable detected
@@ -1740,10 +1721,75 @@ struct SleepView: View {
                                                     typicalTotalMin: model.typicalTotalMin))
     }
 
+    private var pullCoordinator: RefreshCoordinator? {
+        #if os(iOS)
+        coordinator
+        #else
+        AppModel.shared?.refreshCoordinator
+        #endif
+    }
+
+    private var dataGeneration: Int {
+        #if os(iOS)
+        screenDataGeneration(repositoryGeneration: repo.refreshSeq,
+                             settledGeneration: coordinator.settledGeneration)
+        #else
+        repo.refreshSeq
+        #endif
+    }
+
+    private func refreshPull() async {
+        guard !pulling else { return }
+        pulling = true
+        await performScreenPullRefresh(repo: repo, coordinator: pullCoordinator)
+        await reloadSleepIfNeeded()
+        pulling = false
+    }
+
+    private func reloadSleepIfNeeded() async {
+        let generation = dataGeneration
+        guard loadedSleepRefresh != generation else { return }
+        await loadSleepModel(for: generation)
+    }
+
+    private func loadSleepModel(for generation: Int) async {
+        let attempt = ScreenLoadAttempt(SleepRefreshTaskKey(generation: generation))
+        let days = repo.days
+        let sleeps = repo.sleeps
+        let importedSleep = repo.importedSleep
+        let sessions = await repo.allSleepSessions()
+        // Load the learned habitual midsleep the engine used, so the main-night pick aligns to it
+        // (a shift/late sleeper) instead of only the cold-start band. nil under threshold. (#547)
+        let habitual = await repo.habitualMidsleepSec()
+        // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
+        // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
+        let motions = await repo.sessionMotions(sessions: sessions)
+        guard attempt.accepts(SleepRefreshTaskKey(generation: dataGeneration),
+                              cancelled: Task.isCancelled) else { return }
+        // Build off the main actor from value snapshots; the previous model stays visible until it lands.
+        let inputs = SleepModelInputs(days: days, sleeps: sleeps, allSessions: sessions,
+                                      importedSleep: importedSleep, habitualMidsleepSec: habitual,
+                                      motionByStart: motions)
+        let built = await Task.detached(priority: .userInitiated) { SleepModel.build(inputs) }.value
+        guard attempt.accepts(SleepRefreshTaskKey(generation: dataGeneration),
+                              cancelled: Task.isCancelled) else { return }
+        // Model, key, offset and selection swap in one synchronous block so they never disagree.
+        allSessions = sessions
+        habitualMidsleepSec = habitual
+        motionByStart = motions
+        nightOffset = 0
+        navNight = nil
+        modelKey = dataKey
+        navDaysCache = SleepModel.navDays(navSessions: navSessions)
+        model = built
+        loadedSleepRefresh = generation
+        observeResultChange()
+    }
+
     /// Compare only after the screen has loaded the refreshed blocks and scoring has settled.
     /// The observer lives on the screen, so a hidden notice cannot stop change observation.
     private func observeResultChange() {
-        guard loadedSleepRefresh == repo.refreshSeq, !intelligence.computing else { return }
+        guard loadedSleepRefresh == dataGeneration, !intelligence.computing else { return }
         guard let model else { resetResultNotice(); return }
         let snapshot = resultSnapshot(heroNight(model))
         if resultNoticeScope != snapshot.scope { resultNoticeVisible = false }
@@ -2608,11 +2654,28 @@ func resolveSleepFreshness(hasCurrentNight: Bool, morningReady: Bool, syncing: B
     return syncedSinceDayStart ? .notDetected : .awaitingSync
 }
 
+struct SleepRefreshTaskKey: Equatable {
+    let generation: Int
+}
+
+/// True while scoring is running or the coordinator is in its scoring/publication phase.
+func sleepIsCalculating(intelligenceComputing: Bool,
+                        coordinatorPhase: RefreshCoordinator.Phase?) -> Bool {
+    intelligenceComputing || coordinatorPhase == .calculating || coordinatorPhase == .updatingDashboard
+}
+
 /// Explicit state for the expected current night. Older sleep can remain available underneath, but it is
 /// never left to impersonate today's result while a sync, calculation, or failed detection is unresolved.
 private struct SleepFreshnessNote: View {
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var intelligence: IntelligenceEngine
+    #if os(iOS)
+    @EnvironmentObject private var coordinator: RefreshCoordinator
+    private var coordinatorPhase: RefreshCoordinator.Phase? { coordinator.phase }
+    #else
+    @EnvironmentObject private var appModel: AppModel
+    private var coordinatorPhase: RefreshCoordinator.Phase? { appModel.refreshCoordinator.phase }
+    #endif
     let latestWakeTs: Int?
 
     var body: some View {
@@ -2622,17 +2685,12 @@ private struct SleepFreshnessNote: View {
         let current = latestWakeTs.map {
             calendar.isDate(Date(timeIntervalSince1970: TimeInterval($0)), inSameDayAs: now)
         } ?? false
-        // AppModel intentionally waits two quiet seconds after HISTORY_COMPLETE before starting the
-        // scoring pass. Treat that debounce as calculation too; otherwise the banner can flash the final
-        // "wasn't detected" verdict between sync completion and `intelligence.computing` becoming true.
-        let calculationQueued = live.lastSyncedAt.map {
-            (0..<5).contains(now.timeIntervalSince1970 - $0)
-        } ?? false
         let status = resolveSleepFreshness(
             hasCurrentNight: current,
             morningReady: calendar.component(.hour, from: now) >= 6,
             syncing: live.backfilling,
-            calculating: intelligence.computing || calculationQueued,
+            calculating: sleepIsCalculating(intelligenceComputing: intelligence.computing,
+                                            coordinatorPhase: coordinatorPhase),
             syncedSinceDayStart: (live.lastSyncedAt ?? 0) >= start.timeIntervalSince1970,
             syncFailed: live.lastSyncError != nil
         )
@@ -2932,6 +2990,7 @@ private struct SleepTimeEditor: View {
         .environmentObject(repo)
         .environmentObject(LiveState())
         .environmentObject(AppModel())
+        .environmentObject(RefreshCoordinator())
         .environmentObject(IntelligenceEngine(repo: repo, profile: ProfileStore(), deviceId: "preview"))
         .frame(width: 980, height: 1180)
         .preferredColorScheme(.dark)

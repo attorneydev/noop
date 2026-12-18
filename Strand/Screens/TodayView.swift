@@ -198,6 +198,9 @@ struct TodayView: View {
     @EnvironmentObject var router: NavRouter
     /// The "update ringer", the bell in the top bar opens this inbox; dismissed Today cards post into it.
     @EnvironmentObject var updateStore: UpdateStore
+    #if os(iOS)
+    @EnvironmentObject private var coordinator: RefreshCoordinator
+    #endif
 
     // Imperial/Metric display preference (D#103). Only the Weight tile carries a convertible unit here.
     @AppStorage(UnitPrefs.systemKey) private var unitSystemRaw = UnitSystem.metric.rawValue
@@ -1425,8 +1428,40 @@ struct TodayView: View {
         #endif
     }
 
+    private var pullCoordinator: RefreshCoordinator? {
+        #if os(iOS)
+        coordinator
+        #else
+        AppModel.shared?.refreshCoordinator
+        #endif
+    }
+
+    private var dataGeneration: Int {
+        #if os(iOS)
+        screenDataGeneration(repositoryGeneration: repo.refreshSeq,
+                             settledGeneration: coordinator.settledGeneration)
+        #else
+        repo.refreshSeq
+        #endif
+    }
+
+    private var todayLoadKey: TodayLoadKey {
+        TodayLoadKey(generation: dataGeneration, offset: selectedDayOffset,
+                     dayCycleMode: dayCycleModeRaw)
+    }
+
+    @State private var pulling = false
+
+    private func refreshPull() async {
+        guard !pulling else { return }
+        pulling = true
+        await performScreenPullRefresh(repo: repo, coordinator: pullCoordinator)
+        await loadAll(key: todayLoadKey)
+        pulling = false
+    }
+
     var body: some View {
-        ScreenScaffold(title: scaffoldTitle, onRefresh: { await repo.refresh() },
+        ScreenScaffold(title: scaffoldTitle, onRefresh: { await refreshPull() },
                        // PERF (scroll): lazy column so the scaffold materialises Today's content on demand.
                        // Today supplies its own inner eager VStack (below), so the staggered section reveal is
                        // unchanged, this only defers building the single inner stack until it scrolls in.
@@ -1536,8 +1571,10 @@ struct TodayView: View {
         }
         // Reload when the data refreshes OR the selected day changes, the HR trend and Rest score are
         // day-scoped, so navigating must re-fetch them for the newly selected window.
-        .task(id: TodayLoadKey(seq: repo.refreshSeq, offset: selectedDayOffset,
-                              dayCycleMode: dayCycleModeRaw)) { await loadAll() }
+        .task(id: todayLoadKey) {
+            guard !pulling else { return }
+            await loadAll(key: todayLoadKey)
+        }
         // #989: hydration writes don't bump refreshSeq, so the card needs its own triggers, a logged /
         // edited / deleted drink (hydrationSeq) and the Settings feature toggle both re-read just the two
         // hydration fields. Cheap (one metricSeries row), never re-runs the heavy loads.
@@ -4533,16 +4570,20 @@ struct TodayView: View {
     /// trailing refresh after the backfill quiesces (AppModel's debounced `lastSyncedAt` sink) bumps
     /// `refreshSeq`, which re-fires this task with `live.backfilling` false, and the deferred set runs then.
     /// Values + provenance are byte-identical to the old single-pass `loadAll` whenever each part runs.
-    private func loadAll() async {
+    private func loadAll(key: TodayLoadKey) async {
+        let attempt = ScreenLoadAttempt(key)
         // Always refresh the selected day (cheap, and it's what a day-switch / return-to-tab needs). Since
         // #860 retired the launch auto-land, this pass no longer changes `selectedDayOffset`, so there's no
         // re-fire to bail for: the history-wide set + the new-day announce run straight through below.
-        await loadDayScoped()
+        await loadDayScoped(key: key)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         // #today-hosted-cards: refresh the shared SleepModel for the hosted sleep cards. Runs on EVERY load
         // (before the cache-restore short-circuit below), so the card survives a tab-away/return; the gate
         // inside makes it a no-op unless a sleep card is actually hosted.
-        await loadHostedSleepModel()
-        await loadHostedStress()
+        await loadHostedSleepModel(key: key)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        await loadHostedStress(key: key)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         // #849: a bare Today RE-MOUNT (tab-away + return, or an Apple-Health import that recreates the view)
         // re-fires this task with TodayView's `@State` reset, so the heavy history-wide pass re-ran in full
         // every time even when NOTHING in the data had changed: hundreds of redundant reads (incl. the
@@ -4565,6 +4606,7 @@ struct TodayView: View {
             // restore re-reads it live, one cheap row.
             await reloadHydration()
             await reloadRRUnitPolicy()
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
             loadedHistoryWideOnce = true
             announceNewDaysIfNeeded()
             return
@@ -4576,11 +4618,13 @@ struct TodayView: View {
         // first pass also makes the mount-during-sync flag race harmless: with no data yet we load regardless
         // of the flag. The deferred set is guaranteed to run later via the coalesced refresh (see .task note).
         if !backfillActivelyWriting || !loadedHistoryWideOnce {
-            await loadHistoryWide()
+            await loadHistoryWide(key: key)
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
             loadedHistoryWideOnce = true
             // Record the seq we just loaded so a later re-mount with unchanged data short-circuits above.
             repo.todayHistoryWideLoadedSeq = currentSeq
         }
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         announceNewDaysIfNeeded()
     }
 
@@ -4596,7 +4640,8 @@ struct TodayView: View {
     /// and it memoises. The foreground lens is part of that memo's identity: Today shares the default
     /// computation with the widget when the toggle is off, and recomputes with the selected personal
     /// lens when it is on so this card and Stress detail cannot disagree.
-    private func loadHostedStress() async {
+    private func loadHostedStress(key: TodayLoadKey) async {
+        let attempt = ScreenLoadAttempt(key)
         guard HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(.stressToday) else {
             hostedStressHours = []
             hostedStressActivityMaskedHours = 0
@@ -4608,24 +4653,30 @@ struct TodayView: View {
             repo: repo,
             personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled
         )?.result
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         hostedStressHours = result?.timeline ?? []
         hostedStressActivityMaskedHours = result?.activityMaskedHours ?? 0
     }
 
-    private func loadHostedSleepModel() async {
+    private func loadHostedSleepModel(key: TodayLoadKey) async {
+        let attempt = ScreenLoadAttempt(key)
         let sleepOrigin = String(localized: "Sleep")
         guard HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(where: { $0.origin == sleepOrigin }) else {
             hostedSleepModel = nil
             return
         }
+        let days = repo.days
+        let sleeps = repo.sleeps
+        let importedSleep = repo.importedSleep
         let hostedSessions = await repo.allSleepSessions()
         let hostedHabitual = await repo.habitualMidsleepSec()
         let hostedMotion = await repo.sessionMotions(sessions: hostedSessions)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         hostedSleepModel = SleepModel.build(SleepModelInputs(
-            days: repo.days,
-            sleeps: repo.sleeps,
+            days: days,
+            sleeps: sleeps,
             allSessions: hostedSessions,
-            importedSleep: repo.importedSleep,
+            importedSleep: importedSleep,
             habitualMidsleepSec: hostedHabitual,
             motionByStart: hostedMotion))
     }
@@ -4638,7 +4689,8 @@ struct TodayView: View {
     /// 14-day sparklines + the cross-source bundles + the "your cards" series + workouts, everything that
     /// does NOT depend on `selectedDayOffset`. The bulk of the dashboard's reads; deferred during an active
     /// backfill (see `loadAll`). Same reads, same derivations, same assignment order as before.
-    private func loadHistoryWide() async {
+    private func loadHistoryWide(key: TodayLoadKey) async {
+        let attempt = ScreenLoadAttempt(key)
         // 14-day sparklines, Whoop + Apple Health. These reads are mutually independent (distinct
         // metric keys/sources), so kick them all off concurrently with `async let` and await the
         // results below. Each hits the @MainActor Repository, fires its `await store.*` on the
@@ -4672,24 +4724,37 @@ struct TodayView: View {
         async let weightSpark        = sparkValues("weight", source: "apple-health", window: 90)
         async let activeKcalSpark    = sparkValues("active_kcal", source: "apple-health", window: 14)
 
-        sparks["recovery"]        = await recoverySpark
-        sparks["strain"]          = await strainSpark
-        sparks["sleep_total_min"] = await sleepTotalSpark
-        sparks["hrv"]             = await hrvSpark
-        sparks["rhr"]             = await rhrSpark
-        sparks["spo2"]            = await spo2Spark
-        sparks["spo2_candidate"]  = await spo2CandidateSpark
-        sparks["skin_temp"]       = await skinTempSpark
-        sparks["resp_rate"]   = await respRateSpark
-        sparks["steps"]       = await stepsAppleSpark
+        let recoveryValues = await recoverySpark
+        let strainValues = await strainSpark
+        let sleepTotalValues = await sleepTotalSpark
+        let hrvValues = await hrvSpark
+        let rhrValues = await rhrSpark
+        let spo2Values = await spo2Spark
+        let spo2CandidateValues = await spo2CandidateSpark
+        let skinTempValues = await skinTempSpark
+        let respRateValues = await respRateSpark
+        let stepsAppleValues = await stepsAppleSpark
+        let weightValues = await weightSpark
+        let activeKcalValues = await activeKcalSpark
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        sparks["recovery"]        = recoveryValues
+        sparks["strain"]          = strainValues
+        sparks["sleep_total_min"] = sleepTotalValues
+        sparks["hrv"]             = hrvValues
+        sparks["rhr"]             = rhrValues
+        sparks["spo2"]            = spo2Values
+        sparks["spo2_candidate"]  = spo2CandidateValues
+        sparks["skin_temp"]       = skinTempValues
+        sparks["resp_rate"]   = respRateValues
+        sparks["steps"]       = stepsAppleValues
         // Steps prefer the strap's own @57 daily total (no metricSeries, it lives on the daily row),
         // so a strap-only WHOOP 5/MG user gets a steps trend without Apple Health. Falls back to the
         // Apple Health series above when the strap supplied no steps (#276). This synchronous overwrite
         // must run AFTER sparks["steps"] is assigned from the Apple-Health read above (unchanged order).
         let strapSteps = repo.days.suffix(14).compactMap { $0.steps.map(Double.init) }
         if !strapSteps.isEmpty { sparks["steps"] = strapSteps }
-        sparks["weight"]      = await weightSpark
-        sparks["active_kcal"] = await activeKcalSpark
+        sparks["weight"]      = weightValues
+        sparks["active_kcal"] = activeKcalValues
 
         // Steps ESTIMATE per day (WHOOP 4.0 motion → calibrated steps), the Mi-Band series, workout +
         // Apple-daily rows, and the three "your cards" series, all history-wide (none depends on the
@@ -4721,32 +4786,42 @@ struct TodayView: View {
         // Only consulted when a day has no REAL step count (see the .steps tile), so it never overrides a
         // measured value, it just fills the gap a 4.0 user would otherwise see as ", ".
         let stepsEstSeries = await stepsEstSeriesA
-        stepsEstByDay = Dictionary(stepsEstSeries.map { ($0.day, Int($0.value.rounded())) },
-                                   uniquingKeysWith: { _, last in last })
-
-        workouts = await workoutsA
-        appleDays = await appleDaysA
+        let workoutsResult = await workoutsA
+        let appleDaysResult = await appleDaysA
         // Mi Band (Mi Fitness import), distinct days across its representative metric keys.
         let xSteps = await xStepsA
         let xSleep = await xSleepA
+        let stressStored = await stressStoredA
+        let fitnessAgeResult = await fitnessAgeSeriesA
+        let vo2maxResult = await vo2maxSeriesA
+        let vitalityResult = await vitalitySeriesA
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        stepsEstByDay = Dictionary(stepsEstSeries.map { ($0.day, Int($0.value.rounded())) },
+                                   uniquingKeysWith: { _, last in last })
+        workouts = workoutsResult
+        appleDays = appleDaysResult
         xiaomiDays = Set(xSteps.map(\.day) + xSleep.map(\.day)).count
         // Your cards (#582 / Design Reset): Stress / Fitness age / Vitality for the pinned home cards.
         // #753: Stress mirrors StressView. `StressModel(days:stored:).score` is TODAY's score (stored row
         // preferred, else derived off the live RHR/HRV baseline), so the pinned card never lags the detail
         // page on a day with no banked stress row. nil (no usable signal) keeps the honest "Calibrating"
         // placeholder, matching StressView's empty state. Fitness age / Vitality keep their merged reads.
-        stressToday = StressModel(days: repo.days, stored: await stressStoredA)?.score
-        fitnessAgeToday = (await fitnessAgeSeriesA).last?.value
-        vo2maxToday = (await vo2maxSeriesA).last?.value   // #1391: latest banked VO₂max estimate
-        vitalityToday = (await vitalitySeriesA).last?.value
+        stressToday = StressModel(days: repo.days, stored: stressStored)?.score
+        fitnessAgeToday = fitnessAgeResult.last?.value
+        vo2maxToday = vo2maxResult.last?.value   // #1391: latest banked VO₂max estimate
+        vitalityToday = vitalityResult.last?.value
         // Hydration card (opt-in): today's stored total + the sex/Effort goal. Only loaded when the
         // feature is on, so a disabled feature does zero work and the card stays hidden.
         await reloadHydration()
         await reloadRRUnitPolicy()
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         if let store = await repo.storeHandle() {
             let farFuture = Int(Date.distantFuture.timeIntervalSince1970)
-            xiaomiSleeps = ((try? await store.sleepSessions(deviceId: "xiaomi-band", from: 0, to: farFuture, limit: 4000))?.count) ?? 0
+            let xiaomiSleepCount = ((try? await store.sleepSessions(deviceId: "xiaomi-band", from: 0, to: farFuture, limit: 4000))?.count) ?? 0
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+            xiaomiSleeps = xiaomiSleepCount
         }
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         // #849: snapshot everything just computed onto the long-lived `repo`, keyed by the seq we loaded for,
         // so a later re-mount with unchanged data restores it in-memory instead of re-running this pass.
         // Note the Rest-tile spark (`sparks["sleep_performance"]`) is written by loadDayScoped, which always
@@ -4867,7 +4942,8 @@ struct TodayView: View {
     /// Collector flush cadence), so two minutes of cache is the same order of freshness the screen had.
     private static let todayCacheMaxAge: TimeInterval = 120
 
-    private func loadDayScoped() async {
+    private func loadDayScoped(key: TodayLoadKey) async {
+        let attempt = ScreenLoadAttempt(key)
         // #932: same-state re-mount → restore the prior day-scoped snapshot (no store queries). The exact
         // twin of the #849 history-wide short-circuit in loadAll, for the reads that follow the SELECTED
         // day: on a big library the day's hrBuckets + hrSamples reads cover 170k+ HR rows, and macOS
@@ -4884,6 +4960,7 @@ struct TodayView: View {
         // now), the reclamp's designed same-day end-extension, so the in-progress framing stays honest
         // without a query. Both key halves are captured HERE, before any await, so the snapshot at the tail
         // is keyed by the state this pass actually loaded for.
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         let loadSeq = repo.refreshSeq
         let loadDayKey = selectedDayKey
         if repo.todayDayScopedLoadedSeq == loadSeq,
@@ -4920,6 +4997,7 @@ struct TodayView: View {
         // composite and an importer sees the export's figure, exactly like the Rest detail screen.
         let restSeries = await restSeriesA
         let dayCycleSeries = await dayCycleSeriesA
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         let restByDay = Dictionary(restSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
         // The Rest TILE's sparkline (#614 follow-up). The tile's number is `restScore` (the Rest composite,
         // 0–100) but its mini-graph used to plot raw sleep MINUTES (`sparks["sleep_total_min"]`), so the
@@ -4933,9 +5011,9 @@ struct TodayView: View {
         // weeks-old series tail forever; gate the tail-fallback on freshness so a stale tail falls through
         // to the No-Data state instead of freezing.
         let restScoreLocal = Self.freshRestScore(
-            todayValue: restByDay[selectedDayKey], lastDay: restSeries.last?.day,
-            lastValue: restSeries.last?.value, isTodaySelected: selectedDayOffset == 0,
-            todayKey: selectedDayKey)
+            todayValue: restByDay[loadDayKey], lastDay: restSeries.last?.day,
+            lastValue: restSeries.last?.value, isTodaySelected: key.offset == 0,
+            todayKey: loadDayKey)
         restScore = restScoreLocal
 
         // Resolve the displayed score row, then map computed rows through durable input provenance so the
@@ -4943,22 +5021,26 @@ struct TodayView: View {
         var provenance: [String: String] = [:]
         var providers: [String: ScoreInputProvider] = [:]
         let recoveryResolved = await recoveryResolvedA
-        if let win = recoveryResolved.points.last(where: { $0.day == selectedDayKey }) {
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        if let win = recoveryResolved.points.last(where: { $0.day == loadDayKey }) {
             provenance["recovery"] = win.source
             providers["recovery"] = await repo.scoreInputProvider(
                 resolvedSource: win.source,
                 day: win.day,
                 metricKey: "recovery"
             )
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         }
         let restResolved = await restResolvedA
-        if let win = restResolved.points.last(where: { $0.day == selectedDayKey }) {
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        if let win = restResolved.points.last(where: { $0.day == loadDayKey }) {
             provenance["sleep_performance"] = win.source
             providers["sleep_performance"] = await repo.scoreInputProvider(
                 resolvedSource: win.source,
                 day: win.day,
                 metricKey: "sleep_performance"
             )
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         }
         provenanceByMetric = provenance
         providerByMetric = providers
@@ -4970,19 +5052,21 @@ struct TodayView: View {
         // blanking to an empty new-calendar-day axis (#144).
         let dayStart = Calendar.current.startOfDay(for: selectedLogicalDay)
         let calendarStart = Int(dayStart.timeIntervalSince1970)
-        let calendarEnd: Int = selectedDayOffset == 0
+        let calendarEnd: Int = key.offset == 0
             ? Int(Date().timeIntervalSince1970)
             : Int((Calendar.current.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart).timeIntervalSince1970)
         let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
         let nextDayKey = Repository.localDayKey(nextDay)
         let cycleMarkers = dayCycleMode == .sleepOnset
             ? await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey, source: "my-whoop") : []
-        let windowStart = cycleMarkers.last(where: { $0.day == selectedDayKey }).map { Int($0.value) }
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+        let windowStart = cycleMarkers.last(where: { $0.day == loadDayKey }).map { Int($0.value) }
             ?? calendarStart
         let windowEndExclusive = cycleMarkers.last(where: { $0.day == nextDayKey }).map { Int($0.value) }
             ?? calendarEnd
         let windowEndInclusive = max(windowStart, windowEndExclusive - 1)
         let hrBucketsLocal = await repo.hrBuckets(from: windowStart, to: windowEndInclusive, bucketSeconds: 300)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         // A bucket with no samples is absent from the aggregate, so without a segment break the line
         // joins its two neighbours and draws a steady climb across hours the strap recorded nothing.
         let hrSegments = hrGapSegments(bucketTs: hrBucketsLocal.map(\.ts), bucketSeconds: 300)
@@ -5003,6 +5087,7 @@ struct TodayView: View {
         // under its OWN fresh id, so a read pinned to the canonical "my-whoop" would drop the icon for a
         // re-added strap (the #904/#908 family). nil (no classed sample) hides the icon.
         let stepClassLocal = await repo.stepActivityClassLatest(from: windowStart, to: windowEndInclusive)
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         stepActivityClassToday = stepClassLocal
 
         // #860 item 1: the launch auto-land (#605/#739 "snap to the most recent data day when today is
@@ -5018,9 +5103,9 @@ struct TodayView: View {
         // engine will eventually persist. Below StrainScorer.minReadings the scorer returns nil and the
         // gauge falls back to the stored row (never a fabricated value); a navigated past day clears it.
         let liveStrainLocal: Double?
-        if selectedDayOffset == 0 {
+        if key.offset == 0 {
             let mode = DayCycleMode.persisted(UserDefaults.standard.string(forKey: DayCycleMode.storageKey))
-            let cycleOnset = dayCycleSeries.last(where: { $0.day <= selectedDayKey })
+            let cycleOnset = dayCycleSeries.last(where: { $0.day <= loadDayKey })
                 .map { Int($0.value.rounded()) }
             let effortStart = mode == .sleepOnset ? (cycleOnset ?? windowStart) : windowStart
             // An EXPLICIT limit, not the 8000 default: that default is chart-sized, and this read is
@@ -5031,6 +5116,7 @@ struct TodayView: View {
             // other whole-window HR consumer already passes.
             let todayHr = await repo.hrSamples(from: effortStart, to: windowEndInclusive,
                                                limit: 200_000)
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
             // #2460: the manual HR-max override, then Tanaka, exactly as AnalyticsEngine resolves it
             // for the STORED day. These two numbers meet in `effectiveEffort`, which takes the larger,
             // so a live value on the formula's yardstick outvoted an override set because the real
@@ -5041,10 +5127,12 @@ struct TodayView: View {
             let sex = profile.sex
             // The full-day fingerprint and score are pure; do not occupy the main actor
             // while the Today cards are scrolling or responding to touch.
-            liveStrainLocal = await Task.detached(priority: .utility) {
+            let strain = await Task.detached(priority: .utility) {
                 StrainScorer.strain(todayHr, maxHR: maxHR, restingHR: restHR,
                                     method: method, sex: sex)
             }.value
+            guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
+            liveStrainLocal = strain
         } else {
             liveStrainLocal = nil
         }
@@ -5069,9 +5157,10 @@ struct TodayView: View {
         // single block" pick — that could disagree with the Sleep tab and the Coupled view's bed→wake
         // read for a night stored as more than one block (#294). Drives the HR sleep band + the recovery
         // marker's wake anchor.
-        let overlapping = await repo.allSleepSessions(days: selectedDayOffset + 2)
+        let overlapping = await repo.allSleepSessions(days: key.offset + 2)
             .filter { $0.endTs > windowStart && $0.startTs < windowEndExclusive }
         let habitualMidsleepSecLocal = await repo.habitualMidsleepSec()
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled) else { return }
         let sleepTodayLocal = SleepView.mainNightSpan(overlapping, habitualMidsleepSec: habitualMidsleepSecLocal)
             .map { span in
                 CachedSleepSession(startTs: span.start, endTs: span.end,
@@ -5088,7 +5177,8 @@ struct TodayView: View {
         // skipping here costs nothing but a cache miss. The snapshot is built from the LOCALS captured at
         // each computation point, never from `@State` at tail time: a cancelled sibling pass's interleaved
         // `@State` writes (its awaits still complete) can therefore never leak into this pass's bank.
-        guard loadDayKey == selectedDayKey, !Task.isCancelled else { return }
+        guard attempt.accepts(todayLoadKey, cancelled: Task.isCancelled),
+              loadDayKey == selectedDayKey else { return }
         repo.todayDayScopedCache = TodayDayScopedCache(
             restSpark: restSparkLocal,
             restScore: restScoreLocal,
@@ -5416,8 +5506,8 @@ struct TodayView: View {
 
 /// `.task(id:)` key combining the data refresh sequence with the selected day so a reload runs on
 /// either a data change or a day-navigation change (the HR trend + Rest score are day-scoped).
-private struct TodayLoadKey: Equatable {
-    let seq: Int
+struct TodayLoadKey: Equatable {
+    let generation: Int
     let offset: Int
     let dayCycleMode: String
 }
@@ -5975,6 +6065,7 @@ enum RecordingState: Equatable {
 
     return TodayView()
         .environmentObject(repo)
+        .environmentObject(RefreshCoordinator())
         .frame(width: 920, height: 940)
         .preferredColorScheme(.dark)
 }

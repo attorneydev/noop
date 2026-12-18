@@ -37,6 +37,9 @@ struct WorkoutsView: View {
     /// pattern (HealthView.swift:17-22, 44-46), so a tick re-renders only that small leaf.
     @EnvironmentObject var profile: ProfileStore
     @EnvironmentObject var intelligence: IntelligenceEngine
+    #if os(iOS)
+    @EnvironmentObject private var coordinator: RefreshCoordinator
+    #endif
 
     // Exercise-distance preference (#1913). Unset follows the original combined preference.
     @AppStorage(UnitPrefs.systemKey) private var unitSystemRaw = UnitSystem.metric.rawValue
@@ -74,6 +77,7 @@ struct WorkoutsView: View {
     /// Daily active-calorie totals (day "yyyy-MM-dd" → kcal) for the 13-week heatmap, loaded alongside the
     /// rows. Empty until loaded / when there's no daily-calorie data (the heatmap then hides itself).
     @State private var dailyKcal: [String: Double] = [:]
+    @State private var pulling = false
 
     // Revision bumped on every `allRows` assignment so the derived-rows memo rebuilds after local
     // reloads/edits too, not only when the repository's refresh sequence changes.
@@ -182,7 +186,7 @@ struct WorkoutsView: View {
         let resolved = derivedRows.resolvedRange
         let trendRows = derivedRows.trendRows
         return ScreenScaffold(title: "Workouts", subtitle: "Every session, threaded together.",
-                       onRefresh: { await repo.refresh() },
+                       onRefresh: { await refreshPull() },
                        // PERF: the column ends in the full "All Sessions" log (the breakdown grid, the
                        // zones card, and a row-per-session table). On a large imported history the eager
                        // VStack built every section + the whole table up-front; the LazyVStack path (which
@@ -223,26 +227,9 @@ struct WorkoutsView: View {
                 sessionsSection(rows: windowRows)
             }
         }
-        .task(id: repo.refreshSeq) {
-            guard !usesPreviewRows else { return }
-            // #797: read only the currently-loaded window (bounded on first paint), not the whole history.
-            let r = await repo.workoutRows(days: loadedWindowDays ?? 4000)
-            allRows = r
-            allRowsRevision += 1
-            let wasLoaded = loaded
-            loaded = true
-            if !wasLoaded {
-                range = defaultRange(for: r)
-                seededInitialRange = true
-            }
-            // 13-week active-calorie heatmap: pull ~100 days of daily metrics and map day → active kcal.
-            // Loaded AFTER `loaded`/range are set so the secondary heatmap never delays the list's first
-            // paint — the card is hidden until this populates, then appears in place.
-            let toDay = todayDayString()
-            let fromDate = Calendar.current.date(byAdding: .day, value: -100, to: Date()) ?? Date()
-            let metrics = await repo.dailyMetrics(fromDay: Self.dayFormatter.string(from: fromDate), toDay: toDay)
-            dailyKcal = Dictionary(metrics.compactMap { m in m.activeKcalEst.map { (m.day, $0) } },
-                                   uniquingKeysWith: max)
+        .task(id: dataGeneration) {
+            guard !usesPreviewRows, !pulling else { return }
+            await loadScreen(seedSelection: true)
         }
         .onAppear {
             // Preview-seeded rows skip `.task`; still choose a range that has data.
@@ -318,12 +305,65 @@ struct WorkoutsView: View {
     /// secondary path for edit/relabel/delete.
     private func openDetail(_ row: WorkoutRow) { detail = WorkoutDetailTarget(row: row) }
 
+    private var pullCoordinator: RefreshCoordinator? {
+        #if os(iOS)
+        coordinator
+        #else
+        AppModel.shared?.refreshCoordinator
+        #endif
+    }
+
+    private var dataGeneration: Int {
+        #if os(iOS)
+        screenDataGeneration(repositoryGeneration: repo.refreshSeq,
+                             settledGeneration: coordinator.settledGeneration)
+        #else
+        repo.refreshSeq
+        #endif
+    }
+
+    private func refreshPull() async {
+        guard !pulling else { return }
+        pulling = true
+        await performScreenPullRefresh(repo: repo, coordinator: pullCoordinator)
+        await loadScreen(seedSelection: !loaded)
+        pulling = false
+    }
+
+    /// Read the bounded workout window and the 13-week heatmap, then publish both together.
+    private func loadScreen(seedSelection: Bool) async {
+        let windowDays = loadedWindowDays
+        let key = WorkoutsLoadKey(generation: dataGeneration, windowDays: windowDays,
+                                  seedSelection: seedSelection)
+        let attempt = ScreenLoadAttempt(key)
+        let toDay = todayDayString()
+        let fromDate = Calendar.current.date(byAdding: .day, value: -100, to: Date()) ?? Date()
+        let fromDay = Self.dayFormatter.string(from: fromDate)
+        async let rowsA = repo.workoutRows(days: windowDays ?? 4000)
+        async let metricsA = repo.dailyMetrics(fromDay: fromDay, toDay: toDay)
+        let r = await rowsA
+        let metrics = await metricsA
+        let current = WorkoutsLoadKey(generation: dataGeneration, windowDays: loadedWindowDays,
+                                      seedSelection: seedSelection)
+        guard attempt.accepts(current, cancelled: Task.isCancelled) else { return }
+        let kcal = Dictionary(metrics.compactMap { m in m.activeKcalEst.map { (m.day, $0) } },
+                              uniquingKeysWith: max)
+        let wasLoaded = loaded
+        dailyKcal = kcal
+        allRows = r
+        allRowsRevision += 1
+        loaded = true
+        if seedSelection && !wasLoaded {
+            range = defaultRange(for: r)
+            seededInitialRange = true
+        }
+    }
+
     /// Re-read every source after a mutation so the screen reflects the new state immediately.
     /// Keeps the user's current range — only the initial load picks a default — and the auto-widen
     /// (`effectiveRange`) still covers a now-empty window.
     private func reload() async {
-        allRows = await repo.workoutRows(days: loadedWindowDays ?? 4000)
-        allRowsRevision += 1
+        await loadScreen(seedSelection: false)
     }
 
     // MARK: - Derived rows cache
@@ -395,7 +435,7 @@ struct WorkoutsView: View {
     }
 
     private struct RecoveryTrendTaskID: Equatable {
-        let refreshSeq: Int
+        let generation: Int
         let hrMax: Int
         let allRowsRevision: Int
         let rowCount: Int
@@ -406,7 +446,7 @@ struct WorkoutsView: View {
 
     private func recoveryTrendTaskID(derived: DerivedRows) -> RecoveryTrendTaskID {
         RecoveryTrendTaskID(
-            refreshSeq: repo.refreshSeq,
+            generation: dataGeneration,
             hrMax: profile.hrMax,
             allRowsRevision: allRowsRevision,
             rowCount: allRows.count,
@@ -433,6 +473,7 @@ struct WorkoutsView: View {
 
     private func loadRecoveryTrend(rows: [WorkoutRow]) async {
         guard !usesPreviewRows else { recoveryTrend = []; return }
+        let generation = dataGeneration
         var built: [WorkoutRecoveryTrendPoint] = []
         for row in rows {
             if Task.isCancelled { return }
@@ -442,7 +483,7 @@ struct WorkoutsView: View {
                 built.append(WorkoutRecoveryTrendPoint(startTs: row.startTs, result: result))
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == dataGeneration else { return }
         recoveryTrend = built
     }
 
@@ -489,8 +530,7 @@ struct WorkoutsView: View {
         // A bounded range that fits inside what's already loaded needs no wider read.
         if let pickedDays = picked.days, pickedDays <= (loadedWindowDays ?? 0) { return }
         loadedWindowDays = nil
-        allRows = await repo.workoutRows(days: 4000)
-        allRowsRevision += 1
+        await loadScreen(seedSelection: false)
     }
 
     // MARK: - Post-log activity-cost note (#439)
@@ -2152,6 +2192,12 @@ private struct WorkoutRecoveryTrendChart: View {
     }
 }
 
+struct WorkoutsLoadKey: Equatable {
+    let generation: Int
+    let windowDays: Int?
+    let seedSelection: Bool
+}
+
 #if DEBUG
 @MainActor
 private func previewWorkoutRows() -> [WorkoutRow] {
@@ -2192,6 +2238,7 @@ private func previewWorkoutRows() -> [WorkoutRow] {
         .environmentObject(repo)
         .environmentObject(ProfileStore())
         .environmentObject(AppModel())
+        .environmentObject(RefreshCoordinator())
         .environmentObject(IntelligenceEngine(repo: repo, profile: ProfileStore(), deviceId: "preview"))
         .frame(width: 1040, height: 940)
         .preferredColorScheme(.dark)
@@ -2203,6 +2250,7 @@ private func previewWorkoutRows() -> [WorkoutRow] {
         .environmentObject(repo)
         .environmentObject(ProfileStore())
         .environmentObject(AppModel())
+        .environmentObject(RefreshCoordinator())
         .environmentObject(IntelligenceEngine(repo: repo, profile: ProfileStore(), deviceId: "preview"))
         .frame(width: 1040, height: 600)
         .preferredColorScheme(.dark)
