@@ -131,7 +131,7 @@ struct ScoringRequestGate {
         }
         if let completed = activeRequest {
             let persisted = result == .scored && notifyPersisted
-            for id in Array(waiters.keys) {
+            for id in waiters.keys.sorted() {
                 guard var waiter = waiters[id], !waiter.persistedNotified,
                       completed.satisfies(waiter.request) else { continue }
                 if persisted {

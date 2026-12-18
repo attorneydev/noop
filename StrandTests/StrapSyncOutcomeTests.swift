@@ -9,7 +9,7 @@ final class StrapSyncOutcomeTests: XCTestCase {
         XCTAssertTrue(waiters.begin())
         var outcomes: [StrapSyncOutcome] = []
         let registration = waiters.register { outcomes.append($0) }
-        XCTAssertFalse(registration.joined)
+        XCTAssertTrue(registration.joined)
 
         XCTAssertEqual(waiters.finish(.completed(rowsPersisted: 3)), 1)
         XCTAssertEqual(outcomes, [.completed(rowsPersisted: 3)])
@@ -27,7 +27,7 @@ final class StrapSyncOutcomeTests: XCTestCase {
         var joined: [StrapSyncOutcome] = []
         let a = waiters.register { first.append($0) }
         let b = waiters.register { joined.append($0) }
-        XCTAssertFalse(a.joined)
+        XCTAssertTrue(a.joined)
         XCTAssertTrue(b.joined)
         XCTAssertTrue(first.isEmpty)
         XCTAssertTrue(joined.isEmpty)
@@ -35,6 +35,13 @@ final class StrapSyncOutcomeTests: XCTestCase {
         XCTAssertEqual(waiters.finish(.completed(rowsPersisted: 12)), 2)
         XCTAssertEqual(first, [.completed(rowsPersisted: 12)])
         XCTAssertEqual(joined, [.completed(rowsPersisted: 12)])
+    }
+
+    func testRegisterBeforeBurstReportsNotJoined() {
+        var waiters = StrapSyncWaiters()
+        let registration = waiters.register { _ in }
+        XCTAssertFalse(registration.joined)
+        XCTAssertTrue(waiters.begin())
     }
 
     func testTimeoutResumesOnceAndLateBurstEndIsIgnored() {

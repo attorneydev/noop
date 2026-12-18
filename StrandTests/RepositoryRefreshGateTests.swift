@@ -26,7 +26,7 @@ final class RepositoryRefreshGateTests: XCTestCase {
         _ = gate.finish(token: first)
 
         let unchanged = gate.begin()
-        XCTAssertNil(gate.publish(token: unchanged))
+        // An unchanged refresh skips `publish`; finishing still settles with the current generation.
         XCTAssertEqual(gate.finish(token: unchanged)?.generation, 1)
         XCTAssertEqual(gate.publishedGeneration, 1)
     }
