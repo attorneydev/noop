@@ -45,7 +45,11 @@ final class LiveActivityController {
     private var slow: (day: String, values: TodayValues.Snapshot)?
     private var slowLoadedAt: Date = .distantPast
     private var slowLoadedSeq = -1
+    private var slowLoadedIntakeSeq = -1
     private var dayCheckedAt: Date = .distantPast
+    /// Last background today-only Effort refresh started, and whether one is still in flight.
+    private var lastEffortRefreshAt: Date?
+    private var effortRefreshRunning = false
     private static let slowEvery: TimeInterval = 300
     /// A rescore (a sync landing) reloads sooner than `slowEvery`, but never more often than this.
     private static let slowFloor: TimeInterval = 30
@@ -122,7 +126,9 @@ final class LiveActivityController {
         logPushCountIfDue(at: Date())
         let connected = model.live.connected
         let layout = LiveBannerPrefs.slots()
+        let foreground = appActive ?? (UIApplication.shared.applicationState == .active)
         loadSlowIfDue(model, needsPeriods: layout.metrics.contains { $0 == .netEnergyWeek || $0 == .netEnergyMonth })
+        refreshBackgroundEffortIfDue(model, isBackground: !foreground)
         let d = UserDefaults.standard
         let imperial = UnitSystem(rawValue: d.string(forKey: UnitPrefs.systemKey) ?? "") == .imperial
         dropSlowOnANewDay()
@@ -140,8 +146,29 @@ final class LiveActivityController {
                                                      ring: $0.ring, label: $0.label)
         }
         update(bpm: values.bpm, connected: connected, standsAside: standsAside(),
-               appActive: appActive ?? (UIApplication.shared.applicationState == .active),
-               slots: slots, rows: layout.rows)
+               appActive: foreground, slots: slots, rows: layout.rows)
+    }
+
+    /// Keeps the stored Effort of the current day moving while NOOP runs in the background with the
+    /// strap streaming, at most once per `BackgroundEffortRefreshPolicy.interval` and never during an
+    /// offload or a full re-score. A changed strain bumps `repo.refreshSeq`, which reloads the slow values.
+    private func refreshBackgroundEffortIfDue(_ model: AppModel, isBackground: Bool) {
+        let now = Date()
+        guard !effortRefreshRunning,
+              BackgroundEffortRefreshPolicy.shouldRefresh(
+                isBackground: isBackground,
+                connected: model.live.connected,
+                streaming: model.live.heartRate != nil,
+                strapSyncing: model.live.backfilling,
+                rescoreRunning: model.intelligence.computing,
+                lastRefreshAt: lastEffortRefreshAt, now: now) else { return }
+        lastEffortRefreshAt = now
+        effortRefreshRunning = true
+        Task { [weak self, weak model] in
+            defer { self?.effortRefreshRunning = false }
+            guard let model else { return }
+            await model.intelligence.refreshTodayStrain()
+        }
     }
 
     /// The slow values belong to one day: once it is not today's (the rollover), drop them and read again. Checked
@@ -160,11 +187,14 @@ final class LiveActivityController {
     /// nets hourly; a change reaches the banner through `refreshBanner`, so the push policy applies.
     private func loadSlowIfDue(_ model: AppModel, needsPeriods: Bool) {
         let now = Date(), age = now.timeIntervalSince(slowLoadedAt)
-        let rescored = model.repo.refreshSeq != slowLoadedSeq && age >= Self.slowFloor
+        let seqMoved = model.repo.refreshSeq != slowLoadedSeq
+            || model.repo.energyIntakeSeq != slowLoadedIntakeSeq
+        let rescored = seqMoved && age >= Self.slowFloor
         let wantsPeriods = needsPeriods && now.timeIntervalSince(periodsLoadedAt) >= Self.periodsEvery
         guard age >= Self.slowEvery || rescored || wantsPeriods else { return }
         slowLoadedAt = now
         slowLoadedSeq = model.repo.refreshSeq
+        slowLoadedIntakeSeq = model.repo.energyIntakeSeq
         if wantsPeriods { periodsLoadedAt = now }
         Task { [weak self, weak model] in
             guard let model else { return }
@@ -173,11 +203,18 @@ final class LiveActivityController {
             let values = await TodayValues.snapshot(repo: model.repo, profile: profile)
             let p = wantsPeriods ? await model.repo.energyPeriodSummaries(profile: profile) : nil
             guard let self else { return }
-            let changed = self.slow?.values != values || self.slow?.day != day
+            let previous = self.slow
+            let changed = previous?.values != values || previous?.day != day
                 || (p != nil && (self.periods?.week != p?.week || self.periods?.month != p?.month))
             self.slow = (day, values)
             if let p { self.periods = (p.week, p.month) }
-            if changed { self.refreshBanner() }
+            if changed {
+                if let previous, previous.values != values {
+                    let names = TodayValues.changedFieldNames(from: previous.values, to: values)
+                    if !names.isEmpty { self.log("slow values changed: \(names.joined(separator: ", "))") }
+                }
+                self.refreshBanner()
+            }
         }
     }
 

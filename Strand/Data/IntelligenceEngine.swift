@@ -53,6 +53,8 @@ final class IntelligenceEngine: ObservableObject {
     /// the very next pass cannot re-arm a second time (the Android twin is hard-bounded to exactly one
     /// re-pass; this mirrors it). Reset by any pass whose heal finds nothing, restoring the budget.
     private var healRearmedThisCycle = false
+    /// True while the light today-only Effort refresh is reading/scoring, so ticks cannot overlap it.
+    private var refreshingTodayStrain = false
 
     /// #1005 BATTERY: in-memory per-day reuse for `analyzeRecent`'s pass-1 loop, keyed by day → (per-day
     /// cache key, the scored `DayScan`). On a heavy user (21 nights, ~178 k HR rows/night, a 1.26 GB store)
@@ -3615,6 +3617,90 @@ final class IntelligenceEngine: ObservableObject {
         let r = a % b
         return (r != 0 && (r < 0) != (b < 0)) ? r + b : r
     }
+
+    /// Recompute ONLY today's stored Effort from the same scorer and inputs the full pass uses, for
+    /// the light background refresh while the strap streams. Returns whether a new strain was written.
+    @discardableResult
+    func refreshTodayStrain() async -> Bool {
+        guard !computing, !refreshingTodayStrain else { return false }
+        refreshingTodayStrain = true
+        defer { refreshingTodayStrain = false }
+        guard let store = await repo.storeHandle() else { return false }
+        let nowDate = Date()
+        let now = Int(nowDate.timeIntervalSince1970)
+        let tzOffset = TimeZone.current.secondsFromGMT()
+        let nowLocalMidnight = Self.midnightLocal(now, offsetSec: tzOffset)
+        let day = AnalyticsEngine.dayString(nowLocalMidnight, offsetSec: tzOffset)
+        let computedId = deviceId + "-noop"
+        let existingRows = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day)) ?? []
+        guard let existing = existingRows.first(where: { $0.day == day }) else { return false }
+
+        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let regDevices = (try? registry.all()) ?? []
+        let regActiveId = (try? registry.activeDeviceId()) ?? deviceId
+        let dayMid = Self.midnightLocal(nowLocalMidnight, offsetSec: tzOffset)
+        let dayEnd = dayMid + 86_400 - 1
+        let from = dayMid - StreamReadCap.lookbackSeconds
+        let to = Self.sleepReadWindowEnd(dayStart: dayMid, nowLocalMidnight: nowLocalMidnight, now: now)
+        let owner = await Self.resolveDayOwner(day: day, from: from, to: to, store: store,
+                                               devices: regDevices, activeId: regActiveId,
+                                               registry: registry, fallbackDeviceId: deviceId)
+
+        let mode = DayCycleMode.persisted(UserDefaults.standard.string(forKey: DayCycleMode.storageKey))
+        let dayHr: [HRSample]
+        if mode == .sleepOnset,
+           let onset = (await repo.exploreSeries(key: DayCycleIntelligenceIntegration.onsetKey,
+                                                 source: "my-whoop"))
+                .last(where: { $0.day == day }).map({ Int($0.value.rounded()) }),
+           onset <= now {
+            // Same union window `DayCycleIntelligenceIntegration.compute` scores today's Effort over.
+            var owners = [owner]
+            let physiologyOwners = ([regActiveId]
+                + regDevices.filter { $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame }.map(\.id)
+                + [Repository.whoopSource])
+            for id in physiologyOwners where !owners.contains(id) { owners.append(id) }
+            let lastTs = now - 1
+            var byTs: [Int: HRSample] = [:]
+            if lastTs >= onset {
+                for id in owners {
+                    let rows = (try? await store.hrSamples(deviceId: id, from: onset, to: lastTs,
+                                                           limit: 200_000)) ?? []
+                    for row in rows where byTs[row.ts] == nil { byTs[row.ts] = row }
+                }
+            }
+            dayHr = byTs.values.sorted { $0.ts < $1.ts }
+        } else {
+            dayHr = (try? await store.hrSamples(deviceId: owner, from: dayMid, to: dayEnd,
+                                                limit: 200_000)) ?? []
+        }
+
+        let maxHR = profile.effortHRmax
+        let restHR = existing.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
+        let method = PuffinExperiment.effortMethod
+        let sex = profile.sex
+        let strain = await Task.detached(priority: .utility) {
+            StrainScorer.strain(dayHr, maxHR: maxHR, restingHR: restHR, method: method, sex: sex)
+        }.value
+
+        guard strain != existing.strain, !computing else { return false }
+        do {
+            // Re-read the row just before writing so the full-row upsert carries the latest other cells.
+            let freshRows = try await store.dailyMetrics(deviceId: computedId, from: day, to: day)
+            guard let fresh = freshRows.first(where: { $0.day == day }) else { return false }
+            guard strain != fresh.strain, !computing else { return false }
+            _ = try await store.upsertDailyMetrics([fresh.with(strain: strain)], deviceId: computedId)
+            if strain != nil {
+                _ = try? await store.persistMetricSeriesWithProvenance(
+                    points: [],
+                    provenance: [ScoreInputProvenanceRow(day: day, key: "strain", sourceId: owner)],
+                    deviceId: computedId)
+            }
+        } catch {
+            return false
+        }
+        await repo.refresh()
+        return true
+    }
 }
 
 // `internal`, not `private`: the two `with(...)` rebuilds below are the seams a new DailyMetric column
@@ -3653,6 +3739,16 @@ extension DailyMetric {
                     disturbances: disturbances, restingHr: restingHr, avgHrv: avgHrv, recovery: recovery,
                     strain: strain, exerciseCount: exerciseCount, spo2Pct: spo2Pct,
                     skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
+                    activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn,
+                    skinTempC: skinTempC, sleepHrOnly: sleepHrOnly)
+    }
+
+    /// Rebuild with a substituted strain (today-only background Effort refresh), leaving every other cell.
+    func with(strain s: Double?) -> DailyMetric {
+        DailyMetric(day: day, totalSleepMin: totalSleepMin, efficiency: efficiency, deepMin: deepMin,
+                    remMin: remMin, lightMin: lightMin, disturbances: disturbances, restingHr: restingHr,
+                    avgHrv: avgHrv, recovery: recovery, strain: s, exerciseCount: exerciseCount,
+                    spo2Pct: spo2Pct, skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
                     activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn,
                     skinTempC: skinTempC, sleepHrOnly: sleepHrOnly)
     }

@@ -39,25 +39,6 @@ final class HealthKitBridge: ObservableObject {
     /// just ran already read its window. Paired with `lastSync` (the time). Reset to 0 by a failed sync,
     /// so a failure never lets a later wake be skipped on the strength of it.
     private var lastSyncDays = 0
-    /// How long an observer wake will accept a just-completed sync instead of running its own.
-    ///
-    /// Six sample types carry `enableBackgroundDelivery(frequency: .hourly)`, and two of them —
-    /// `.heartRate` and `.activeEnergyBurned` — get new samples continuously on a worn Apple Watch, so in
-    /// practice several observers wake within moments of each other every hour. Each wake used to run a
-    /// FULL sync: ~15 HealthKit aggregate queries plus a write-back, no matter which type woke it.
-    ///
-    /// Scoping the queries to the woken type is NOT an option: the rows are upserted with
-    /// `ON CONFLICT DO UPDATE SET x = excluded.x` on every column, a full replace, so a sync that skipped
-    /// a query would write NULL over that day's stored value and wipe it. Coalescing is safe instead
-    /// because it changes nothing about what a sync reads — it only declines to repeat one.
-    ///
-    /// Skipping is lossless: `sync` re-reads AGGREGATES for a window, so a sync that already covered this
-    /// wake's days has ingested its samples. The anchor exists only to name the window (see
-    /// `fetchTouchedDayWindow`), which is why it is still advanced on a skip.
-    ///
-    /// The Android side has had this shape all along — `syncHealthConnectIfStale` gates its Health Connect
-    /// import on a staleness interval. This brings iOS in line.
-    private static let observerCoalesceWindow: TimeInterval = 15 * 60
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -298,7 +279,7 @@ final class HealthKitBridge: ObservableObject {
     /// The QUANTITY types we want a live observer + hourly background delivery on. This is the subset of
     /// `quantityReadIds` that actually feeds Charge/Rest/Effort/Fitness Age, so a watch-only user's numbers
     /// refresh on their own rather than only when the app is foregrounded. `enableLiveDelivery` observes
-    /// these plus sleep and workouts; this list is not the whole observed set.
+    /// these plus sleep, workouts and dietary intake; this list is not the whole observed set.
     /// We deliberately do NOT observe the body-composition reads (weight/BMI/etc.) — those don't move a
     /// score and a manual weigh-in shouldn't wake the app every hour.
     private static let liveQuantityIds: [HKQuantityTypeIdentifier] = [
@@ -322,6 +303,9 @@ final class HealthKitBridge: ObservableObject {
             if let t = HKObjectType.quantityType(forIdentifier: id) { types.append(t) }
         }
         if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { types.append(sleep) }
+        // Food logged in another app (Yazio → Apple Health) feeds Net Energy, so observe it too; without
+        // this a meal never woke NOOP and net intake only refreshed on an unrelated wake or app open.
+        if let dietary = HKObjectType.quantityType(forIdentifier: .dietaryEnergyConsumed) { types.append(dietary) }
         // Workouts, for the same reason the scored reads are here: without an observer a Watch workout
         // reached NOOP only at the next foreground open, or whenever an unrelated type happened to wake
         // the app, so up to an hour late and sometimes longer (#2265).
@@ -365,11 +349,17 @@ final class HealthKitBridge: ObservableObject {
             store.execute(observer)
             observerQueries[key] = observer
 
-            // Hourly is the finest cadence HealthKit honours for most types and is plenty for daily
-            // aggregate scores. Failure here is non-fatal: the foreground catch-up still backfills.
-            store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+            // Ask for immediate delivery for dietary intake so a fresh food log reaches the banner's Net
+            // Energy promptly; HealthKit may coalesce or downgrade it to hourly, in which case the next
+            // wake or foreground catch-up picks it up. Hourly is plenty for daily aggregate scores and is
+            // the finest cadence HealthKit honours for most types. Failure is non-fatal: the foreground
+            // catch-up still backfills.
+            let frequency: HKUpdateFrequency = type.identifier == dietaryEnergyTypeId ? .immediate : .hourly
+            store.enableBackgroundDelivery(for: type, frequency: frequency) { _, _ in }
         }
     }
+
+    private static let dietaryEnergyTypeId = HKQuantityTypeIdentifier.dietaryEnergyConsumed.rawValue
 
     /// Drive an incremental sync off an observer wake. We use an `HKAnchoredObjectQuery` per type to
     /// learn the span of days touched since we last looked (persisting the anchor so the same samples
@@ -378,6 +368,7 @@ final class HealthKitBridge: ObservableObject {
     /// keeps every per-day average correct and idempotent — `sync` upserts are keyed by day.
     private func syncFromObserver(type: HKSampleType) async {
         guard auth == .authorized else { return }
+        let wakeAt = Date()
         // #1578: counted before any early return, so the ratio of wakes to syncs is honest. Coalescing
         // cuts the work per wake, not the wakes — this is what shows whether the wake itself is the cost.
         HealthSyncStats.recordWake()
@@ -404,9 +395,9 @@ final class HealthKitBridge: ObservableObject {
         // skip; and because `lastSync` is only written by a sync that RAN, the skipping would keep it stale
         // and background Health ingestion would stay dead until a foreground catch-up (which ignores this
         // gate) broke the loop. Cheap to exclude, so exclude it.
-        let sinceLastSync = lastSync.map { Date().timeIntervalSince($0) }
-        if let age = sinceLastSync, age >= 0, age < Self.observerCoalesceWindow,
-           window <= lastSyncDays {
+        if HealthObserverWakePolicy.shouldCoalesce(wakeAt: wakeAt, lastSync: lastSync,
+                                                    lastSyncDays: lastSyncDays, windowDays: window,
+                                                    now: Date()) {
             HealthSyncStats.recordCoalesced()
             // Deliberately do NOT advance the anchor here. Samples that landed AFTER that sync's reads but
             // before this wake are not in the store yet, and advancing past them would leave them to be
@@ -787,7 +778,8 @@ final class HealthKitBridge: ObservableObject {
             lastSync = Date()
             repo.noteEnergyIntakeChanged()   // Today's Net Energy tiles re-read the freshly synced intake
             // Record the window alongside the time: an observer wake may only stand down for a sync that
-            // actually covered ITS days (see `observerCoalesceWindow`). Set on the success path only.
+            // actually covered ITS days and finished after the wake arrived (`HealthObserverWakePolicy`).
+            // Set on the success path only.
             lastSyncDays = days
             lastError = nil
             return true
