@@ -18,7 +18,7 @@ final class BackgroundEffortRefreshPolicyTests: XCTestCase {
     }
 
     func testSkipsInForeground() {
-        XCTAssertFalse(should(isBackground: false))
+        XCTAssertFalse(should(false))
     }
 
     func testSkipsWithoutConnectedOrStreamingStrap() {
