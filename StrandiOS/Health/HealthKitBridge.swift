@@ -70,6 +70,18 @@ final class HealthKitBridge: ObservableObject {
     /// Query cutoff (`end`) of the last SUCCESSFUL sync's reads. Completion time alone does not prove
     /// coverage: a sync that started before a wake finished after it but never queried the new sample.
     private var lastSyncCutoff: Date?
+    /// Timestamp of the last completed 30-day full sync in this session. Warm automatic foreground
+    /// resumes after this only need an incremental 3-day window instead of re-reading 30 full days.
+    private var lastFull30DaySync: Date?
+    /// Per-writer fingerprints so repeated write-backs skip HealthKit delete+save churn when NOOP's
+    /// outgoing data has not changed.
+    private var lastVitalsWriteFingerprint: String?
+    private var lastSleepWriteFingerprint: String?
+    private var lastWorkoutsWriteFingerprint: String?
+    /// Session caches avoiding N+1 HealthKit route/HR/step queries for already-settled workouts.
+    private var checkedWorkoutRouteUUIDs: Set<UUID> = []
+    private var checkedWorkoutHRUUIDs: Set<UUID> = []
+    private var settledAppleWorkoutsByUUID: [UUID: WorkoutRow] = [:]
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -179,14 +191,31 @@ final class HealthKitBridge: ObservableObject {
 
     /// UserDefaults flag gating the one-time 365-day `dietaryEnergyConsumed` backfill (Netto Energy screen).
     private static let intakeBackfilledKey = "applehealth.intake365.backfilled"
+    private static let intakeBackfillCheckedAtKey = "applehealth.intake365.lastCheckedAt"
 
     /// UserDefaults flag gating the one-time 365-day `vo2Max` backfill (Netto: history WHOOP wrote to Health).
     private static let vo2max365BackfilledKey = "applehealth.vo2max365.backfilled"
+    private static let vo2maxBackfillCheckedAtKey = "applehealth.vo2max365.lastCheckedAt"
 
     /// UserDefaults key gating the one-time 90-day hourly-step backfill (see the hourly collection
     /// below). Set once the first hourly-step HealthKit query actually returns rows; every later
     /// `sync()` only walks the same window the daily collectors already use.
     private static let hourlyStepsBackfilledKey = "applehealth.hourlySteps.backfilled"
+    private static let hourlyStepsBackfillCheckedAtKey = "applehealth.hourlySteps.lastCheckedAt"
+
+    /// Automatic foreground/launch cooldown so quick app switches do not re-run HealthKit queries.
+    private static let foregroundSyncCooldown: TimeInterval = 120
+    /// Minimum spacing before retrying a one-time deep backfill that returned 0 samples.
+    private static let emptyBackfillRetryInterval: TimeInterval = 86_400
+
+    private func shouldRunBackfill(doneKey: String, checkedAtKey: String, now: Date) -> Bool {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: doneKey) { return false }
+        let lastChecked = defaults.double(forKey: checkedAtKey)
+        if lastChecked <= 0 { return true }
+        let elapsed = now.timeIntervalSince1970 - lastChecked
+        return elapsed < 0 || elapsed >= Self.emptyBackfillRetryInterval
+    }
 
     /// Fingerprint the actual read and share sets, including categories and series (#2644).
     /// Keep the roles distinct: adding share access for an already-readable type must change it.
@@ -526,11 +555,33 @@ final class HealthKitBridge: ObservableObject {
         return result.outcome == .imported || result.outcome == .unchanged
     }
 
+    /// Coordinator-facing Health read pass: applies a short foreground cooldown and incremental 3-day
+    /// window once a 30-day sync has already succeeded this session, while manual pulls always run a
+    /// fresh 30-day read. Skips repository publication because the coordinator publishes once at the end.
+    func syncForCoordinator(reason: RefreshCoordinator.Reason) async -> HealthSyncOutcome {
+        guard auth == .authorized else { return .notAuthorized }
+        switch reason {
+        case .afterOffload:
+            return .unchanged
+        case .pull:
+            return await syncAndWait(days: 30, publishRepository: false)
+        case .launch, .foreground:
+            if !syncing, let last = lastSync {
+                let age = Date().timeIntervalSince(last)
+                if age >= 0, age < Self.foregroundSyncCooldown {
+                    return .unchanged
+                }
+            }
+            let days = (lastFull30DaySync == nil) ? 30 : 3
+            return await syncAndWait(days: days, publishRepository: false)
+        }
+    }
+
     /// Awaitable sync that joins an in-flight full sync instead of returning false immediately. When the
     /// running pass covers fewer days than requested, a covering follow-up is scheduled and the joiner
-    /// resumes after it. Resumes after the pass (and, when it imported data, the repository publication
-    /// that follows) finishes.
-    func syncAndWait(days: Int = 30) async -> HealthSyncOutcome {
+    /// resumes after it. Resumes after the pass (and, when `publishRepository` is true and it imported
+    /// data, the repository publication that follows) finishes.
+    func syncAndWait(days: Int = 30, publishRepository: Bool = true) async -> HealthSyncOutcome {
         while true {
             guard auth == .authorized else { return .notAuthorized }
             if syncing {
@@ -541,22 +592,22 @@ final class HealthKitBridge: ObservableObject {
                             pendingSyncFollowUpDays = max(pendingSyncFollowUpDays, days)
                         }
                     }
-                    return await publishAndReturn(result)
+                    return await publishAndReturn(result, publishRepository: publishRepository)
                 }
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     passEndWaiters.append(continuation)
                 }
                 continue
             }
-            let result = await runOwnedSync(days: days, publishRepository: true)
+            let result = await runOwnedSync(days: days, publishRepository: publishRepository)
             return result.outcome
         }
     }
 
     /// Ensure a sync that joined an older `sync` (which does not publish) still hands the caller a
     /// published repository snapshot before returning `.imported`.
-    private func publishAndReturn(_ result: SyncPassResult) async -> HealthSyncOutcome {
-        if result.outcome == .imported, !result.repositoryPublished {
+    private func publishAndReturn(_ result: SyncPassResult, publishRepository: Bool) async -> HealthSyncOutcome {
+        if publishRepository, result.outcome == .imported, !result.repositoryPublished {
             _ = await repo.refreshAndWait()
         }
         return result.outcome
@@ -569,9 +620,8 @@ final class HealthKitBridge: ObservableObject {
         inFlightSyncDays = days
         var outcome: HealthSyncOutcome = .failed
         var repositoryPublished = false
-        // #1578: time the whole pass — the ~15 aggregate reads, the upserts and the write-back. Recorded in
-        // `defer` so an early or thrown exit still contributes; a pass that cost time and then failed is
-        // exactly the one a drain report needs to show.
+        // #1578: time the read pass + upserts. Recorded in `defer` so an early or thrown exit still
+        // contributes; outbound write-back runs asynchronously afterwards so Reading Health stays fast.
         let passStart = Date()
         defer {
             inFlightSyncResult = SyncPassResult(outcome: outcome, repositoryPublished: repositoryPublished)
@@ -591,148 +641,149 @@ final class HealthKitBridge: ObservableObject {
             return SyncPassResult(outcome: .failed, repositoryPublished: false)
         }
 
-        var byDay: [String: DayAgg] = [:]
-        func agg(_ day: String) -> DayAgg { byDay[day] ?? DayAgg() }
-        // #2561 follow-up: every aggregate below feeds an upsert that writes `column = excluded.column`,
-        // so a nil from a FAILED read replaces a stored value instead of recording an absence. Each read
-        // records its own outcome here and the whole write is held back if any of them failed, because a
-        // partial write cannot say which columns it is entitled to overwrite.
+        let hkStore = self.store
+        let hydrationEnabled = UserDefaults.standard.bool(forKey: HydrationStore.enabledKey)
+        let shouldBackfillIntake = shouldRunBackfill(doneKey: Self.intakeBackfilledKey,
+                                                     checkedAtKey: Self.intakeBackfillCheckedAtKey,
+                                                     now: end)
+        let shouldBackfillVo2 = shouldRunBackfill(doneKey: Self.vo2max365BackfilledKey,
+                                                  checkedAtKey: Self.vo2maxBackfillCheckedAtKey,
+                                                  now: end)
+        let shouldBackfillHourlySteps = shouldRunBackfill(doneKey: Self.hourlyStepsBackfilledKey,
+                                                          checkedAtKey: Self.hourlyStepsBackfillCheckedAtKey,
+                                                          now: end)
+        let deepStart = cal.date(byAdding: .day, value: -365, to: cal.startOfDay(for: end))
+        let caffeineStart = cal.date(byAdding: .hour, value: -Int(CaffeineLogStore.retentionHours), to: end)
+        let hourlyStepsStart: Date = shouldBackfillHourlySteps
+            ? (cal.date(byAdding: .day, value: -90, to: cal.startOfDay(for: end)) ?? start)
+            : start
+
+        // Run all independent HealthKit queries in parallel instead of serially. Heart rate average and
+        // max share a single HKStatisticsCollectionQuery; hydration is skipped when the feature is off;
+        // empty 365-day / 90-day backfills retry at most once per 24 hours.
+        async let restingHrQ = Self.collectValues(store: hkStore, .restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteAverage)
+        async let heartRateAvgMaxQ = Self.collectHeartRateAvgMax(store: hkStore, start: start, end: end)
+        async let hrvQ = Self.collectValues(store: hkStore, .heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), start: start, end: end, op: .discreteAverage)
+        async let spo2Q = Self.collectValues(store: hkStore, .oxygenSaturation, unit: .percent(), start: start, end: end, op: .discreteAverage)
+        async let respQ = Self.collectValues(store: hkStore, .respiratoryRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteAverage)
+        async let stepsQ = Self.collectValues(store: hkStore, .stepCount, unit: .count(), start: start, end: end, op: .cumulativeSum)
+        async let activeKcalQ = Self.collectValues(store: hkStore, .activeEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum)
+        async let basalKcalQ = Self.collectValues(store: hkStore, .basalEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum)
+        async let dietaryKcalQ = Self.collectValues(store: hkStore, .dietaryEnergyConsumed, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum)
+        async let deepIntakeQ: (HealthRead, [String: Double])? = {
+            guard shouldBackfillIntake, let deepStart else { return nil }
+            return await Self.collectValues(store: hkStore, .dietaryEnergyConsumed, unit: .kilocalorie(), start: deepStart, end: start, op: .cumulativeSum)
+        }()
+        async let deepVo2Q: (HealthRead, [String: Double])? = {
+            guard shouldBackfillVo2, let deepStart else { return nil }
+            return await Self.collectValues(store: hkStore, .vo2Max, unit: HKUnit(from: "ml/kg*min"), start: deepStart, end: start, op: .discreteAverage)
+        }()
+        async let vo2Q = Self.collectValues(store: hkStore, .vo2Max, unit: HKUnit(from: "ml/kg*min"), start: start, end: end, op: .discreteAverage)
+        async let bodyMassQ = Self.collectValues(store: hkStore, .bodyMass, unit: .gramUnit(with: .kilo), start: start, end: end, op: .discreteMostRecent)
+        async let bodyFatQ = Self.collectValues(store: hkStore, .bodyFatPercentage, unit: .percent(), start: start, end: end, op: .discreteAverage)
+        async let leanMassQ = Self.collectValues(store: hkStore, .leanBodyMass, unit: .gramUnit(with: .kilo), start: start, end: end, op: .discreteMostRecent)
+        async let bmiQ = Self.collectValues(store: hkStore, .bodyMassIndex, unit: .count(), start: start, end: end, op: .discreteMostRecent)
+        async let waterQ: (HealthRead, [String: Double]) = {
+            guard hydrationEnabled else { return (.unavailable, [:]) }
+            return await Self.collectValues(store: hkStore, .dietaryWater, unit: .literUnit(with: .milli), start: start, end: end, op: .cumulativeSum)
+        }()
+        async let sleepQ = Self.collectSleepValues(store: hkStore, start: start, end: end)
+        async let caffeineQ: [CaffeineIntake]? = {
+            guard let caffeineStart else { return nil }
+            return await Self.collectCaffeineValues(store: hkStore, start: caffeineStart, end: end)
+        }()
+        async let hourlyStepsQ: Result<[(ts: Int, steps: Int)], Error> = {
+            do { return .success(try await Self.collectHourlyStepsValues(store: hkStore, start: hourlyStepsStart, end: end)) }
+            catch { return .failure(error) }
+        }()
+        async let existingWorkoutsQ = (try? await store.workouts(deviceId: appleDeviceId,
+                                                                 from: Int(start.timeIntervalSince1970) - 3600,
+                                                                 to: Int(end.timeIntervalSince1970) + 3600,
+                                                                 limit: 2000)) ?? []
+
+        let (restingHeartRateRead, restingHrVals) = await restingHrQ
+        let (heartRateRead, hrAvgVals, hrMaxVals) = await heartRateAvgMaxQ
+        let (heartRateVariabilitySDNNRead, hrvVals) = await hrvQ
+        let (oxygenSaturationRead, spo2Vals) = await spo2Q
+        let (respiratoryRateRead, respVals) = await respQ
+        let (stepsReadOk, stepsVals) = await stepsQ
+        let (activeEnergyBurnedRead, activeKcalVals) = await activeKcalQ
+        let (basalEnergyBurnedRead, basalKcalVals) = await basalKcalQ
+        let (dietaryEnergyRead, dietaryKcalVals) = await dietaryKcalQ
+        let deepIntakeResult = await deepIntakeQ
+        let deepVo2Result = await deepVo2Q
+        let (vo2MaxRead, vo2Vals) = await vo2Q
+        let (bodyMassRead, bodyMassVals) = await bodyMassQ
+        let (bodyFatPercentageRead, bodyFatVals) = await bodyFatQ
+        let (leanBodyMassRead, leanMassVals) = await leanMassQ
+        let (bodyMassIndexRead, bmiVals) = await bmiQ
+        let (waterReadOk, waterVals) = await waterQ
+        let sleepVals = await sleepQ
+        let caffeineImported = await caffeineQ
+        let hourlyStepsResult = await hourlyStepsQ
+        let existingAppleWorkouts = await existingWorkoutsQ
+
         var failedReads: [String] = []
         func note(_ outcome: HealthRead, _ label: String) {
             if outcome == .failed { failedReads.append(label) }
         }
-
-        // Quantity aggregates per day.
-        let restingHeartRateRead = await collect(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.restingHr = v; byDay[day] = a
-        }
         note(restingHeartRateRead, "restingHeartRate")
-        let heartRateAvgRead = await collect(.heartRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.avgHr = v; byDay[day] = a
-        }
-        note(heartRateAvgRead, "heartRateAvg")
-        let heartRateMaxRead = await collect(.heartRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteMax) { day, v in
-            var a = agg(day); a.maxHr = v; byDay[day] = a
-        }
-        note(heartRateMaxRead, "heartRateMax")
-        let heartRateVariabilitySDNNRead = await collect(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.hrv = v; byDay[day] = a
-        }
+        note(heartRateRead, "heartRateAvg")
+        note(heartRateRead, "heartRateMax")
         note(heartRateVariabilitySDNNRead, "heartRateVariabilitySDNN")
-        let oxygenSaturationRead = await collect(.oxygenSaturation, unit: .percent(), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.spo2 = v * 100; byDay[day] = a   // 0…1 → percent
-        }
         note(oxygenSaturationRead, "oxygenSaturation")
-        let respiratoryRateRead = await collect(.respiratoryRate, unit: HKUnit.count().unitDivided(by: .minute()), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.respRate = v; byDay[day] = a
-        }
         note(respiratoryRateRead, "respiratoryRate")
-        let stepsReadOk = await collect(.stepCount, unit: .count(), start: start, end: end, op: .cumulativeSum) { day, v in
-            var a = agg(day); a.steps = v; byDay[day] = a
-        }
-        // Steps is in the ledger as well as behind its own guard below. The guard returns first and so
-        // wins the message, but recording it here is what keeps steps covered if that early return is
-        // ever removed: the general guard then catches it instead of it silently losing its protection.
         note(stepsReadOk, "stepCount")
-        // A failed query is not an empty step history. Stop before upserting AppleDaily: its conflict
-        // update replaces the stored count with nil when another Health metric populated that day.
-        // The next foreground or observer sync can retry without losing the last good reading.
         guard stepsReadOk != .failed else {
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(String(localized: "Steps"))")
             return SyncPassResult(outcome: .failed, repositoryPublished: false)
         }
-        let activeEnergyBurnedRead = await collect(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum) { day, v in
-            var a = agg(day); a.activeKcal = v; byDay[day] = a
-        }
         note(activeEnergyBurnedRead, "activeEnergyBurned")
-        let basalEnergyBurnedRead = await collect(.basalEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum) { day, v in
-            var a = agg(day); a.basalKcal = v; byDay[day] = a
-        }
         note(basalEnergyBurnedRead, "basalEnergyBurned")
-        let dietaryEnergyRead = await collect(.dietaryEnergyConsumed, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum) { day, v in
-            var a = agg(day); a.dietaryKcal = v; byDay[day] = a
-        }
         note(dietaryEnergyRead, "dietaryEnergyConsumed")
-        // One-time deep read of intake older than the normal window: the Energy screen's Weeks/Months
-        // views reach back further than 30 days, and the first sync only ever covered `days`. Held out of
-        // `byDay` so the pre-window days only get `calories_in` rows and never touch the appleDaily upsert.
-        let intakeBackfilled = UserDefaults.standard.bool(forKey: Self.intakeBackfilledKey)
-        var deepIntake: [String: Double] = [:]
-        if !intakeBackfilled, let deepStart = cal.date(byAdding: .day, value: -365, to: cal.startOfDay(for: end)) {
-            _ = await collect(.dietaryEnergyConsumed, unit: .kilocalorie(), start: deepStart, end: start, op: .cumulativeSum) { day, v in
-                deepIntake[day] = v
-            }
-        }
-        // Same one-time deep read for VO2 max, written as `vo2max` metricSeries rows only (never appleDaily).
-        let vo2Backfilled = UserDefaults.standard.bool(forKey: Self.vo2max365BackfilledKey)
-        var deepVo2: [String: Double] = [:]
-        if !vo2Backfilled, let deepStart = cal.date(byAdding: .day, value: -365, to: cal.startOfDay(for: end)) {
-            _ = await collect(.vo2Max, unit: HKUnit(from: "ml/kg*min"), start: deepStart, end: start, op: .discreteAverage) { day, v in
-                deepVo2[day] = v
-            }
-            // HealthKit cannot report a read denial, so this says only what was observed.
-            if deepVo2.isEmpty { NSLog("Apple Health VO2 max: 0 samples in 365 days (no data or read not allowed)") }
-        }
-        let vo2MaxRead = await collect(.vo2Max, unit: HKUnit(from: "ml/kg*min"), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.vo2max = v; byDay[day] = a
-        }
         note(vo2MaxRead, "vo2Max")
-
-        // Body composition — READ-ONLY import under the apple-health source (#20). Weight, lean mass
-        // and BMI are point-in-time readings, so take the latest-of-day; body-fat reads fine as a
-        // daily average. Body-fat HealthKit gives a 0…1 fraction, scaled to percent like spo2 above.
-        let bodyMassRead = await collect(.bodyMass, unit: .gramUnit(with: .kilo), start: start, end: end, op: .discreteMostRecent) { day, v in
-            var a = agg(day); a.weightKg = v; byDay[day] = a
-        }
         note(bodyMassRead, "bodyMass")
-        let bodyFatPercentageRead = await collect(.bodyFatPercentage, unit: .percent(), start: start, end: end, op: .discreteAverage) { day, v in
-            var a = agg(day); a.bodyFatPct = v * 100; byDay[day] = a   // 0…1 → percent
-        }
         note(bodyFatPercentageRead, "bodyFatPercentage")
-        let leanBodyMassRead = await collect(.leanBodyMass, unit: .gramUnit(with: .kilo), start: start, end: end, op: .discreteMostRecent) { day, v in
-            var a = agg(day); a.leanMassKg = v; byDay[day] = a
-        }
         note(leanBodyMassRead, "leanBodyMass")
-        let bodyMassIndexRead = await collect(.bodyMassIndex, unit: .count(), start: start, end: end, op: .discreteMostRecent) { day, v in
-            var a = agg(day); a.bmi = v; byDay[day] = a
-        }
         note(bodyMassIndexRead, "bodyMassIndex")
 
-        // Water logged in other apps (#949). A cumulative day SUM, like steps — HealthKit re-adds every
-        // sample in the day on each sync, so the figure this produces is a full replacement rather than a
-        // delta, which is exactly what `setImportedHydration` wants. `notNoopAuthored` (applied inside
-        // `collect`) keeps NOOP's own drinks out, so a tap in NOOP can never come back as an import.
-        //
-        // The result is KEPT here, unlike every aggregate above: the write below replaces the stored
-        // figure, so a failed query must not be mistaken for an authoritative zero and wipe the window.
-        let waterReadOk = await collect(.dietaryWater, unit: .literUnit(with: .milli),
-                                        start: start, end: end, op: .cumulativeSum) { day, v in
-            var a = agg(day); a.waterMl = v; byDay[day] = a
-        }
-
-        // Sleep minutes per day (asleep stages summed; attributed to wake day).
-        await collectSleep(start: start, end: end) { day, asleepMin, deepMin, remMin, coreMin in
-            var a = agg(day)
-            a.asleepMin = asleepMin; a.deepMin = deepMin; a.remMin = remMin; a.coreMin = coreMin
-            byDay[day] = a
-        }
-
-        // #2561 follow-up: hold the whole write back if ANY aggregate read failed. Every upsert below
-        // assigns `column = excluded.column`, so writing now would replace each failed metric's stored
-        // value with the nil standing in for it. Steps had this guard already; the rest did not, and the
-        // clobber is identical for activeKcal, basalKcal, vo2max, avgHr, maxHr and weightKg.
-        //
-        // The whole pass is held rather than the failed columns dropped, because these rows are built
-        // from one `byDay` and the upserts take whole rows: there is no way to say "leave that column
-        // alone" without a per-column mask the store does not have. A held pass loses nothing, since the
-        // next foreground or observer sync re-reads the same window.
         guard failedReads.isEmpty else {
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(failedReads.joined(separator: ", "))")
             return SyncPassResult(outcome: .failed, repositoryPublished: false)
+        }
+
+        var byDay: [String: DayAgg] = [:]
+        func agg(_ day: String) -> DayAgg { byDay[day] ?? DayAgg() }
+        for (day, v) in restingHrVals { var a = agg(day); a.restingHr = v; byDay[day] = a }
+        for (day, v) in hrAvgVals { var a = agg(day); a.avgHr = v; byDay[day] = a }
+        for (day, v) in hrMaxVals { var a = agg(day); a.maxHr = v; byDay[day] = a }
+        for (day, v) in hrvVals { var a = agg(day); a.hrv = v; byDay[day] = a }
+        for (day, v) in spo2Vals { var a = agg(day); a.spo2 = v * 100; byDay[day] = a }
+        for (day, v) in respVals { var a = agg(day); a.respRate = v; byDay[day] = a }
+        for (day, v) in stepsVals { var a = agg(day); a.steps = v; byDay[day] = a }
+        for (day, v) in activeKcalVals { var a = agg(day); a.activeKcal = v; byDay[day] = a }
+        for (day, v) in basalKcalVals { var a = agg(day); a.basalKcal = v; byDay[day] = a }
+        for (day, v) in dietaryKcalVals { var a = agg(day); a.dietaryKcal = v; byDay[day] = a }
+        for (day, v) in vo2Vals { var a = agg(day); a.vo2max = v; byDay[day] = a }
+        for (day, v) in bodyMassVals { var a = agg(day); a.weightKg = v; byDay[day] = a }
+        for (day, v) in bodyFatVals { var a = agg(day); a.bodyFatPct = v * 100; byDay[day] = a }
+        for (day, v) in leanMassVals { var a = agg(day); a.leanMassKg = v; byDay[day] = a }
+        for (day, v) in bmiVals { var a = agg(day); a.bmi = v; byDay[day] = a }
+        for (day, v) in waterVals { var a = agg(day); a.waterMl = v; byDay[day] = a }
+        for (day, s) in sleepVals {
+            var a = agg(day)
+            a.asleepMin = s.asleep; a.deepMin = s.deep; a.remMin = s.rem; a.coreMin = s.core
+            byDay[day] = a
+        }
+
+        let deepIntake = deepIntakeResult?.1 ?? [:]
+        let deepVo2 = deepVo2Result?.1 ?? [:]
+        if let deepVo2Result, deepVo2Result.0 == .read, deepVo2.isEmpty {
+            NSLog("Apple Health VO2 max: 0 samples in 365 days (no data or read not allowed)")
         }
 
         // Build + upsert the store rows under the apple-health source.
@@ -750,13 +801,6 @@ final class HealthKitBridge: ObservableObject {
                         spo2Pct: a.spo2, skinTempDevC: nil, respRateBpm: a.respRate,
                         avgSdnn: a.hrv)   // Apple's HRV IS SDNN — mirror it into the SDNN field too
         }
-        // Flatten to the generic metricSeries the shared Apple Health screen, the Today apple-health
-        // sparklines, and the Metric Explorer read from — repo.series(key:source:"apple-health")
-        // queries ONLY metricSeries, so without this every tile/chart renders "—" after a successful
-        // sync. Reuse the importer's canonical key mapping so the keys match the macOS path exactly.
-        // Body composition (weight/body_fat/lean_mass/bmi) now reads live on iOS (#20) and flows
-        // through the same metricPoints keys as the file importer. iOS still doesn't collect
-        // awake/in-bed minutes, so those stay nil and emit no points — correct.
         let aggregates = byDay.map { (day, a) in
             AppleDailyAggregate(
                 day: day,
@@ -787,37 +831,25 @@ final class HealthKitBridge: ObservableObject {
             + deepIntake.map { MetricPoint(day: $0.key, key: "calories_in", value: $0.value) }
             + deepVo2.map { MetricPoint(day: $0.key, key: "vo2max", value: $0.value) }
 
-        // Workouts the user logged in Apple Health (Apple Watch rings, gym apps, etc.). macOS already
-        // imports these from a static Health export and Android reads them from Health Connect; iOS now
-        // reads them live on-device too, so the platforms reach parity. ON-DEVICE ONLY: this is a plain
-        // HealthKit read of workouts NOOP did NOT author, never any cloud/3rd-party API. (#835)
-        let workoutRows = await collectWorkouts(start: start, end: end)
+        // Workouts the user logged in Apple Health (Apple Watch rings, gym apps, etc.), reusing already-
+        // settled stored rows and routes so warm syncs do not repeat N+1 HealthKit queries. (#835)
+        let workoutRows = await collectWorkouts(start: start, end: end, existing: existingAppleWorkouts)
         var importedData = !appleRows.isEmpty || !dmRows.isEmpty || !points.isEmpty || !workoutRows.isEmpty
 
-        // Persist all the apple-health rows AND write back, advancing lastSync only when the WHOLE
-        // round-trip succeeds. The three read-side upserts used to be swallowed by `try?`, so a failed
-        // import (e.g. a disk-full GRDB write) dropped rows yet still cleared lastError and advanced
-        // lastSync — a false "success", and the next delta sync skipped the window. (Reimplemented
-        // from @vulnix0x4's PR #375.)
         do {
             try await store.upsertAppleDaily(appleRows, deviceId: appleDeviceId)
             try await store.upsertDailyMetrics(dmRows, deviceId: appleDeviceId)
             try await store.upsertMetricSeries(points, deviceId: appleDeviceId)
-            // Same rule as the hourly-step backfill: only non-empty counts, so a denied-then-granted
-            // read (HealthKit returns empty, not an error) or a failed read retries next sync.
-            if !intakeBackfilled, !deepIntake.isEmpty { UserDefaults.standard.set(true, forKey: Self.intakeBackfilledKey) }
-            if !vo2Backfilled, !deepVo2.isEmpty { UserDefaults.standard.set(true, forKey: Self.vo2max365BackfilledKey) }
+            if let deepIntakeResult, deepIntakeResult.0 == .read {
+                UserDefaults.standard.set(end.timeIntervalSince1970, forKey: Self.intakeBackfillCheckedAtKey)
+                if !deepIntake.isEmpty { UserDefaults.standard.set(true, forKey: Self.intakeBackfilledKey) }
+            }
+            if let deepVo2Result, deepVo2Result.0 == .read {
+                UserDefaults.standard.set(end.timeIntervalSince1970, forKey: Self.vo2maxBackfillCheckedAtKey)
+                if !deepVo2.isEmpty { UserDefaults.standard.set(true, forKey: Self.vo2max365BackfilledKey) }
+            }
             if !workoutRows.isEmpty { try await store.upsertWorkouts(workoutRows, deviceId: appleDeviceId) }
-            // Imported water (#949) goes to the hydration source, not apple-health, because the hydration
-            // screen is what reads it. Every day in the window is written — including the ones with no
-            // water at all, as 0 — so deleting a drink in the source app takes it away here on the next
-            // sync instead of stranding the old figure. `byDay` only holds days that had SOME metric, so
-            // the zero-fill has to come from the date range rather than from its keys.
-            //
-            // Gated on the hydration toggle, which is opt-in and default OFF: an import must not quietly
-            // populate a feature the user has turned off, and skipping it avoids writing a window of rows
-            // nothing will read.
-            if waterReadOk == .read, UserDefaults.standard.bool(forKey: HydrationStore.enabledKey) {
+            if waterReadOk == .read, hydrationEnabled {
                 var waterByDay: [String: Double] = [:]
                 var cursor = cal.startOfDay(for: start)
                 while cursor <= end {
@@ -828,53 +860,27 @@ final class HealthKitBridge: ObservableObject {
                 for (day, a) in byDay { if let ml = a.waterMl { waterByDay[day] = ml } }
                 await repo.setImportedHydration(waterByDay)
             }
-            // Imported caffeine (#949) — only the last `CaffeineLogStore.retentionHours`, because the
-            // store prunes past that on load and the decay estimate is long dead by then. Reading the
-            // full 30-day sync window would hand over hundreds of samples for them all to be dropped.
-            //
-            // The caffeine card is manual-first and shows nothing until something is logged, so unlike
-            // hydration there is no separate opt-in toggle to gate on: an empty Health cupboard still
-            // leaves the card exactly as quiet as it is today.
-            if let caffeineStart = cal.date(byAdding: .hour,
-                                            value: -Int(CaffeineLogStore.retentionHours), to: end) {
-                // nil means the READ failed; only an actual empty result is allowed to clear the set.
-                if let imported = await collectCaffeine(start: caffeineStart, end: end) {
-                    if !imported.isEmpty { importedData = true }
-                    CaffeineLogStore.shared.replaceImported(imported)
-                }
+            if let imported = caffeineImported {
+                if !imported.isEmpty { importedData = true }
+                CaffeineLogStore.shared.replaceImported(imported)
             }
-            // Hourly step counts (v38-apple-step-hour). `appleDaily.steps` above flattens a whole day to
-            // one total, so an hour the phone spent dead/on a desk is invisible — the day just reads low.
-            // Walk the same window at HOURLY granularity into `appleStepHour` so a UI can show the shape
-            // of the day. First run ever (flag unset) widens to 90 days back: HealthKit keeps hourly
-            // statistics historically, so this answers PAST days retroactively rather than only from the
-            // day it ships; later syncs re-cover the normal start...end window like the daily collectors.
-            //
-            // Collected HERE (not earlier) so a transient HealthKit error throws into the existing catch
-            // below and the backfill flag is never set — a failed first run retries next sync instead of
-            // permanently skipping the one-time 90-day widen.
-            let hourlyStepsBackfilled = UserDefaults.standard.bool(forKey: Self.hourlyStepsBackfilledKey)
-            let hourlyStepsStart: Date = hourlyStepsBackfilled ? start
-                : (cal.date(byAdding: .day, value: -90, to: cal.startOfDay(for: end)) ?? start)
-            let hourlySteps = try await collectHourlySteps(start: hourlyStepsStart, end: end)
-            if !hourlySteps.isEmpty { importedData = true }
-            // Only mark the backfill done once hourly data actually lands. HealthKit returns EMPTY (not
-            // an error) when step read-access is denied, and users grant Health scopes incrementally — so
-            // gating on non-empty, not merely on no-throw, stops a deny-then-grant sequence from burning
-            // the one-time 90-day widen before the user ever authorises steps. A genuinely step-less
-            // window just re-scans next sync: cheap, bounded, self-healing.
+            let hourlySteps = try hourlyStepsResult.get()
             if !hourlySteps.isEmpty {
+                importedData = true
                 try await store.upsertAppleStepHours(hourlySteps, deviceId: appleDeviceId)
-                if !hourlyStepsBackfilled {
+                if shouldBackfillHourlySteps {
                     UserDefaults.standard.set(true, forKey: Self.hourlyStepsBackfilledKey)
                 }
             }
-            try await writeBack(whoopStore: store)
+            if shouldBackfillHourlySteps {
+                UserDefaults.standard.set(end.timeIntervalSince1970, forKey: Self.hourlyStepsBackfillCheckedAtKey)
+            }
+            // Outbound write-back runs asynchronously after this read pass releases so Reading Health
+            // never blocks Today on HealthKit saves/deletes.
+            writeBackPending = true
             lastSync = Date()
+            if days >= 30 { lastFull30DaySync = lastSync }
             repo.noteEnergyIntakeChanged()   // Today's Net Energy tiles re-read the freshly synced intake
-            // Record the query cutoff alongside the window: an observer wake may only stand down for a
-            // sync whose reads actually reached its wake time and covered its days
-            // (`HealthObserverWakePolicy`). Set on the success path only.
             lastSyncCutoff = end
             lastSyncDays = days
             lastError = nil
@@ -885,8 +891,6 @@ final class HealthKitBridge: ObservableObject {
             }
             return SyncPassResult(outcome: outcome, repositoryPublished: repositoryPublished)
         } catch {
-            // A failed sync must never let a later wake skip on the strength of it — the rows it would
-            // have written are not there. Clearing the window means `window <= lastSyncDays` cannot hold.
             lastSyncDays = 0
             lastSyncCutoff = nil
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
@@ -1237,6 +1241,12 @@ final class HealthKitBridge: ObservableObject {
         }
         guard !candidates.isEmpty || !retracted.isEmpty else { return }
 
+        let vitalsFingerprint = (
+            candidates.map { "\($0.type.identifier)|\($0.key)|\(Int($0.sample.startDate.timeIntervalSince1970))|\($0.sample.quantity)" }
+            + retracted.flatMap { type, keys in keys.map { "del|\(type.identifier)|\($0)" } }
+        ).sorted().joined(separator: ";")
+        if vitalsFingerprint == lastVitalsWriteFingerprint { return }
+
         // Delete any of OUR prior samples that carry the same metadata keys, then write the fresh
         // batch. Scoped to HKSource.default() so we never touch a sample written by another app
         // that happens to use the same external UUID. Delete failures are non-fatal (e.g., nothing
@@ -1251,8 +1261,10 @@ final class HealthKitBridge: ObservableObject {
             let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [bySource, byKey])
             _ = try? await self.store.deleteObjects(of: type, predicate: pred)
         }
-        guard !candidates.isEmpty else { return }
-        try await self.store.save(candidates.map { $0.sample })
+        if !candidates.isEmpty {
+            try await self.store.save(candidates.map { $0.sample })
+        }
+        lastVitalsWriteFingerprint = vitalsFingerprint
     }
 
     /// Write each BRIDGED NIGHT (#364) as one `.inBed` sample plus one category sample per stage
@@ -1310,17 +1322,23 @@ final class HealthKitBridge: ObservableObject {
             }
         }
         guard !samples.isEmpty else { return }
+        let sleepFingerprint = samples.map {
+            "\($0.value)|\(Int($0.startDate.timeIntervalSince1970))|\(Int($0.endDate.timeIntervalSince1970))"
+        }.joined(separator: ";")
+        if sleepFingerprint == lastSleepWriteFingerprint { return }
         let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForObjects(from: HKSource.default()),
             HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: keys),
         ])
         _ = try? await store.deleteObjects(of: type, predicate: pred)
         try await store.save(samples)
+        lastSleepWriteFingerprint = sleepFingerprint
     }
 
     /// UserDefaults key for the HR write cursor (the newest bucket ts we've written). Per-strap so a
     /// device switch restarts the backfill for the new strap instead of resuming mid-stream.
     private var hrWriteCursorKey: String { "hkHRWriteCursor.v1.\(noopDeviceId)" }
+    private var hrWriteFingerprintKey: String { "hkHRWriteFP.v1.\(noopDeviceId)" }
 
     /// Write the strap's continuous heart rate as 1-minute mean samples — the same `hrBuckets` SQL
     /// the charts read (measured-first, PPG fallback), so Health sees exactly what NOOP plots. Raw
@@ -1341,6 +1359,8 @@ final class HealthKitBridge: ObservableObject {
         // banks HR under a registry id, so reading only `noopDeviceId` silently misses it.
         let buckets = await repo.hrBuckets(from: windowStart, to: nowTs, bucketSeconds: 60)
         guard !buckets.isEmpty else { return }
+        let hrFingerprint = "\(windowStart)|\(buckets.count)|\(buckets.first?.ts ?? 0)|\(buckets.last?.ts ?? 0)|\(Int((buckets.last?.bpm ?? 0).rounded()))"
+        if UserDefaults.standard.string(forKey: hrWriteFingerprintKey) == hrFingerprint { return }
 
         let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForObjects(from: HKSource.default()),
@@ -1368,6 +1388,7 @@ final class HealthKitBridge: ObservableObject {
             lastSaved = max(lastSaved, chunkTs.last ?? lastSaved)
             UserDefaults.standard.set(lastSaved, forKey: hrWriteCursorKey)
         }
+        UserDefaults.standard.set(hrFingerprint, forKey: hrWriteFingerprintKey)
     }
 
     nonisolated private static func heartRateSamples(type: HKQuantityType, buckets: [HRBucket],
@@ -1485,6 +1506,7 @@ final class HealthKitBridge: ObservableObject {
         ])
         _ = try? await store.deleteObjects(of: .workoutType(), predicate: pred)
         await deleteWorkoutChildren(keys: [key])
+        lastWorkoutsWriteFingerprint = nil
         _ = await writeBackAfterNewData()
     }
 
@@ -1574,12 +1596,28 @@ final class HealthKitBridge: ObservableObject {
         //
         // Runs BEFORE the empty-rows return: a window whose last workout was deleted in the app is the
         // case where every Health copy is an orphan, and returning early would leave all of them.
+        let workoutsAuthSig = [
+            HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned).map { store.authorizationStatus(for: $0).rawValue } ?? -1,
+            HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning).map { store.authorizationStatus(for: $0).rawValue } ?? -1,
+            HKQuantityType.quantityType(forIdentifier: .distanceCycling).map { store.authorizationStatus(for: $0).rawValue } ?? -1,
+            store.authorizationStatus(for: HKSeriesType.workoutRoute()).rawValue,
+        ].map(String.init).joined(separator: ",")
+        let routeMap = RouteStore.loadMap()
+        let workoutsFingerprint = workoutsAuthSig + "|" + rows.map { r in
+            let rLen = routeMap[RouteStore.key(startTs: r.startTs, sport: r.sport)]?.polyline.count ?? 0
+            return "\(r.startTs):\(r.endTs):\(r.sport):\(r.energyKcal.map { Int(($0 * 10).rounded()) } ?? -1):\(r.distanceM.map { Int($0.rounded()) } ?? -1):\(rLen)"
+        }.joined(separator: ";")
+        if workoutsFingerprint == lastWorkoutsWriteFingerprint { return }
+
         if mineRead != nil, computedRead != nil,
            mine.count < Self.workoutReadLimit, computed.count < Self.workoutReadLimit {
             await deleteOrphanedWorkouts(fromTs: fromTs, toTs: toTs, keeping: Set(rows.map(key)))
         }
 
-        guard !rows.isEmpty else { return }
+        guard !rows.isEmpty else {
+            lastWorkoutsWriteFingerprint = workoutsFingerprint
+            return
+        }
         let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForObjects(from: HKSource.default()),
             HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID,
@@ -1650,6 +1688,7 @@ final class HealthKitBridge: ObservableObject {
                 throw error
             }
         }
+        lastWorkoutsWriteFingerprint = workoutsFingerprint
     }
 
     /// Reverse of `sportName`: NOOP's sport label → the `HKWorkoutActivityType` written to Health.
@@ -1718,34 +1757,15 @@ final class HealthKitBridge: ObservableObject {
     /// output back in as "apple-health" data — which would make the strap and "Apple Health" plot the
     /// same line for a strap-only user, and bias the apple-health average for someone who also has a
     /// watch. `HKSource.default()` is this app's own source. (Reimplemented from @vulnix0x4's PR #375.)
-    private static var notNoopAuthored: NSPredicate {
+    nonisolated private static var notNoopAuthored: NSPredicate {
         NSCompoundPredicate(notPredicateWithSubpredicate: HKQuery.predicateForObjects(from: [HKSource.default()]))
     }
 
-    /// Returns TRUE when the query completed, FALSE when HealthKit handed back an error.
-    ///
-    /// Every aggregate caller ignores this: a failed type simply contributes nothing to `DayAgg` and the
-    /// affected fields stay nil, so no row is written for them. It matters only for a caller whose write
-    /// REPLACES rather than adds (#949 imported water), where "read nothing" and "there is nothing" are
-    /// the same empty result — and treating a failed query as an authoritative zero would wipe the
-    /// stored figure for the whole window.
-    @discardableResult
-    /// Hourly cumulative step counts over `[start, end)`, mirroring `collect()`'s
-    /// `HKStatisticsCollectionQuery` shape but bucketed by HOUR instead of day, so a backfill can show
-    /// the shape of a day rather than one flattened total. `anchorDate` is local midnight — the same
-    /// anchor `collect()` uses for its daily buckets — so hour buckets fall on local-clock hour
-    /// boundaries, not UTC ones.
-    ///
-    /// WHAT A MISSING HOUR MEANS. Only hours with at least one step sample produce a row (HealthKit's
-    /// `sumQuantity()` is nil for an empty bucket). So an absent hour means "no steps were recorded" —
-    /// which covers a dead/left-behind phone AND an hour the wearer simply sat still. Step data carries
-    /// no separate "was recording" signal, so a consumer must not label a gap as "phone off" on its own;
-    /// it is evidence, not proof. Rows are never fabricated for empty hours.
-    ///
-    /// Throws on a HealthKit query error (distinguished from a genuinely-empty window, which returns
-    /// zero rows) so a transient failure propagates to `sync()`'s existing `catch` instead of being
-    /// mistaken for "no data".
-    private func collectHourlySteps(start: Date, end: Date) async throws -> [(ts: Int, steps: Int)] {
+    /// Hourly cumulative step counts over `[start, end)`, bucketed by HOUR instead of day so a backfill
+    /// can show the shape of a day rather than one flattened total. Throws on a HealthKit query error
+    /// so a transient failure is never mistaken for an empty window.
+    nonisolated private static func collectHourlyStepsValues(store: HKHealthStore,
+                                                             start: Date, end: Date) async throws -> [(ts: Int, steps: Int)] {
         guard let type = HKQuantityType.quantityType(forIdentifier: .stepCount) else { return [] }
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: start)
@@ -1784,7 +1804,7 @@ final class HealthKitBridge: ObservableObject {
     /// `unavailable` is deliberately NOT a failure. A quantity type this device does not have will never
     /// have one, so absence IS the true answer and writing it is correct. Folding the two together would
     /// let one missing type abort every Health sync forever on that device.
-    enum HealthRead {
+    enum HealthRead: Sendable {
         /// The query ran. Whatever it found, including nothing, is authoritative.
         case read
         /// The quantity type does not exist on this device. Nothing to read, now or later.
@@ -1793,49 +1813,87 @@ final class HealthKitBridge: ObservableObject {
         case failed
     }
 
-    private func collect(_ id: HKQuantityTypeIdentifier, unit: HKUnit, start: Date, end: Date,
-                         op: HKStatisticsOptions, sink: @escaping (String, Double) -> Void) async -> HealthRead {
-        guard let type = HKQuantityType.quantityType(forIdentifier: id) else { return .unavailable }
+    nonisolated private static func collectValues(store: HKHealthStore,
+                                                  _ id: HKQuantityTypeIdentifier, unit: HKUnit,
+                                                  start: Date, end: Date,
+                                                  op: HKStatisticsOptions) async -> (HealthRead, [String: Double]) {
+        guard let type = HKQuantityType.quantityType(forIdentifier: id) else { return (.unavailable, [:]) }
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: start)
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate),
             Self.notNoopAuthored,
         ])
-        return await withCheckedContinuation { (cont: CheckedContinuation<HealthRead, Never>) in
+        return await withCheckedContinuation { (cont: CheckedContinuation<(HealthRead, [String: Double]), Never>) in
             let q = HKStatisticsCollectionQuery(quantityType: type, quantitySamplePredicate: predicate,
                                                 options: op, anchorDate: anchor,
                                                 intervalComponents: DateComponents(day: 1))
             q.initialResultsHandler = { _, results, error in
-                // A nil `results` with an error is a FAILED read, not an empty one: it says nothing
-                // about the metric, so a caller that writes must not write it. A query that RAN and
-                // found nothing resumes `.read`, because absence is then a real answer.
-                guard error == nil, let results else { cont.resume(returning: .failed); return }
+                guard error == nil, let results else { cont.resume(returning: (.failed, [:])); return }
+                var out: [String: Double] = [:]
                 results.enumerateStatistics(from: start, to: end) { stats, _ in
                     let q: HKQuantity?
                     switch op {
-                    case .cumulativeSum:     q = stats.sumQuantity()
-                    case .discreteAverage:   q = stats.averageQuantity()
-                    case .discreteMax:       q = stats.maximumQuantity()
+                    case .cumulativeSum:      q = stats.sumQuantity()
+                    case .discreteAverage:    q = stats.averageQuantity()
+                    case .discreteMax:        q = stats.maximumQuantity()
                     case .discreteMostRecent: q = stats.mostRecentQuantity()
-                    default:                 q = stats.averageQuantity()
+                    default:                  q = stats.averageQuantity()
                     }
-                    if let q { sink(HealthKitBridge.dayString(stats.startDate), q.doubleValue(for: unit)) }
+                    if let q { out[HealthKitBridge.dayString(stats.startDate)] = q.doubleValue(for: unit) }
                 }
-                cont.resume(returning: .read)
+                cont.resume(returning: (.read, out))
             }
             store.execute(q)
         }
     }
 
-    private func collectSleep(start: Date, end: Date,
-                              sink: @escaping (String, Double?, Double?, Double?, Double?) -> Void) async {
-        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return }
+    /// Fetch daily average and max heart rate in a single HKStatisticsCollectionQuery pass instead of
+    /// scanning the heartRate table twice.
+    nonisolated private static func collectHeartRateAvgMax(store: HKHealthStore,
+                                                           start: Date, end: Date) async -> (HealthRead, [String: Double], [String: Double]) {
+        guard let type = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return (.unavailable, [:], [:]) }
+        let unit = HKUnit.count().unitDivided(by: .minute())
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: start)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate),
+            Self.notNoopAuthored,
+        ])
+        return await withCheckedContinuation { (cont: CheckedContinuation<(HealthRead, [String: Double], [String: Double]), Never>) in
+            let q = HKStatisticsCollectionQuery(quantityType: type, quantitySamplePredicate: predicate,
+                                                options: [.discreteAverage, .discreteMax], anchorDate: anchor,
+                                                intervalComponents: DateComponents(day: 1))
+            q.initialResultsHandler = { _, results, error in
+                guard error == nil, let results else { cont.resume(returning: (.failed, [:], [:])); return }
+                var avgs: [String: Double] = [:]
+                var maxs: [String: Double] = [:]
+                results.enumerateStatistics(from: start, to: end) { stats, _ in
+                    let day = HealthKitBridge.dayString(stats.startDate)
+                    if let avg = stats.averageQuantity() { avgs[day] = avg.doubleValue(for: unit) }
+                    if let mx = stats.maximumQuantity() { maxs[day] = mx.doubleValue(for: unit) }
+                }
+                cont.resume(returning: (.read, avgs, maxs))
+            }
+            store.execute(q)
+        }
+    }
+
+    private struct SleepDayMinutes: Sendable {
+        let asleep: Double?
+        let deep: Double?
+        let rem: Double?
+        let core: Double?
+    }
+
+    nonisolated private static func collectSleepValues(store: HKHealthStore,
+                                                       start: Date, end: Date) async -> [String: SleepDayMinutes] {
+        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return [:] }
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: start, end: end, options: []),
             Self.notNoopAuthored,
         ])
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { (cont: CheckedContinuation<[String: SleepDayMinutes], Never>) in
             let q = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
                 var asleep: [String: Double] = [:], deep: [String: Double] = [:]
                 var rem: [String: Double] = [:], core: [String: Double] = [:]
@@ -1853,10 +1911,11 @@ final class HealthKitBridge: ObservableObject {
                         break
                     }
                 }
+                var out: [String: SleepDayMinutes] = [:]
                 for day in Set(asleep.keys) {
-                    sink(day, asleep[day], deep[day], rem[day], core[day])
+                    out[day] = SleepDayMinutes(asleep: asleep[day], deep: deep[day], rem: rem[day], core: core[day])
                 }
-                cont.resume()
+                cont.resume(returning: out)
             }
             store.execute(q)
         }
@@ -1864,27 +1923,10 @@ final class HealthKitBridge: ObservableObject {
 
     // MARK: - Workouts (#835)
 
-    /// Read the workouts the user logged in Apple Health over `[start, end)` and map each to a
-    /// `WorkoutRow` under the apple-health source. ON-DEVICE ONLY: a straight HealthKit `HKWorkout` query,
-    /// no cloud or third-party API. NOOP-authored workouts are excluded (the same `notNoopAuthored`
-    /// predicate the metric reads use) so our own write-back never re-imports as "Apple Health". Mirrors
-    /// the macOS export importer and the Android Health Connect importer, which already ingest workouts,
-    /// closing the iOS gap. The upsert is idempotent on (deviceId, startTs), so re-running a sync window
-    /// refreshes rather than duplicates.
     /// Individual caffeine samples in the window, newest first (#949).
-    ///
-    /// A SAMPLE query, not the day-bucketed `collect`: the caffeine card estimates what is still active
-    /// from a half-life decay, so it needs each intake's own timestamp. A day total would collapse a 7am
-    /// coffee and a 9pm one into a single number that answers no question the card asks.
-    ///
-    /// Each sample keeps its HealthKit UUID as `externalId` so a re-import can tell an intake it already
-    /// has from a new one. `notNoopAuthored` keeps NOOP's own samples out — we do not write caffeine
-    /// today, but the predicate costs nothing and closes the loop if that ever changes.
-    ///
     /// Returns nil when the read FAILED, as distinct from an empty array meaning "no caffeine logged".
-    /// The caller replaces the imported set wholesale, so collapsing those two cases would let a failed
-    /// query silently delete every imported intake.
-    private func collectCaffeine(start: Date, end: Date) async -> [CaffeineIntake]? {
+    nonisolated private static func collectCaffeineValues(store: HKHealthStore,
+                                                          start: Date, end: Date) async -> [CaffeineIntake]? {
         guard let type = HKQuantityType.quantityType(forIdentifier: .dietaryCaffeine) else { return nil }
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate),
@@ -1894,23 +1936,12 @@ final class HealthKitBridge: ObservableObject {
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
             let q = HKSampleQuery(sampleType: type, predicate: predicate,
                                   limit: HKObjectQueryNoLimit, sortDescriptors: [sort]) { _, samples, error in
-                // The CAST is part of the failure test, not a fallback. `?? []` here would turn an
-                // unexpected sample type into "no caffeine tonight", and the caller replaces the imported
-                // set wholesale — so a cast that ever failed would silently delete every imported intake.
-                // Same reasoning as the error check beside it.
                 guard error == nil, let samples = samples as? [HKQuantitySample] else {
                     cont.resume(returning: nil); return
                 }
                 let out: [CaffeineIntake] = samples.compactMap { s in
                     let mg = s.quantity.doubleValue(for: .gramUnit(with: .milli))
-                    // A zero or non-finite sample carries no dose worth showing; skip it rather than log
-                    // a 0 mg intake, which would pad the "intakes still active" count with nothing.
                     guard mg.isFinite, mg > 0 else { return nil }
-                    // The sample's OWN uuid as the intake id, not a fresh one. `CaffeineIntake` defaults
-                    // `id` to `UUID()`, so minting one here would give the same coffee a different
-                    // identity on every sync: `replaceImported`'s no-op guard would never match (a
-                    // pointless JSON rewrite + republish each time), and `ForEach` would see the whole
-                    // logged list as new rows and rebuild it. HealthKit sample uuids are stable.
                     return CaffeineIntake(id: s.uuid, at: s.startDate, mg: mg,
                                           externalId: s.uuid.uuidString)
                 }
@@ -1920,105 +1951,191 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
-    private func collectWorkouts(start: Date, end: Date) async -> [WorkoutRow] {
+    private func collectWorkouts(start: Date, end: Date, existing: [WorkoutRow]) async -> [WorkoutRow] {
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate),
             Self.notNoopAuthored,
         ])
-        // #1205: collect the HKWorkout objects alongside the rows so we can fetch their GPS routes
-        // after the sample query completes. Routes are separate HKWorkoutRoute samples associated
-        // with each workout; they cannot be read inside the sample query's completion handler
-        // (HealthKit does not allow nested queries on the same store), so we hold the workouts and
-        // fetch routes in a second pass below.
+        let hkStore = self.store
         let workoutsAndRows: [HKWorkout] = await withCheckedContinuation { (cont: CheckedContinuation<[HKWorkout], Never>) in
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
             let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: predicate,
                                   limit: HKObjectQueryNoLimit, sortDescriptors: [sort]) { _, samples, _ in
                 cont.resume(returning: (samples ?? []).compactMap { $0 as? HKWorkout })
             }
-            store.execute(q)
+            hkStore.execute(q)
         }
-        // #1205: fetch and store GPS routes for each workout. Best-effort — a route read failure
-        // (permission not granted, no route data, HealthKit error) leaves the workout intact with
-        // no map, which is exactly the pre-change behaviour. Stored via RouteStore under the same
-        // (startTs, sport) key WorkoutDetailView loads from, so no UI change is needed.
-        // Collected first and written ONCE. `RouteStore.store` rewrites the entire capped map on every
-        // call, which is right for the recorder's single call at workout end but quadratic here: a
-        // 500-workout first import would decode and re-encode a 400-entry map 500 times, on the order of
-        // a gigabyte of JSON through UserDefaults. `storeAll` applies the same eviction, once.
-        var importedRoutes: [(route: WorkoutRoute, startTs: Int, sport: String)] = []
-        for workout in workoutsAndRows {
-            if let route = await Self.fetchWorkoutRoute(for: workout, store: store),
-               route.count >= 2 {
-                let latLngs = route.map { RouteMath.LatLng($0.lat, $0.lon) }
-                let polyline = RouteMath.encode(latLngs)
-                let distanceM = RouteMath.totalMeters(latLngs)
-                importedRoutes.append((WorkoutRoute(polyline: polyline, distanceM: distanceM, points: route),
-                                       Int(workout.startDate.timeIntervalSince1970),
-                                       Self.sportName(workout.workoutActivityType)))
-            }
-        }
-        RouteStore.storeAll(importedRoutes)
+        guard !workoutsAndRows.isEmpty else { return [] }
+
+        let existingByKey = Dictionary(existing.map { ("\($0.startTs)|\($0.sport)", $0) },
+                                       uniquingKeysWith: { _, last in last })
+        let existingRouteKeys = Set(RouteStore.loadMap().keys)
+        let settleCutoff = end.addingTimeInterval(-6 * 3600)
         let profile = repo.strainProfile
-        var rows: [WorkoutRow] = []
-        rows.reserveCapacity(workoutsAndRows.count)
-        for workout in workoutsAndRows {
+        let effortMethod = PuffinExperiment.effortMethod
+        let hrDeviceIds = Repository.workoutHrDeviceIds(
+            source: Self.appleWorkoutSource,
+            activeStrapId: repo.deviceId,
+            importedIds: repo.importedReadIds)
+        let whoopStore = await repo.storeHandle()
+
+        // Partition workouts into already-settled rows (0 HealthKit queries!) vs ones that actually
+        // need HealthKit route/HR/step enrichment.
+        var rowsByIndex: [Int: WorkoutRow] = [:]
+        var toFetch: [(index: Int, workout: HKWorkout, needRoute: Bool, needHRAndSteps: Bool)] = []
+        for (index, workout) in workoutsAndRows.enumerated() {
             let startTs = Int(workout.startDate.timeIntervalSince1970)
             let endTs = max(Int(workout.endDate.timeIntervalSince1970), startTs)
-            let appleSamples = await Self.fetchWorkoutHeartRate(for: workout, store: store)
-            let steps = await Self.fetchWorkoutSteps(for: workout, store: store)
-            // Prefer the HR stream HealthKit associates with this workout (for example, Apple Watch).
-            // If that stream is absent or too sparse to score, fall back to the locally stored strap
-            // trace for this exact workout window — the same trace that backs the detail chart.
-            //
-            // ONE stream answers the whole row. The streams are never merged, which would double-count
-            // overlapping beats, and they are never split across fields either: a mean from the watch
-            // beside an Effort integrated from the strap are two readings of one session that a wearer
-            // cannot reconcile, and with no watch beats at all it would print an Effort with no heart
-            // rate to account for it. So when the fallback is what scores the session, it reports that
-            // session's mean and peak too.
-            var samples = appleSamples
-            var effort = profile.flatMap { Self.scoredEffort(appleSamples, profile: $0) }
-            if effort == nil, let profile {
-                let hrDeviceIds = Repository.workoutHrDeviceIds(
-                    source: Self.appleWorkoutSource,
-                    activeStrapId: repo.deviceId,
-                    importedIds: repo.importedReadIds)
-                let strapSamples = await repo.hrSamples(deviceIds: hrDeviceIds,
-                                                        from: startTs, to: endTs,
-                                                        limit: 20_000)
-                if let strapEffort = Self.scoredEffort(strapSamples, profile: profile) {
-                    effort = strapEffort
-                    samples = strapSamples
-                }
+            let sport = Self.sportName(workout.workoutActivityType)
+            let routeKey = RouteStore.key(startTs: startTs, sport: sport)
+            let settled = workout.endDate < settleCutoff
+
+            if settled, let cached = settledAppleWorkoutsByUUID[workout.uuid] {
+                rowsByIndex[index] = cached
+                continue
             }
-            // Two gates, not one. A mean and a peak are readable from any beat the answering stream
-            // carries, so they are reported whenever there are samples, which is what `WorkoutSource`
-            // already does for a merged workout (`hrWeight > 0 ? … : nil`, no sample floor) rather than a
-            // threshold invented here. EFFORT is the number that needs coverage: it integrates time in
-            // zones, and a handful of beats over a few minutes would score a session never measured.
-            //
-            // Sharing one threshold meant a 15-sample, 8-minute workout with perfectly good heart rate
-            // showed blank Avg and Max as well as blank Effort. It also meant a wearer with NO strain
-            // profile got no heart rate at all from an import, because the old guard opened on
-            // `guard let profile`: avg and max never needed one. Both still hold: when neither stream can
-            // score an Effort, the watch's beats still answer the mean and peak.
-            let heartRate: (avg: Int, peak: Int)? = {
-                guard !samples.isEmpty else { return nil }
-                let mean = Int((Double(samples.reduce(0) { $0 + $1.bpm }) / Double(samples.count)).rounded())
-                return (mean, samples.map(\.bpm).max() ?? mean)
+
+            let existingRow = existingByKey["\(startTs)|\(sport)"]
+            let metadataMatches: Bool = {
+                guard let e = existingRow else { return false }
+                let kcal = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
+                let dist = workout.totalDistance?.doubleValue(for: .meter())
+                let kcalSame = (e.energyKcal == nil && kcal == nil)
+                    || (e.energyKcal != nil && kcal != nil && abs(e.energyKcal! - kcal!) < 0.5)
+                let distSame = (e.distanceM == nil && dist == nil)
+                    || (e.distanceM != nil && dist != nil && abs(e.distanceM! - dist!) < 1.0)
+                return e.endTs == endTs && kcalSame && distSame
             }()
-            rows.append(WorkoutRow(
-                startTs: startTs, endTs: endTs,
-                sport: Self.sportName(workout.workoutActivityType),
-                source: HealthKitBridge.appleWorkoutSource,
-                durationS: workout.duration > 0 ? workout.duration : Double(endTs - startTs),
-                energyKcal: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
-                avgHr: heartRate?.avg, maxHr: heartRate?.peak, strain: effort,
-                distanceM: workout.totalDistance?.doubleValue(for: .meter()),
-                zonesJSON: nil, notes: nil, steps: steps))
+
+            let hasRouteOrChecked = existingRouteKeys.contains(routeKey) || checkedWorkoutRouteUUIDs.contains(workout.uuid)
+            let needRoute = !hasRouteOrChecked && (workout.totalDistance?.doubleValue(for: .meter()) ?? 0 > 0 || !settled)
+            let hasHRorChecked = metadataMatches && settled && (existingRow?.avgHr != nil || checkedWorkoutHRUUIDs.contains(workout.uuid))
+            let needHRAndSteps = !hasHRorChecked
+
+            if !needRoute, !needHRAndSteps, let existingRow {
+                rowsByIndex[index] = existingRow
+                settledAppleWorkoutsByUUID[workout.uuid] = existingRow
+                continue
+            }
+            toFetch.append((index, workout, needRoute, needHRAndSteps))
         }
-        return rows
+
+        // Enrich only new / unsettled workouts concurrently (bounded to 4 in flight) and run route
+        // encoding + strain scoring off the main actor.
+        struct EnrichedWorkout: Sendable {
+            let index: Int
+            let uuid: UUID
+            let settled: Bool
+            let checkedRoute: Bool
+            let checkedHR: Bool
+            let row: WorkoutRow
+            let route: (route: WorkoutRoute, startTs: Int, sport: String)?
+        }
+
+        var importedRoutes: [(route: WorkoutRoute, startTs: Int, sport: String)] = []
+        if !toFetch.isEmpty {
+            let enriched: [EnrichedWorkout] = await withTaskGroup(of: EnrichedWorkout.self) { group in
+                var nextIdx = 0
+                let maxConcurrent = 4
+                func enqueue(_ item: (index: Int, workout: HKWorkout, needRoute: Bool, needHRAndSteps: Bool)) {
+                    let workout = item.workout
+                    let settled = workout.endDate < settleCutoff
+                    let existingRow = existingByKey["\(Int(workout.startDate.timeIntervalSince1970))|\(Self.sportName(workout.workoutActivityType))"]
+                    group.addTask {
+                        let startTs = Int(workout.startDate.timeIntervalSince1970)
+                        let endTs = max(Int(workout.endDate.timeIntervalSince1970), startTs)
+                        let sport = Self.sportName(workout.workoutActivityType)
+
+                        async let routePointsTask: [WorkoutRoutePoint]? = item.needRoute
+                            ? Self.fetchWorkoutRoute(for: workout, store: hkStore)
+                            : nil
+                        async let appleSamplesTask: [HRSample] = item.needHRAndSteps
+                            ? Self.fetchWorkoutHeartRate(for: workout, store: hkStore)
+                            : []
+                        async let stepsTask: Int? = item.needHRAndSteps
+                            ? Self.fetchWorkoutSteps(for: workout, store: hkStore)
+                            : existingRow?.steps
+
+                        let routePoints = await routePointsTask
+                        let builtRoute: (route: WorkoutRoute, startTs: Int, sport: String)? = {
+                            guard let routePoints, routePoints.count >= 2 else { return nil }
+                            let latLngs = routePoints.map { RouteMath.LatLng($0.lat, $0.lon) }
+                            let polyline = RouteMath.encode(latLngs)
+                            let distanceM = RouteMath.totalMeters(latLngs)
+                            return (WorkoutRoute(polyline: polyline, distanceM: distanceM, points: routePoints),
+                                    startTs, sport)
+                        }()
+
+                        let row: WorkoutRow
+                        if !item.needHRAndSteps, let existingRow {
+                            row = existingRow
+                        } else {
+                            let appleSamples = await appleSamplesTask
+                            let steps = await stepsTask
+                            var samples = appleSamples
+                            var effort = profile.flatMap { Self.scoredEffort(appleSamples, profile: $0, method: effortMethod) }
+                            if effort == nil, let profile, let whoopStore, !hrDeviceIds.isEmpty {
+                                let strapSamples: [HRSample]
+                                if hrDeviceIds.count == 1 {
+                                    strapSamples = (try? await whoopStore.hrSamples(deviceId: hrDeviceIds[0], from: startTs, to: endTs, limit: 20_000)) ?? []
+                                } else {
+                                    var byTs: [Int: HRSample] = [:]
+                                    for devId in hrDeviceIds {
+                                        let list = (try? await whoopStore.hrSamples(deviceId: devId, from: startTs, to: endTs, limit: 20_000)) ?? []
+                                        for s in list where byTs[s.ts] == nil { byTs[s.ts] = s }
+                                    }
+                                    strapSamples = byTs.values.sorted { $0.ts < $1.ts }
+                                }
+                                if let strapEffort = Self.scoredEffort(strapSamples, profile: profile, method: effortMethod) {
+                                    effort = strapEffort
+                                    samples = strapSamples
+                                }
+                            }
+                            let heartRate: (avg: Int, peak: Int)? = {
+                                guard !samples.isEmpty else { return nil }
+                                let mean = Int((Double(samples.reduce(0) { $0 + $1.bpm }) / Double(samples.count)).rounded())
+                                return (mean, samples.map(\.bpm).max() ?? mean)
+                            }()
+                            row = WorkoutRow(
+                                startTs: startTs, endTs: endTs,
+                                sport: sport,
+                                source: HealthKitBridge.appleWorkoutSource,
+                                durationS: workout.duration > 0 ? workout.duration : Double(endTs - startTs),
+                                energyKcal: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
+                                avgHr: heartRate?.avg, maxHr: heartRate?.peak, strain: effort,
+                                distanceM: workout.totalDistance?.doubleValue(for: .meter()),
+                                zonesJSON: nil, notes: nil, steps: steps)
+                        }
+                        return EnrichedWorkout(index: item.index, uuid: workout.uuid, settled: settled,
+                                               checkedRoute: item.needRoute, checkedHR: item.needHRAndSteps,
+                                               row: row, route: builtRoute)
+                    }
+                }
+                while nextIdx < min(maxConcurrent, toFetch.count) {
+                    enqueue(toFetch[nextIdx])
+                    nextIdx += 1
+                }
+                var results: [EnrichedWorkout] = []
+                results.reserveCapacity(toFetch.count)
+                for await result in group {
+                    results.append(result)
+                    if nextIdx < toFetch.count {
+                        enqueue(toFetch[nextIdx])
+                        nextIdx += 1
+                    }
+                }
+                return results
+            }
+            for item in enriched {
+                rowsByIndex[item.index] = item.row
+                if item.checkedRoute { checkedWorkoutRouteUUIDs.insert(item.uuid) }
+                if item.checkedHR { checkedWorkoutHRUUIDs.insert(item.uuid) }
+                if item.settled { settledAppleWorkoutsByUUID[item.uuid] = item.row }
+                if let route = item.route { importedRoutes.append(route) }
+            }
+        }
+        if !importedRoutes.isEmpty { RouteStore.storeAll(importedRoutes) }
+        return workoutsAndRows.indices.compactMap { rowsByIndex[$0] }
     }
 
     /// Beats an imported workout must carry before its EFFORT is scored.
@@ -2026,22 +2143,23 @@ final class HealthKitBridge: ObservableObject {
     /// Effort integrates time in heart-rate zones, so it needs a session actually measured rather than a
     /// few beats sampled from one. Avg and Max deliberately do NOT sit behind this: they are honest at
     /// any sample count, and gating them here left workouts blank that HealthKit could answer.
-    private static let effortMinimumSamples = 20
+    nonisolated private static let effortMinimumSamples = 20
 
     /// Seconds an imported workout's beats must span before its EFFORT is scored. See
     /// [effortMinimumSamples]; twenty beats crowded into a minute is not ten minutes of measurement.
-    private static let effortMinimumSpanSeconds = 600
+    nonisolated private static let effortMinimumSpanSeconds = 600
 
     /// Score a workout only when its source stream has enough independent coverage to represent the
     /// session. Used first for HealthKit-associated HR and then for the WHOOP fallback; source samples
     /// are intentionally never combined.
-    private static func scoredEffort(_ samples: [HRSample],
-                                     profile: Repository.StrainProfile) -> Double? {
+    nonisolated private static func scoredEffort(_ samples: [HRSample],
+                                                 profile: Repository.StrainProfile,
+                                                 method: StrainScorer.Method) -> Double? {
         guard let first = samples.first, let last = samples.last,
               samples.count >= effortMinimumSamples,
               last.ts - first.ts >= effortMinimumSpanSeconds else { return nil }
         return StrainScorer.strain(samples, maxHR: profile.hrMax,
-                                   method: PuffinExperiment.effortMethod,
+                                   method: method,
                                    sex: profile.sex)
     }
 
@@ -2068,8 +2186,8 @@ final class HealthKitBridge: ObservableObject {
 
     /// Read only HR samples associated with this HealthKit workout, excluding samples authored by NOOP.
     /// The workout association prevents same-window samples from unrelated sessions being counted.
-    private static func fetchWorkoutHeartRate(for workout: HKWorkout,
-                                               store: HKHealthStore) async -> [HRSample] {
+    nonisolated private static func fetchWorkoutHeartRate(for workout: HKWorkout,
+                                                           store: HKHealthStore) async -> [HRSample] {
         guard let type = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return [] }
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForObjects(from: workout),
@@ -2135,12 +2253,12 @@ final class HealthKitBridge: ObservableObject {
     /// Source tag stamped on workouts imported from Apple Health. Matches the macOS importer's
     /// `WorkoutSource.appleHealthSource` ("apple-health") and `appleDeviceId`, so the workout list and
     /// source filters treat an iOS-read workout exactly like a macOS-imported one.
-    static let appleWorkoutSource = "apple-health"
+    nonisolated static let appleWorkoutSource = "apple-health"
 
     /// Map an `HKWorkoutActivityType` to NOOP's human sport label. Strength training routes to the
     /// shared lifting sport so a gym session lands in the Lifting lane; anything we don't name explicitly
     /// falls back to a generic "Workout" rather than an opaque numeric type.
-    private static func sportName(_ type: HKWorkoutActivityType) -> String {
+    nonisolated private static func sportName(_ type: HKWorkoutActivityType) -> String {
         switch type {
         case .running:                    return "Running"
         case .walking:                    return "Walking"
@@ -2232,11 +2350,18 @@ final class HealthKitBridge: ObservableObject {
     // `nonisolated` so the HealthKit query completion handlers — which HealthKit invokes on a private
     // background queue (a nonisolated context) — can label day buckets without a main-actor-isolation
     // warning. They only read a thread-safe DateFormatter, so this is safe off the main actor.
-    nonisolated private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"; f.timeZone = TimeZone.current; return f
-    }()
-    nonisolated private static func dayString(_ date: Date) -> String { dayFormatter.string(from: date) }
-    nonisolated private static func date(from day: String) -> Date? { dayFormatter.date(from: day) }
+    // Thread-safe local civil day formatting without a shared mutable DateFormatter (concurrent
+    // HealthKit callbacks execute on multiple background queues simultaneously).
+    nonisolated private static func dayString(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    nonisolated private static func date(from day: String) -> Date? {
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else { return nil }
+        return Calendar.current.date(from: DateComponents(year: y, month: m, day: d))
+    }
 }
 #endif

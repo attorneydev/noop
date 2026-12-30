@@ -39,8 +39,65 @@ final class RefreshCoordinatorTests: XCTestCase {
 
     func testPostOffloadRunDoesNotNeedAStrapSync() {
         XCTAssertFalse(RefreshCoordinator.Reason.afterOffload.needsStrapSync)
+        XCTAssertFalse(RefreshCoordinator.Reason.afterOffload.needsHealthSync)
         XCTAssertTrue(RefreshCoordinator.Reason.foreground.needsStrapSync)
+        XCTAssertTrue(RefreshCoordinator.Reason.foreground.needsHealthSync)
         XCTAssertTrue(RefreshCoordinator.Reason.pull.needsStrapSync)
+        XCTAssertTrue(RefreshCoordinator.Reason.pull.needsHealthSync)
+    }
+
+    func testPostOffloadSkipsHealthSync() async {
+        let coordinator = RefreshCoordinator()
+        var events: [String] = []
+        coordinator.isStrapConnected = { true }
+        coordinator.isHealthAuthorized = { true }
+        coordinator.syncHealth = { _ in
+            events.append("health")
+            return .imported
+        }
+        coordinator.score = { _ in
+            events.append("score")
+            return .scored(generation: 1)
+        }
+        coordinator.refreshRepository = {
+            events.append("refresh")
+            return 3
+        }
+
+        let outcome = await coordinator.refresh(reason: .afterOffload)
+
+        XCTAssertEqual(outcome.health, .notAuthorized)
+        XCTAssertEqual(events, ["score", "refresh"], "post-offload must not trigger an Apple Health read pass")
+    }
+
+    func testLaunchOverlappingForegroundJoinsInsteadOfQueueingSecondRun() async {
+        let coordinator = RefreshCoordinator()
+        var scoreRuns = 0
+        let box = ContinuationBox()
+        coordinator.isStrapConnected = { false }
+        coordinator.isHealthAuthorized = { false }
+        coordinator.score = { _ in
+            scoreRuns += 1
+            return await withCheckedContinuation { continuation in
+                box.continuation = continuation
+            }
+        }
+        coordinator.refreshRepository = { 4 }
+
+        let foreground = Task { await coordinator.refresh(reason: .foreground) }
+        while box.continuation == nil { await Task.yield() }
+
+        // Strap step already passed; an automatic .launch joining now must NOT queue a second run.
+        let launch = Task { await coordinator.refresh(reason: .launch) }
+        await Task.yield()
+
+        box.continuation?.resume(returning: .unchanged)
+        let fgOutcome = await foreground.value
+        let launchOutcome = await launch.value
+
+        XCTAssertEqual(scoreRuns, 1, "launch overlapping foreground must share the single run")
+        XCTAssertEqual(fgOutcome.repositoryGeneration, 4)
+        XCTAssertEqual(launchOutcome.repositoryGeneration, 4)
     }
 
     // MARK: - Coordinator completion

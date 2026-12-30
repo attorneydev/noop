@@ -185,11 +185,16 @@ struct StrandiOSApp: App {
             return await bridge.sync(days: 7)
         }
         // The coordinator's Health step: shared code cannot import HealthKit, so it reaches the
-        // bridge through this closure. Await the sync pass, then let the source/device wiring follow.
-        model.refreshCoordinator.syncHealth = { [weak bridge, weak model] _ in
+        // bridge through this closure. Await the read pass (with foreground cooldown / incremental
+        // window), then let the source/device wiring follow without a duplicate repo refresh since
+        // the coordinator's final phase publishes once.
+        model.refreshCoordinator.syncHealth = { [weak bridge, weak model] reason in
             guard let bridge, bridge.auth == .authorized else { return .notAuthorized }
-            let outcome = await bridge.syncAndWait(days: 30)
-            await model?.refreshAfterAppleHealthSync(authorized: bridge.auth == .authorized)
+            let outcome = await bridge.syncForCoordinator(reason: reason)
+            if outcome == .imported {
+                await model?.refreshAfterAppleHealthSync(authorized: bridge.auth == .authorized,
+                                                         refreshRepository: false)
+            }
             return outcome
         }
         // Re-timed workout: its Health copy is keyed by the old start, so drop it before the write-back.

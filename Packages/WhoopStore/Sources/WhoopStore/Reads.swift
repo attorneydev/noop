@@ -257,6 +257,185 @@ extension WhoopStore {
         }
     }
 
+    /// `gravityFingerprint(deviceId:from:to:)` for many `[from, to]` ranges in ONE read transaction.
+    public func gravityFingerprints(deviceId: String, ranges: [(from: Int, to: Int)]) async throws -> [(count: Int, maxTs: Int)] {
+        let probeStarted = DispatchTime.now().uptimeNanoseconds
+        defer { StoreProbeRecorder.record(.gravityFp, nanos: DispatchTime.now().uptimeNanoseconds &- probeStarted) }
+        return try syncRead { db in
+            try ranges.map { r in
+                guard let row = try Row.fetchOne(db, sql: """
+                    SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM gravitySample
+                    WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                    """, arguments: [deviceId, r.from, r.to]) else { return (count: 0, maxTs: 0) }
+                return (count: row["c"] as Int, maxTs: row["m"] as Int)
+            }
+        }
+    }
+
+    /// Rowid + mutation-epoch snapshot across all 10 raw scoring stream tables. Comparing two snapshots
+    /// lets a warm `analyzeRecent` pass locate the exact timestamp range of newly appended rows in
+    /// < 1 ms via `WHERE rowid > prevMaxRowid` instead of re-scanning millions of unchanged rows across
+    /// 21 days × `dayStreamFingerprint` and 60 days × `gravityFingerprint`.
+    public struct RawStreamSnapshot: Sendable, Equatable {
+        public let hrRowid: Int
+        public let ppgHrRowid: Int
+        public let rrRowid: Int
+        public let respRowid: Int
+        public let spo2Rowid: Int
+        public let gravityRowid: Int
+        public let stepRowid: Int
+        public let skinTempRowid: Int
+        public let sleepStateRowid: Int
+        public let eventRowid: Int
+        public let mutationEpoch: Int
+        public let registry: String
+        public let dayOwnership: String
+    }
+
+    /// Timestamp range touched in one raw table between two `RawStreamSnapshot`s.
+    public struct TimestampSpan: Sendable, Equatable {
+        public let lo: Int
+        public let hi: Int
+        public func overlaps(from: Int, to: Int) -> Bool { lo <= to && hi >= from }
+    }
+
+    /// Exact timestamp spans written to raw scoring tables since a previous `RawStreamSnapshot`.
+    /// When `fullInvalidation` is true (cold launch, delete, re-key, in-place R-R update, or registry /
+    /// day-ownership change), every window is treated as potentially touched so callers fall back to
+    /// their full per-window SQLite fingerprint checks.
+    public struct RawStreamDelta: Sendable, Equatable {
+        public let snapshot: RawStreamSnapshot
+        public let fullInvalidation: Bool
+        public let allTouched: [TimestampSpan]
+        public let hrTouched: [TimestampSpan]
+        public let gravityTouched: [TimestampSpan]
+        public let stepTouched: [TimestampSpan]
+        public let skinTouched: [TimestampSpan]
+
+        public func overlapsAll(from: Int, to: Int) -> Bool {
+            fullInvalidation || allTouched.contains { $0.overlaps(from: from, to: to) }
+        }
+        public func overlapsHr(from: Int, to: Int) -> Bool {
+            fullInvalidation || hrTouched.contains { $0.overlaps(from: from, to: to) }
+        }
+        public func overlapsGravity(from: Int, to: Int) -> Bool {
+            fullInvalidation || gravityTouched.contains { $0.overlaps(from: from, to: to) }
+        }
+        public func overlapsStep(from: Int, to: Int) -> Bool {
+            fullInvalidation || stepTouched.contains { $0.overlaps(from: from, to: to) }
+        }
+        public func overlapsSkin(from: Int, to: Int) -> Bool {
+            fullInvalidation || skinTouched.contains { $0.overlaps(from: from, to: to) }
+        }
+    }
+
+    /// Compute the current `RawStreamSnapshot` and, when `previous` is valid and no non-append mutation
+    /// occurred since it, the exact `[MIN(ts), MAX(ts)]` spans of rows appended with `rowid > previous`.
+    /// Runs in one GRDB read snapshot using O(log N) `MAX(rowid)` seeks plus bounded `rowid > ?` scans.
+    public func rawStreamDelta(since previous: RawStreamSnapshot?) async throws -> RawStreamDelta {
+        try syncRead { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT
+                  (SELECT COALESCE(MAX(rowid), 0) FROM hrSample) AS hr,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM ppgHrSample) AS ppg,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM rrInterval) AS rr,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM respSample) AS resp,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM spo2Sample) AS spo2,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM gravitySample) AS grav,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM stepSample) AS step,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM skinTempSample) AS skin,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) AS slp,
+                  (SELECT COALESCE(MAX(rowid), 0) FROM event) AS evt,
+                  COALESCE((SELECT value FROM cursors WHERE name = ?), 0) AS epoch,
+                  (SELECT COALESCE(GROUP_CONCAT(identity, ';'), '') FROM
+                    (SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity
+                     FROM pairedDevice ORDER BY id)) AS registry,
+                  (SELECT COALESCE(GROUP_CONCAT(owner, ';'), '') FROM
+                    (SELECT day || '=' || QUOTE(deviceId) || ':' || locked AS owner
+                     FROM dayOwnership ORDER BY day)) AS dayOwnership
+                """, arguments: [WhoopStore.rawMutationEpochCursorKey]) else {
+                let empty = RawStreamSnapshot(hrRowid: 0, ppgHrRowid: 0, rrRowid: 0, respRowid: 0,
+                                              spo2Rowid: 0, gravityRowid: 0, stepRowid: 0,
+                                              skinTempRowid: 0, sleepStateRowid: 0, eventRowid: 0,
+                                              mutationEpoch: 0, registry: "", dayOwnership: "")
+                return RawStreamDelta(snapshot: empty, fullInvalidation: true,
+                                      allTouched: [], hrTouched: [], gravityTouched: [],
+                                      stepTouched: [], skinTouched: [])
+            }
+            let snap = RawStreamSnapshot(
+                hrRowid: row["hr"], ppgHrRowid: row["ppg"], rrRowid: row["rr"],
+                respRowid: row["resp"], spo2Rowid: row["spo2"], gravityRowid: row["grav"],
+                stepRowid: row["step"], skinTempRowid: row["skin"], sleepStateRowid: row["slp"],
+                eventRowid: row["evt"], mutationEpoch: row["epoch"],
+                registry: row["registry"], dayOwnership: row["dayOwnership"])
+
+            guard let prev = previous,
+                  snap.mutationEpoch == prev.mutationEpoch,
+                  snap.registry == prev.registry,
+                  snap.dayOwnership == prev.dayOwnership,
+                  snap.hrRowid >= prev.hrRowid, snap.ppgHrRowid >= prev.ppgHrRowid,
+                  snap.rrRowid >= prev.rrRowid, snap.respRowid >= prev.respRowid,
+                  snap.spo2Rowid >= prev.spo2Rowid, snap.gravityRowid >= prev.gravityRowid,
+                  snap.stepRowid >= prev.stepRowid, snap.skinTempRowid >= prev.skinTempRowid,
+                  snap.sleepStateRowid >= prev.sleepStateRowid, snap.eventRowid >= prev.eventRowid
+            else {
+                return RawStreamDelta(snapshot: snap, fullInvalidation: true,
+                                      allTouched: [], hrTouched: [], gravityTouched: [],
+                                      stepTouched: [], skinTouched: [])
+            }
+
+            func touchedSpan(table: String, prevRowid: Int, curRowid: Int) throws -> TimestampSpan? {
+                guard curRowid > prevRowid else { return nil }
+                guard let r = try Row.fetchOne(db, sql: """
+                    SELECT MIN(ts) AS lo, MAX(ts) AS hi FROM \(table) WHERE rowid > ?
+                    """, arguments: [prevRowid]),
+                      let lo: Int = r["lo"], let hi: Int = r["hi"] else { return nil }
+                return TimestampSpan(lo: lo, hi: hi)
+            }
+
+            var allTouched: [TimestampSpan] = []
+            var hrTouched: [TimestampSpan] = []
+            var gravityTouched: [TimestampSpan] = []
+            var stepTouched: [TimestampSpan] = []
+            var skinTouched: [TimestampSpan] = []
+
+            if let s = try touchedSpan(table: "hrSample", prevRowid: prev.hrRowid, curRowid: snap.hrRowid) {
+                allTouched.append(s); hrTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "ppgHrSample", prevRowid: prev.ppgHrRowid, curRowid: snap.ppgHrRowid) {
+                allTouched.append(s); hrTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "rrInterval", prevRowid: prev.rrRowid, curRowid: snap.rrRowid) {
+                allTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "respSample", prevRowid: prev.respRowid, curRowid: snap.respRowid) {
+                allTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "spo2Sample", prevRowid: prev.spo2Rowid, curRowid: snap.spo2Rowid) {
+                allTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "gravitySample", prevRowid: prev.gravityRowid, curRowid: snap.gravityRowid) {
+                allTouched.append(s); gravityTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "stepSample", prevRowid: prev.stepRowid, curRowid: snap.stepRowid) {
+                allTouched.append(s); stepTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "skinTempSample", prevRowid: prev.skinTempRowid, curRowid: snap.skinTempRowid) {
+                allTouched.append(s); skinTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "sleepStateSample", prevRowid: prev.sleepStateRowid, curRowid: snap.sleepStateRowid) {
+                allTouched.append(s)
+            }
+            if let s = try touchedSpan(table: "event", prevRowid: prev.eventRowid, curRowid: snap.eventRowid) {
+                allTouched.append(s)
+            }
+            return RawStreamDelta(snapshot: snap, fullInvalidation: false,
+                                  allTouched: allTouched, hrTouched: hrTouched,
+                                  gravityTouched: gravityTouched, stepTouched: stepTouched,
+                                  skinTouched: skinTouched)
+        }
+    }
+
     /// Cross-device raw-HR fingerprint: `(count, maxTs)` over EVERY `hrSample` row, no `deviceId` filter.
     /// The `analyzeRecent` re-score gate (#1392) only needs to answer "did the raw stream change AT ALL",
     /// so it must see HR that lands under ANY id — an Oura ring, an Apple Watch, or a WHOOP re-added under a

@@ -24,4 +24,16 @@ extension WhoopStore {
     // pulls are incremental.
     public func setReadHighwater(_ stream: String, _ ts: Int) async throws { try await setCursor("read:" + stream, ts) }
     public func readHighwater(_ stream: String) async throws -> Int? { try await cursor("read:" + stream) }
+
+    /// Monotonic counter bumped on every non-append mutation (delete, re-key, or in-place R-R update)
+    /// to raw scoring tables so `rawStreamDelta(since:)` can trust rowid-append scans across all
+    /// `WhoopStore` instances sharing the same SQLite file.
+    static let rawMutationEpochCursorKey = "rawMutationEpoch"
+
+    static func bumpRawMutationEpoch(in db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO cursors (name, value) VALUES (?, 1)
+            ON CONFLICT(name) DO UPDATE SET value = value + 1
+            """, arguments: [rawMutationEpochCursorKey])
+    }
 }

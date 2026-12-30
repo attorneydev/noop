@@ -288,6 +288,7 @@ extension WhoopStore {
                     """)
                 var seqByTsRr: [RRBatchSecond: [Int: Int]] = [:]
                 var ordByTs: [RRBatchSecond: Int] = [:]
+                var rrUpdatedInPlace = false
                 for r in streams.rr {
                     // A second's native historical array is atomic. A standard packet in the same
                     // batch must not change its order or the occurrence number of an equal interval.
@@ -308,6 +309,7 @@ extension WhoopStore {
                         // Cache fingerprints witness both canonical-source counts independently of inserts.
                         try promote.execute(arguments: ["source": source.rawValue, "ord": ord,
                             "device": deviceId, "ts": r.ts, "rr": r.rrMs, "seq": seq])
+                        if db.changesCount > 0 { rrUpdatedInPlace = true }
                     }
                     // The label is the CASE just matched, so name it rather than force-unwrapping the
                     // optional the match already proved non-nil.
@@ -315,6 +317,7 @@ extension WhoopStore {
                         try promoteWhoop4History.execute(arguments: [
                             "source": RRSourceChannel.whoop4Historical.rawValue, "ord": ord,
                             "device": deviceId, "ts": r.ts, "rr": r.rrMs, "seq": seq])
+                        if db.changesCount > 0 { rrUpdatedInPlace = true }
                     }
                 }
                 // #2371: mark the strap's 500 ms fill beats in this batch's window. The batch's heart rate
@@ -327,6 +330,10 @@ extension WhoopStore {
                 if let fromTs = fillTs.min(), let toTs = fillTs.max() {
                     try db.execute(sql: WhoopStore.whoop5RrFillFlagSQL,
                                    arguments: ["deviceId": deviceId, "fromTs": fromTs, "toTs": toTs])
+                    if db.changesCount > 0 { rrUpdatedInPlace = true }
+                }
+                if rrUpdatedInPlace {
+                    try WhoopStore.bumpRawMutationEpoch(in: db)
                 }
             }
             if !streams.events.isEmpty {
@@ -895,6 +902,9 @@ extension WhoopStore {
     public func markFutureRrSuspectForTest(nowSeconds: Int) async throws {
         try syncWrite { db in
             try db.execute(sql: "UPDATE rrInterval SET tsSuspect = 1 WHERE ts > ?", arguments: [nowSeconds])
+            if db.changesCount > 0 {
+                try WhoopStore.bumpRawMutationEpoch(in: db)
+            }
         }
     }
 

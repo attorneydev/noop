@@ -70,7 +70,11 @@ final class IntelligenceEngine: ObservableObject {
     /// unaffected and there is no banking / data-loss surface. In-memory + per-device; never persisted,
     /// never crosses `.noopbak`. The engine is a single long-lived instance (AppModel), so this survives the
     /// storm's back-to-back passes the drain is made of. See `AnalyzeRecentDayCache` (StrandAnalytics).
-    private var dayScanCache: [String: (key: String, scan: DayScan)] = [:]
+    private var dayScanCache: [String: (key: String, scan: DayScan, hrvWindowDetail: Bool)] = [:]
+    /// Last committed rowid/epoch snapshot across raw scoring tables; drives O(1) warm-cache reuse.
+    private var lastRawStreamSnapshot: WhoopStore.RawStreamSnapshot?
+    /// Days whose `stepsMotionCache` entries have already been verified against SQLite in this process.
+    private var stepsMotionVerifiedDays: Set<String> = []
     /// UserDefaults key holding the persisted `stepsMotionCache` payload. Versioned in the key as well as
     /// in the payload header so a format change cannot even be read, let alone half-parsed.
     private static let stepsMotionCacheDefaultsKey = "analyzeRecent.stepsMotionCache.v1"
@@ -857,6 +861,7 @@ final class IntelligenceEngine: ObservableObject {
     /// generation), found nothing changed, was deferred, or failed.
     func analyzeRecentAndWait(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false,
                               triggerLabel: String? = nil, preserveUnscoredHistory: Bool = false,
+                              refreshRepository: Bool = true,
                               onPersisted: (() -> Void)? = nil) async -> ScoringOutcome {
         let request = ScoringRequestGate.Request(maxDays: maxDays, force: force,
                                                  preserveUnscoredHistory: preserveUnscoredHistory)
@@ -870,7 +875,8 @@ final class IntelligenceEngine: ObservableObject {
         ) {
             await self.analyzeRecentAndWaitOnce(
                 request: request, skipIfUnchanged: skipIfUnchanged,
-                triggerLabel: triggerLabel, onPersisted: onPersisted)
+                triggerLabel: triggerLabel, refreshRepository: refreshRepository,
+                onPersisted: onPersisted)
         }
         if let outcome = ScoringRequestGate.outcomeWhenNotStarted(runResult) { return outcome }
         if case let .ran(outcome) = runResult { return outcome }
@@ -880,6 +886,7 @@ final class IntelligenceEngine: ObservableObject {
     /// Runs the pass chain for a caller the scheduler allowed to start; joins if another pass got there first.
     private func analyzeRecentAndWaitOnce(request: ScoringRequestGate.Request,
                                           skipIfUnchanged: Bool, triggerLabel: String?,
+                                          refreshRepository: Bool,
                                           onPersisted: (() -> Void)?) async -> ScoringOutcome {
         let wasPending = scoringGate.hasPendingFollowUp
         let owned = scoringGate.begin(request: request)
@@ -897,7 +904,8 @@ final class IntelligenceEngine: ObservableObject {
         }
         return await runScoringPassChain(maxDays: request.maxDays, force: request.force,
                                          skipIfUnchanged: skipIfUnchanged, triggerLabel: triggerLabel,
-                                         preserveUnscoredHistory: request.preserveUnscoredHistory)
+                                         preserveUnscoredHistory: request.preserveUnscoredHistory,
+                                         refreshRepository: refreshRepository)
     }
 
     /// Join an in-flight pass (queuing a covering follow-up when needed) and wait until it settles.
@@ -922,7 +930,8 @@ final class IntelligenceEngine: ObservableObject {
 
     /// Run one pass and any queued follow-up without dropping `computing` between them.
     private func runScoringPassChain(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
-                                     triggerLabel: String?, preserveUnscoredHistory: Bool) async -> ScoringOutcome {
+                                     triggerLabel: String?, preserveUnscoredHistory: Bool,
+                                     refreshRepository: Bool = true) async -> ScoringOutcome {
         var passMaxDays = maxDays
         var passForce = force
         var passSkipIfUnchanged = skipIfUnchanged
@@ -934,7 +943,8 @@ final class IntelligenceEngine: ObservableObject {
             let result = await analyzeRecentPass(maxDays: passMaxDays, force: passForce,
                                                  skipIfUnchanged: passSkipIfUnchanged,
                                                  triggerLabel: passTriggerLabel,
-                                                 preserveUnscoredHistory: passPreserveUnscoredHistory)
+                                                 preserveUnscoredHistory: passPreserveUnscoredHistory,
+                                                 refreshRepository: refreshRepository)
             let completion = scoringGate.completePass(
                 result, notifyPersisted: result == .scored && !Task.isCancelled)
             if scoringGeneration != scoringGate.generation { scoringGeneration = scoringGate.generation }
@@ -956,7 +966,8 @@ final class IntelligenceEngine: ObservableObject {
 
     /// One scoring pass body; locking, joins and follow-up queueing live in `ScoringRequestGate`.
     private func analyzeRecentPass(maxDays: Int, force: Bool, skipIfUnchanged: Bool,
-                                   triggerLabel: String?, preserveUnscoredHistory: Bool) async -> ScoringRequestGate.PassResult {
+                                   triggerLabel: String?, preserveUnscoredHistory: Bool,
+                                   refreshRepository: Bool = true) async -> ScoringRequestGate.PassResult {
         guard let store = await repo.storeHandle() else {
             note = String(localized: "No on-device store yet.")
             return .failed
@@ -1287,10 +1298,16 @@ final class IntelligenceEngine: ObservableObject {
             dayCacheConfigDropped = true
         }
         let inDayScanCache = dayScanCache
+        let rawDelta = try? await store.rawStreamDelta(since: lastRawStreamSnapshot)
+        let prevRawSnapshotValid = (rawDelta != nil && rawDelta?.fullInvalidation == false)
+        if !prevRawSnapshotValid {
+            stepsMotionVerifiedDays.removeAll()
+        }
 
-        let (scanned, skippedDayLines, updatedDayScanCache):
-            ([DayScan], [String], [String: (key: String, scan: DayScan)]) = await Task.detached(priority: .utility) {
+        let (scanned, skippedDayLines, updatedDayScanCache, reusedDayKeys):
+            ([DayScan], [String], [String: (key: String, scan: DayScan, hrvWindowDetail: Bool)], Set<String>) = await Task.detached(priority: .utility) {
             var out: [DayScan] = []
+            var reusedDays: Set<String> = []
             // Days skipped below (too few HR samples) never get a DayScan, so this diagnostic can't ride
             // along on one; carried out alongside `out` and replayed through `diagnosticSink` on the main
             // actor below, same as `rhrLine`/the trace arrays. Mirrors the Kotlin `diag` sink.
@@ -1398,10 +1415,26 @@ final class IntelligenceEngine: ObservableObject {
                 // baselines1/toggles) already dropped the whole cache above on change. A miss falls straight
                 // through to the identical full path.
                 var dayCacheKey: String? = nil
+                let wantHrvDetail = hrvTraceActive && dayStart == nowLocalMidnight
                 if dayCacheEligible,
                    let ownerFamily = DeviceFamily.forRegistryDevice(
                         model: regDevices.first(where: { $0.id == owner })?.model,
                         brand: regDevices.first(where: { $0.id == owner })?.brand) {
+                    // Fast path: when no raw table row touched `[from, to]` since the last completed pass
+                    // (and for WHOOP 4.0 no skin-temp row touched the anchor window), the cached DayScan
+                    // is guaranteed byte-identical without running `hrFingerprint` + `dayStreamFingerprint`.
+                    let skinAnchorSafe = ownerFamily != .whoop4
+                        || (rawDelta?.overlapsSkin(from: skinAnchorScanFrom, to: skinAnchorScanTo) == false)
+                    if !dayCacheConfigDropped,
+                       let rawDelta, !rawDelta.overlapsAll(from: from, to: to), skinAnchorSafe,
+                       let cached = dayScanCacheLocal[day],
+                       cached.scan.readOwner == owner,
+                       cached.hrvWindowDetail == wantHrvDetail {
+                        out.append(cached.scan)
+                        reusedDays.insert(day)
+                        dayCacheReused += 1
+                        continue
+                    }
                     // Resolve the 4.0 window-wide anchor BEFORE the gate (it's a key input); once per owner,
                     // reads the sparse skin stream — not the big HR one. This pre-populates `skinAnchorByOwner`,
                     // so the existing per-day anchor block below sees the owner already resolved and is a
@@ -1421,29 +1454,16 @@ final class IntelligenceEngine: ObservableObject {
                         let key = AnalyzeRecentDayCache.cacheKey(
                             owner: owner, hrCount: fp.count, hrMaxTs: fp.maxTs,
                             skinAnchorRaw: skinAnchorByOwner[owner],
-                            // #29: the OTHER scored streams for this night. Without it a night whose R-R
-                            // (or resp/SpO2) landed after its HR keys identically to the HR-only scan it
-                            // was scored from, and the HRV-less result is re-served for the rest of the
-                            // session — force refresh included, since `force` only bypasses the whole-pass
-                            // watermark gate above, never this one. Both reads are index-only aggregates
-                            // over the same `(deviceId, ts)` keys; a miss costs the 7 full stream reads
-                            // this gate exists to skip.
                             streams: streamFp + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)",
-                            // #1575: `hrvTraceActive &&` matters. With the HRV trace OFF no detail
-                            // line is ever produced, so the flag describes nothing — but it would still
-                            // flip at midnight and invalidate yesterday, charging EVERY user an extra
-                            // day's re-score to protect lines they never see. Gating it keeps the default
-                            // path exactly as it was.
-                            hrvWindowDetail: hrvTraceActive && dayStart == nowLocalMidnight)
+                            hrvWindowDetail: wantHrvDetail)
                         dayCacheKey = key
                         if dayScanCacheLocal[day] == nil {
-                            // No entry at all: a first pass, a night new to the window, or a cache just
-                            // dropped wholesale. Counted so a total miss always carries a cause.
                             dayCacheMissBy["absent", default: 0] += 1
                         }
                         if let cached = dayScanCacheLocal[day] {
                             if cached.key == key {
                                 out.append(cached.scan)
+                                reusedDays.insert(day)
                                 dayCacheReused += 1
                                 continue
                             }
@@ -2008,7 +2028,7 @@ final class IntelligenceEngine: ObservableObject {
                 // cache-eligible this pass, i.e. a registered WHOOP owner with no trace active). Reused
                 // days `continue`d above and never reach here, so the cache only ever holds fresh scans.
                 if let key = dayCacheKey {
-                    dayScanCacheLocal[day] = (key: key, scan: scan)
+                    dayScanCacheLocal[day] = (key: key, scan: scan, hrvWindowDetail: wantHrvDetail)
                     dayCacheCacheable += 1
                 }
                 out.append(scan)
@@ -2056,7 +2076,7 @@ final class IntelligenceEngine: ObservableObject {
                 rrTruncated: rrWindow.truncatedReads,
                 hrOwnerFlips: hrWindow.ownerFlips, rrOwnerFlips: rrWindow.ownerFlips,
                 hrReuseOff: hrWindow.reuseOffReads, rrReuseOff: rrWindow.reuseOffReads))
-            return (out, skippedDayLines, dayScanCacheLocal)
+            return (out, skippedDayLines, dayScanCacheLocal, reusedDays)
         }.value
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
@@ -2329,6 +2349,7 @@ final class IntelligenceEngine: ObservableObject {
             profile: up,
             maxHROverride: maxHR,
             effortMethod: effortMethodGlobal,
+            rawDelta: rawDelta,
             trace: stepsTraceActive ? { self.diagnosticSink?($0, .steps) } : nil)
         // #299: `editsByStart` is now built PER DAY inside the scoring loop (scoped to the day each edit
         // belongs to), NOT window-wide here. sleepEditedDaily folds any edited row that isn't a twin of THIS
@@ -2874,75 +2895,86 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
         let inStepsMotionCache = stepsMotionCache
-        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine):
-            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String) =
+        let inStepsMotionVerified = stepsMotionVerifiedDays
+        let (refStepsByDay, motionByDay, updatedStepsMotionCache, updatedStepsMotionVerified, stepsMotionLogLine):
+            ([String: Double], [String: Double], [String: (key: String, motion: Double)], Set<String>, String) =
             await Task.detached(priority: .utility) {
-            // Phone reference steps per day, from the apple-health daily rows (steps > 0 only).
-            // #693: read `appleDaily`, NOT `dailyMetrics`. Apple-Health import writes the phone step count into
-            // `appleDaily.steps` (Int?), never into a dailyMetric `steps` row , so the old `dailyMetrics` read
-            // was always empty and the calibration never advanced past "Need 3 more days" (Android already reads
-            // appleDaily here, IntelligenceEngine.kt:676). `store.appleDaily(deviceId:from:to:)` already exists.
             let appleRows = (try? await store.appleDaily(deviceId: Repository.appleHealthSource,
                                                          from: calOldest, to: newestDay)) ?? []
             var refSteps: [String: Double] = [:]
             for r in appleRows { if let s = r.steps, s > 0 { refSteps[r.day] = Double(s) } }
-            // Per-day motion volume over the calibration window, read from the owner-resolved strap streams.
-            // (Owner resolution mirrors the scoring loop; one device installs resolve to `deviceId`.)
-            //
-            // Each day is re-folded only when its own gravity witness moved. The fold is pure over that one
-            // stream, so an unchanged witness means an unchanged volume — see `StepsMotionCache`. The
-            // fingerprint is a COUNT/MAX aggregate over the same `(deviceId, ts)` index the read walks, so a
-            // hit replaces a read capped at 200,000 rows with one that returns a single row.
+
             var motion: [String: Double] = [:]
             var motionCacheLocal = inStepsMotionCache
+            var verifiedLocal = inStepsMotionVerified
             var motionReused = 0
             var motionFolded = 0
             var motionWindow: Set<String> = []
+
+            // Partition days into instant-reuse (already verified this process and untouched by
+            // `rawDelta`'s gravity span) vs days that need SQLite `gravityFingerprints` batched per owner.
+            struct PendingMotionDay {
+                let dayKey: String
+                let dayMid: Int
+                let dayEnd: Int
+                let owner: String
+            }
+            var pendingDays: [PendingMotionDay] = []
             for off in 0..<stepsCalDays {
                 let dayMid = Self.midnightLocal(nowLocalMidnight - off * 86_400, offsetSec: tzOffset)
                 let dayEnd = dayMid + 86_400 - 1
                 let dayKey = AnalyticsEngine.dayString(dayMid, offsetSec: tzOffset)
                 motionWindow.insert(dayKey)
+                if let rawDelta, !rawDelta.overlapsGravity(from: dayMid, to: dayEnd),
+                   verifiedLocal.contains(dayKey),
+                   let cached = motionCacheLocal[dayKey] {
+                    motionReused += 1
+                    if cached.motion > 0 { motion[dayKey] = cached.motion }
+                    continue
+                }
                 let owner = await Self.resolveDayOwner(day: dayKey, from: dayMid, to: dayEnd, store: store,
                                                        devices: regDevices, activeId: regActiveId,
                                                        registry: registry, fallbackDeviceId: stepsFallbackId)
-                // A witness that could not be READ is not a witness. `(0, 0)` would be indistinguishable
-                // from a genuinely empty day, so a failed aggregate could serve a stale zero for a day that
-                // has since gained gravity. On a nil fingerprint the cache is bypassed in both directions:
-                // fold fresh, and store nothing under a key that does not describe anything.
-                let fp = try? await store.gravityFingerprint(deviceId: owner, from: dayMid, to: dayEnd)
-                let key = fp.map { StepsMotionCache.cacheKey(owner: owner, gravityCount: $0.count,
-                                                             gravityMaxTs: $0.maxTs) }
-                let m: Double
-                if let key, let cached = motionCacheLocal[dayKey], cached.key == key {
-                    m = cached.motion
-                    motionReused += 1
-                } else {
-                    // nil is a FAILED read; `[]` is a day that genuinely banked nothing. The old code
-                    // collapsed both to zero, which cost one pass. Caching would make it cost every pass
-                    // until that day's gravity happened to change — a transient store error turned into a
-                    // stale zero feeding the step estimate for the life of the process.
-                    let gravRead = try? await store.gravitySamples(deviceId: owner, from: dayMid, to: dayEnd,
-                                                                   limit: 200_000)
-                    m = StepsEstimateEngine.dayMotionIntensity(gravRead ?? [])
-                    motionFolded += 1
-                    // A ZERO fold from a read that SUCCEEDED is cached. Storing only the days that moved
-                    // would leave every unworn gap re-reading its whole stream on every pass to rediscover
-                    // that it is empty, which is most of the window on the sparse libraries this is worst
-                    // for. A zero that only means "we could not look" is not cached.
-                    if let key, gravRead != nil { motionCacheLocal[dayKey] = (key: key, motion: m) }
+                pendingDays.append(PendingMotionDay(dayKey: dayKey, dayMid: dayMid, dayEnd: dayEnd, owner: owner))
+            }
+
+            if !pendingDays.isEmpty {
+                let byOwner = Dictionary(grouping: pendingDays, by: \.owner)
+                for (owner, group) in byOwner {
+                    let fps = try? await store.gravityFingerprints(
+                        deviceId: owner,
+                        ranges: group.map { (from: $0.dayMid, to: $0.dayEnd) })
+                    for (idx, item) in group.enumerated() {
+                        let fp = fps.flatMap { idx < $0.count ? $0[idx] : nil }
+                        let key = fp.map { StepsMotionCache.cacheKey(owner: owner, gravityCount: $0.count,
+                                                                     gravityMaxTs: $0.maxTs) }
+                        let m: Double
+                        if let key, let cached = motionCacheLocal[item.dayKey], cached.key == key {
+                            m = cached.motion
+                            motionReused += 1
+                            verifiedLocal.insert(item.dayKey)
+                        } else {
+                            let gravRead = try? await store.gravitySamples(deviceId: owner, from: item.dayMid, to: item.dayEnd,
+                                                                           limit: 200_000)
+                            m = StepsEstimateEngine.dayMotionIntensity(gravRead ?? [])
+                            motionFolded += 1
+                            if let key, gravRead != nil {
+                                motionCacheLocal[item.dayKey] = (key: key, motion: m)
+                                verifiedLocal.insert(item.dayKey)
+                            }
+                        }
+                        if m > 0 { motion[item.dayKey] = m }
+                    }
                 }
-                // Unchanged: only a positive volume becomes a calibration/estimation input. The cache holds
-                // the fold, this holds the filter, so `motionByDay` is byte-identical to the old loop's — and
-                // `#1816`'s stepsHasBankedMotion, which reads its emptiness, is untouched.
-                if m > 0 { motion[dayKey] = m }
             }
             motionCacheLocal = motionCacheLocal.filter { motionWindow.contains($0.key) }
+            verifiedLocal = verifiedLocal.filter { motionWindow.contains($0) }
             let motionLog = StepsMotionCache.logLine(reused: motionReused, folded: motionFolded,
                                                      size: motionCacheLocal.count)
-            return (refSteps, motion, motionCacheLocal, motionLog)
+            return (refSteps, motion, motionCacheLocal, verifiedLocal, motionLog)
         }.value
         stepsMotionCache = updatedStepsMotionCache
+        stepsMotionVerifiedDays = updatedStepsMotionVerified
         // Write the pruned cache back, only when it moved. `serialize` renders sorted, so a pass that reused
         // every day produces the string already stored and skips the write entirely.
         let stepsMotionPayload = StepsMotionCache.serialize(stepsMotionCache)
@@ -3055,7 +3087,7 @@ final class IntelligenceEngine: ObservableObject {
         // absent motion series stays absent, never a fabricated zero array.
         let keptStarts = Set(cachedSleepKept.map { $0.startTs })
         var motionByStart: [Int: [Double]] = [:]
-        for night in scoredNights {
+        for night in scoredNights where !reusedDayKeys.contains(night.daily.day) {
             for (start, motion) in night.sessionMotion where keptStarts.contains(start) {
                 motionByStart[start] = motion
             }
@@ -3064,13 +3096,8 @@ final class IntelligenceEngine: ObservableObject {
             _ = try? await store.persistSessionMotion(deviceId: computedId, sessionStart: start, motionEpochs: motion)
         }
         // ── Persist per-epoch BAND sleep_state (#175) beside each kept session's stagesJSON ──────────────
-        // This is the source `sessionSleepStateJSON` lacked (v7.7.0 finding: the write path had no producer
-        // because the raw stream was dropped at extraction). Now analyzeDay grids the RAW `sleepStateSample`
-        // stream per session; persist it here so the NEXT pass's `bandSleepStateSamples` read (the H7 confirm)
-        // and the display can see the strap's OWN scored band. ONLY for kept (not edited/dismissed) sessions;
-        // a session with no band samples was omitted (no key) and stays NULL — an absent signal stays absent.
         var sleepStateByStart: [Int: [Int]] = [:]
-        for night in scoredNights {
+        for night in scoredNights where !reusedDayKeys.contains(night.daily.day) {
             for (start, states) in night.sessionSleepState where keptStarts.contains(start) {
                 sleepStateByStart[start] = states
             }
@@ -3185,10 +3212,13 @@ final class IntelligenceEngine: ObservableObject {
 
         // Reload the dashboard caches so the freshly computed scores show up immediately. A heal-only
         // pass (#899 dedup deleted stale session rows but no daily changed) must refresh too, so the
-        // Sleep tab stops showing the removed duplicates right away.
-        if !dailies.isEmpty || !healDropped.isEmpty { await repo.refresh() }
+        // Sleep tab stops showing the removed duplicates right away. Skip when the caller
+        // (`RefreshCoordinator`) immediately runs its own `repo.refreshAndWait()`.
+        if refreshRepository, !dailies.isEmpty || !healDropped.isEmpty { await repo.refresh() }
 
         markPostLoopPhase("workouts")
+        // Advance the raw-stream snapshot only once the full pass persisted cleanly.
+        if let rawDelta { lastRawStreamSnapshot = rawDelta.snapshot }
         // #836/#sleep-sync: record the complete raw-analysis fingerprint this run scored against, so a later
         // NON-forced tick can short-circuit while it's unchanged. Written ONLY at the end of a completed run (never on an
         // early guard-return), so an interrupted/failed run can't advance the watermark past unscored data.

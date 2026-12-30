@@ -934,18 +934,21 @@ final class AppModel: ObservableObject {
             case .afterOffload:
                 // #1196/#1146: only the post-offload pass opts into the fingerprint gate.
                 return await self.intelligence.analyzeRecentAndWait(skipIfUnchanged: true,
-                                                                   triggerLabel: "post-offload")
+                                                                   triggerLabel: "post-offload",
+                                                                   refreshRepository: false)
             case .pull:
-                return await self.intelligence.analyzeRecentAndWait()
+                return await self.intelligence.analyzeRecentAndWait(refreshRepository: false)
             case .foreground:
                 // Same gate the owed-rescore resume used: a killed pass never advanced the
                 // watermark so it still runs; a completed pass's debt asked the fingerprint.
                 await self.intelligence.runSleepWearRescoreIfNeeded()
                 return await self.intelligence.analyzeRecentAndWait(force: false,
-                                                                   triggerLabel: "foreground")
+                                                                   triggerLabel: "foreground",
+                                                                   refreshRepository: false)
             case .launch:
                 return await self.intelligence.analyzeRecentAndWait(force: false,
-                                                                   triggerLabel: "launch")
+                                                                   triggerLabel: "launch",
+                                                                   refreshRepository: false)
             }
         }
         refreshCoordinator.refreshRepository = { [weak self] in
@@ -1613,10 +1616,11 @@ final class AppModel: ObservableObject {
     /// Materialize Apple Health as a device and update the source that feeds Today.
     /// Only replaces the seeded WHOOP row while it is still a placeholder with no strap and no data;
     /// a physical or user-selected source always keeps priority.
-    func refreshAfterAppleHealthSync(authorized: Bool, now: Date = Date()) async {
+    func refreshAfterAppleHealthSync(authorized: Bool, now: Date = Date(),
+                                     refreshRepository: Bool = true) async {
         await wireSourceCoordinator()
         guard let registry = deviceRegistry, let store = await repo.storeHandle() else {
-            await repo.refresh()
+            if refreshRepository { await repo.refresh() }
             return
         }
 
@@ -1634,7 +1638,7 @@ final class AppModel: ObservableObject {
         await AppleWatchDevice.registerIfAuthorized(
             registry: registry, store: store, authorized: authorized, now: now)
         guard registry.devices.contains(where: { $0.id == AppleWatchDevice.deviceId }) else {
-            await repo.refresh()
+            if refreshRepository { await repo.refresh() }
             return
         }
 
@@ -1645,8 +1649,8 @@ final class AppModel: ObservableObject {
         } else if registry.activeDeviceId == AppleWatchDevice.deviceId {
             // Covers relaunches: the row was already active, but the read spine may still be initializing.
             await adoptActiveDevice(AppleWatchDevice.deviceId)
-            await repo.refresh()
-        } else {
+            if refreshRepository { await repo.refresh() }
+        } else if refreshRepository {
             await repo.refresh()
         }
     }

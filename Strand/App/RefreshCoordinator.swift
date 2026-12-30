@@ -97,6 +97,15 @@ final class RefreshCoordinator: ObservableObject {
         /// A post-offload run follows its own completed offload, so it does not request another.
         var needsStrapSync: Bool { self != .afterOffload }
 
+        /// Only foreground, launch and manual pulls read Apple Health; a strap BLE offload only
+        /// needs to score the newly landed strap data (write-back runs separately after offload).
+        var needsHealthSync: Bool { self != .afterOffload }
+
+        /// Only an explicit user pull queues a follow-up chain when a refresh is already past its
+        /// strap step; automatic launch/foreground triggers join the in-flight chain instead of
+        /// back-to-back chaining (e.g. launch + initial scenePhase firing milliseconds apart).
+        var queuesFollowUpAfterStrapStep: Bool { self == .pull }
+
         /// The BLE gate matching the trigger's existing throttle semantics.
         var backfillTrigger: BackfillTrigger {
             switch self {
@@ -116,8 +125,8 @@ final class RefreshCoordinator: ObservableObject {
     }
 
     static let strapSyncTimeout: TimeInterval = 90
-    static let healthSyncTimeout: TimeInterval = 120
-    static let repositoryRefreshTimeout: TimeInterval = 120
+    static let healthSyncTimeout: TimeInterval = 45
+    static let repositoryRefreshTimeout: TimeInterval = 60
 
     @Published private(set) var phase: Phase = .idle
     /// The Repository published generation the last completed chain settled on.
@@ -140,9 +149,9 @@ final class RefreshCoordinator: ObservableObject {
     private var followUpReason: Reason?
 
     /// Request one coordinated refresh. Overlapping calls join the active chain and return its final
-    /// outcome; a strap-needing call that arrives after the strap step passed queues one follow-up.
+    /// outcome; a manual pull that arrives after the strap step passed queues one follow-up.
     func refresh(reason: Reason) async -> RefreshOutcome {
-        switch gate.admit(needsStrapSync: reason.needsStrapSync) {
+        switch gate.admit(needsStrapSync: reason.queuesFollowUpAfterStrapStep) {
         case .startRun:
             return await runChain(firstReason: reason)
         case .joinRun:
@@ -218,9 +227,9 @@ final class RefreshCoordinator: ObservableObject {
         }
         gate.markStrapStepPassed()
 
-        // 2. Health sync: skip unauthorized; a stalled HealthKit pass is bounded by a timeout.
+        // 2. Health sync: skip unauthorized or post-offload runs; a stalled HealthKit pass is bounded by a timeout.
         var healthOutcome: HealthSyncOutcome = .notAuthorized
-        if isHealthAuthorized() {
+        if reason.needsHealthSync, isHealthAuthorized() {
             phase = .readingHealth
             healthOutcome = await withTimeout(seconds: Self.healthSyncTimeout,
                                               fallback: .failed) {

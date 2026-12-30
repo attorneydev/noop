@@ -187,6 +187,7 @@ public struct DeviceRegistryStore: Sendable {
             // namespace. Forgetting a provider must remove those associations too.
             try db.execute(sql: "DELETE FROM scoreInputProvenance WHERE sourceId = ?",
                            arguments: [deviceId])
+            try WhoopStore.bumpRawMutationEpoch(in: db)
         }
     }
 
@@ -245,6 +246,7 @@ public struct DeviceRegistryStore: Sendable {
             // Drop ONLY the provisional CB-UUID registry rows; other oura-* pairings are left as-is.
             try db.execute(sql: "DELETE FROM pairedDevice WHERE id = ?", arguments: [activeId])
             try db.execute(sql: "DELETE FROM device WHERE id = ?", arguments: [activeId])
+            try WhoopStore.bumpRawMutationEpoch(in: db)
             return true
         }
     }
