@@ -288,6 +288,7 @@ extension WhoopStore {
         public let sleepStateRowid: Int
         public let eventRowid: Int
         public let mutationEpoch: Int
+        public let rrUpdateEpoch: Int
         public let registry: String
         public let dayOwnership: String
     }
@@ -347,17 +348,18 @@ extension WhoopStore {
                   (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) AS slp,
                   (SELECT COALESCE(MAX(rowid), 0) FROM event) AS evt,
                   COALESCE((SELECT value FROM cursors WHERE name = ?), 0) AS epoch,
+                  COALESCE((SELECT value FROM cursors WHERE name = ?), 0) AS rrUpdEpoch,
                   (SELECT COALESCE(GROUP_CONCAT(identity, ';'), '') FROM
                     (SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity
                      FROM pairedDevice ORDER BY id)) AS registry,
                   (SELECT COALESCE(GROUP_CONCAT(owner, ';'), '') FROM
                     (SELECT day || '=' || QUOTE(deviceId) || ':' || locked AS owner
                      FROM dayOwnership ORDER BY day)) AS dayOwnership
-                """, arguments: [WhoopStore.rawMutationEpochCursorKey]) else {
+                """, arguments: [WhoopStore.rawMutationEpochCursorKey, WhoopStore.rrUpdateEpochCursorKey]) else {
                 let empty = RawStreamSnapshot(hrRowid: 0, ppgHrRowid: 0, rrRowid: 0, respRowid: 0,
                                               spo2Rowid: 0, gravityRowid: 0, stepRowid: 0,
                                               skinTempRowid: 0, sleepStateRowid: 0, eventRowid: 0,
-                                              mutationEpoch: 0, registry: "", dayOwnership: "")
+                                              mutationEpoch: 0, rrUpdateEpoch: 0, registry: "", dayOwnership: "")
                 return RawStreamDelta(snapshot: empty, fullInvalidation: true,
                                       allTouched: [], hrTouched: [], gravityTouched: [],
                                       stepTouched: [], skinTouched: [])
@@ -366,11 +368,13 @@ extension WhoopStore {
                 hrRowid: row["hr"], ppgHrRowid: row["ppg"], rrRowid: row["rr"],
                 respRowid: row["resp"], spo2Rowid: row["spo2"], gravityRowid: row["grav"],
                 stepRowid: row["step"], skinTempRowid: row["skin"], sleepStateRowid: row["slp"],
-                eventRowid: row["evt"], mutationEpoch: row["epoch"],
+                eventRowid: row["evt"], mutationEpoch: row["epoch"], rrUpdateEpoch: row["rrUpdEpoch"],
                 registry: row["registry"], dayOwnership: row["dayOwnership"])
 
             guard let prev = previous,
                   snap.mutationEpoch == prev.mutationEpoch,
+                  snap.rrUpdateEpoch >= prev.rrUpdateEpoch,
+                  snap.rrUpdateEpoch - prev.rrUpdateEpoch <= WhoopStore.rrUpdateRingSlots,
                   snap.registry == prev.registry,
                   snap.dayOwnership == prev.dayOwnership,
                   snap.hrRowid >= prev.hrRowid, snap.ppgHrRowid >= prev.ppgHrRowid,
@@ -384,6 +388,30 @@ extension WhoopStore {
                                       stepTouched: [], skinTouched: [])
             }
 
+            var rrUpdatedSpans: [TimestampSpan] = []
+            if snap.rrUpdateEpoch > prev.rrUpdateEpoch {
+                let ringRows = try Row.fetchAll(db, sql: """
+                    SELECT name, value FROM cursors WHERE name LIKE 'rrUpd:%'
+                    """)
+                var ring: [String: Int] = [:]
+                for r in ringRows {
+                    let name: String = r["name"]
+                    let val: Int = r["value"]
+                    ring[name] = val
+                }
+                for ep in (prev.rrUpdateEpoch + 1)...snap.rrUpdateEpoch {
+                    let slot = ep % WhoopStore.rrUpdateRingSlots
+                    guard ring["rrUpd:\(slot):ep"] == ep,
+                          let lo = ring["rrUpd:\(slot):lo"],
+                          let hi = ring["rrUpd:\(slot):hi"] else {
+                        return RawStreamDelta(snapshot: snap, fullInvalidation: true,
+                                              allTouched: [], hrTouched: [], gravityTouched: [],
+                                              stepTouched: [], skinTouched: [])
+                    }
+                    rrUpdatedSpans.append(TimestampSpan(lo: lo, hi: hi))
+                }
+            }
+
             func touchedSpan(table: String, prevRowid: Int, curRowid: Int) throws -> TimestampSpan? {
                 guard curRowid > prevRowid else { return nil }
                 guard let r = try Row.fetchOne(db, sql: """
@@ -393,7 +421,7 @@ extension WhoopStore {
                 return TimestampSpan(lo: lo, hi: hi)
             }
 
-            var allTouched: [TimestampSpan] = []
+            var allTouched: [TimestampSpan] = rrUpdatedSpans
             var hrTouched: [TimestampSpan] = []
             var gravityTouched: [TimestampSpan] = []
             var stepTouched: [TimestampSpan] = []

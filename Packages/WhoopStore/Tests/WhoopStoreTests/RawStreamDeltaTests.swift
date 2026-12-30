@@ -46,11 +46,12 @@ final class RawStreamDeltaTests: XCTestCase {
         XCTAssertFalse(delta.overlapsGravity(from: day2, to: day2 + 86_000))
     }
 
-    func testInPlaceRrPromotionAndDeleteTriggerFullInvalidation() async throws {
+    func testInPlaceRrPromotionScopesTouchedWindowWhileDeleteTriggersFullInvalidation() async throws {
         let store = try await WhoopStore.inMemory()
-        let ts = 1_780_100_000
+        let oldDay = 1_780_000_000
+        let ts = oldDay + 200_000
         _ = try await store.insert(Streams(
-            hr: [HRSample(ts: ts, bpm: 60)],
+            hr: [HRSample(ts: oldDay, bpm: 55), HRSample(ts: ts, bpm: 60)],
             rr: [RRInterval(ts: ts, rrMs: 900, srcChannel: nil)]
         ), deviceId: "my-whoop")
         let snap1 = try await store.rawStreamDelta(since: nil).snapshot
@@ -60,7 +61,12 @@ final class RawStreamDeltaTests: XCTestCase {
             rr: [RRInterval(ts: ts, rrMs: 900, srcChannel: .whoop5Historical)]
         ), deviceId: "my-whoop")
         let deltaAfterPromote = try await store.rawStreamDelta(since: snap1)
-        XCTAssertTrue(deltaAfterPromote.fullInvalidation)
+        XCTAssertFalse(deltaAfterPromote.fullInvalidation)
+        XCTAssertTrue(deltaAfterPromote.overlapsAll(from: ts - 10, to: ts + 10))
+        XCTAssertFalse(deltaAfterPromote.overlapsAll(from: oldDay - 10, to: oldDay + 10))
+        XCTAssertFalse(deltaAfterPromote.overlapsHr(from: ts - 10, to: ts + 10))
+        XCTAssertFalse(deltaAfterPromote.overlapsGravity(from: ts - 10, to: ts + 10))
+        XCTAssertFalse(deltaAfterPromote.overlapsStep(from: ts - 10, to: ts + 10))
 
         let snap2 = deltaAfterPromote.snapshot
         try await store.deleteAllData(deviceId: "my-whoop")

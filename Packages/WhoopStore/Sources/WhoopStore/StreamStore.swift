@@ -288,7 +288,12 @@ extension WhoopStore {
                     """)
                 var seqByTsRr: [RRBatchSecond: [Int: Int]] = [:]
                 var ordByTs: [RRBatchSecond: Int] = [:]
-                var rrUpdatedInPlace = false
+                var rrUpdatedMinTs: Int?
+                var rrUpdatedMaxTs: Int?
+                func noteRrUpdated(lo: Int, hi: Int) {
+                    rrUpdatedMinTs = rrUpdatedMinTs.map { min($0, lo) } ?? lo
+                    rrUpdatedMaxTs = rrUpdatedMaxTs.map { max($0, hi) } ?? hi
+                }
                 for r in streams.rr {
                     // A second's native historical array is atomic. A standard packet in the same
                     // batch must not change its order or the occurrence number of an equal interval.
@@ -309,7 +314,7 @@ extension WhoopStore {
                         // Cache fingerprints witness both canonical-source counts independently of inserts.
                         try promote.execute(arguments: ["source": source.rawValue, "ord": ord,
                             "device": deviceId, "ts": r.ts, "rr": r.rrMs, "seq": seq])
-                        if db.changesCount > 0 { rrUpdatedInPlace = true }
+                        if db.changesCount > 0 { noteRrUpdated(lo: r.ts, hi: r.ts) }
                     }
                     // The label is the CASE just matched, so name it rather than force-unwrapping the
                     // optional the match already proved non-nil.
@@ -317,7 +322,7 @@ extension WhoopStore {
                         try promoteWhoop4History.execute(arguments: [
                             "source": RRSourceChannel.whoop4Historical.rawValue, "ord": ord,
                             "device": deviceId, "ts": r.ts, "rr": r.rrMs, "seq": seq])
-                        if db.changesCount > 0 { rrUpdatedInPlace = true }
+                        if db.changesCount > 0 { noteRrUpdated(lo: r.ts, hi: r.ts) }
                     }
                 }
                 // #2371: mark the strap's 500 ms fill beats in this batch's window. The batch's heart rate
@@ -330,10 +335,10 @@ extension WhoopStore {
                 if let fromTs = fillTs.min(), let toTs = fillTs.max() {
                     try db.execute(sql: WhoopStore.whoop5RrFillFlagSQL,
                                    arguments: ["deviceId": deviceId, "fromTs": fromTs, "toTs": toTs])
-                    if db.changesCount > 0 { rrUpdatedInPlace = true }
+                    if db.changesCount > 0 { noteRrUpdated(lo: fromTs, hi: toTs) }
                 }
-                if rrUpdatedInPlace {
-                    try WhoopStore.bumpRawMutationEpoch(in: db)
+                if let lo = rrUpdatedMinTs, let hi = rrUpdatedMaxTs {
+                    try WhoopStore.recordRrInPlaceUpdate(in: db, minTs: lo, maxTs: hi)
                 }
             }
             if !streams.events.isEmpty {
