@@ -437,4 +437,25 @@ final class BackfillContinuationTests: XCTestCase {
         XCTAssertTrue(BackfillContinuation.derivesClockCorrelation(.whoop4))
         XCTAssertFalse(BackfillContinuation.derivesClockCorrelation(.whoop5))
     }
+
+    func testWhoop5CaughtUpToWallSkipsRedundantEmptyAutoContinue() {
+        // Caught up within 5 min on a clean HISTORY_COMPLETE with unknown strapNewestTs -> stop!
+        XCTAssertTrue(BackfillContinuation.isWhoop5CaughtUpToWall(
+            family: .whoop5, reason: "HISTORY_COMPLETE", strapNewestTs: nil,
+            ourFrontierTs: wallNow - 8, wallNowUnix: wallNow))
+        // Genuine backlog (> 5 min behind wall clock) -> keep auto-continuing.
+        XCTAssertFalse(BackfillContinuation.isWhoop5CaughtUpToWall(
+            family: .whoop5, reason: "HISTORY_COMPLETE", strapNewestTs: nil,
+            ourFrontierTs: wallNow - 600, wallNowUnix: wallNow))
+        // Timeout exit, WHOOP 4.0, or known strapNewestTs never short-circuits.
+        XCTAssertFalse(BackfillContinuation.isWhoop5CaughtUpToWall(
+            family: .whoop5, reason: "timeout", strapNewestTs: nil,
+            ourFrontierTs: wallNow - 8, wallNowUnix: wallNow))
+        XCTAssertFalse(BackfillContinuation.isWhoop5CaughtUpToWall(
+            family: .whoop4, reason: "HISTORY_COMPLETE", strapNewestTs: nil,
+            ourFrontierTs: wallNow - 8, wallNowUnix: wallNow))
+        XCTAssertFalse(BackfillContinuation.isWhoop5CaughtUpToWall(
+            family: .whoop5, reason: "HISTORY_COMPLETE", strapNewestTs: wallNow,
+            ourFrontierTs: wallNow - 8, wallNowUnix: wallNow))
+    }
 }

@@ -1,5 +1,6 @@
 import XCTest
 @testable import Strand
+import WhoopProtocol
 
 /// #battery: pins the two 5/MG battery-drain fixes.
 ///
@@ -138,5 +139,90 @@ final class Whoop5BatteryBackfillThrottleTests: XCTestCase {
         // At the floor — fires, matching Android's ~60 s cadence.
         let last2 = now.addingTimeInterval(-BLEManager.whoop5BatteryReadMinIntervalSeconds)
         XCTAssertTrue(BLEManager.shouldPollWhoop5Battery(lastReadAt: last2, now: now))
+    }
+
+    // MARK: - Background strap battery optimizations
+
+    func testBackgroundBatteryReadRelaxesToTenMinutesWhileDischarging() {
+        let now = Date()
+        let fiveMinAgo = now.addingTimeInterval(-300)
+        let tenMinAgo = now.addingTimeInterval(-BLEManager.whoop5BackgroundBatteryReadMinIntervalSeconds)
+        // Discharging in background waits the full 10-min floor.
+        XCTAssertFalse(BLEManager.shouldPollWhoop5Battery(lastReadAt: fiveMinAgo, now: now, charging: false, inBackground: true))
+        XCTAssertTrue(BLEManager.shouldPollWhoop5Battery(lastReadAt: tenMinAgo, now: now, charging: false, inBackground: true))
+        // Charging still polls every 30 s even in background.
+        let thirtyFiveSecAgo = now.addingTimeInterval(-35)
+        XCTAssertTrue(BLEManager.shouldPollWhoop5Battery(lastReadAt: thirtyFiveSecAgo, now: now, charging: true, inBackground: true))
+        // First read of a connection always fires immediately.
+        XCTAssertTrue(BLEManager.shouldPollWhoop5Battery(lastReadAt: nil, now: now, charging: false, inBackground: true))
+    }
+
+    func testBackgroundRssiIntervalRelaxesUnlessTestCentreActive() {
+        XCTAssertEqual(BLEManager.rssiReadInterval(inBackground: false, connectionTestActive: false), 60)
+        XCTAssertEqual(BLEManager.rssiReadInterval(inBackground: true, connectionTestActive: true), 60)
+        XCTAssertEqual(BLEManager.rssiReadInterval(inBackground: true, connectionTestActive: false), 600)
+    }
+
+    func testStandardHRPausesOnlyForBondedWhoop5WithConfirmedHistoryInBackground() {
+        // Eligible: bonded WHOOP 5/MG, backgrounded, confirmed working history, no live consumers.
+        XCTAssertFalse(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+
+        // Every safety gate keeps 0x2A37 subscribed (zero data loss).
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop4, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: false, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: false,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: false, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: true,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: true, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: true,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: true, phoneBroadcasterEnabled: false))
+        XCTAssertTrue(BLEManager.shouldSubscribeStandardHR(
+            family: .whoop5, didBond: true, inBackground: true,
+            hasConfirmedHistory: true, historyEmpty: false,
+            screenWantsRealtime: false, continuousCaptureWanted: false,
+            backgroundNeedsLiveHR: false, phoneBroadcasterEnabled: true))
+    }
+
+    func testLivenessBounceFuseWidensWhenStandardHRPausedInBackground() {
+        XCTAssertEqual(BLEManager.livenessBounceFuseSeconds(family: .whoop4, standardHRPausedInBackground: true, backfillIntervalSeconds: 900), 120)
+        XCTAssertEqual(BLEManager.livenessBounceFuseSeconds(family: .whoop5, standardHRPausedInBackground: false, backfillIntervalSeconds: 900), 600)
+        XCTAssertEqual(BLEManager.livenessBounceFuseSeconds(family: .whoop5, standardHRPausedInBackground: true, backfillIntervalSeconds: 900), 1200)
+        XCTAssertEqual(BLEManager.livenessBounceFuseSeconds(family: .whoop5, standardHRPausedInBackground: true, backfillIntervalSeconds: 3600), 3900)
     }
 }

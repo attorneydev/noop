@@ -220,4 +220,21 @@ final class FrameRouterDoubleTapDedupTests: XCTestCase {
         r.dispatchLiveGestureIfFresh(frame: bytes(doubleTapHex), now: doubleTapEventTs + 5_000)
         XCTAssertEqual(live.log.count, count, "a replay from hours ago is history, not a missed tap")
     }
+
+    @MainActor
+    func testRoutineTelemetryEventsDoNotTriggerHistoricalSync() {
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "BATTERY_LEVEL(3)"))
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "EXTENDED_BATTERY_INFORMATION(63)"))
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "BLE_REALTIME_HR_ON(33)"))
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "BLE_REALTIME_HR_OFF(34)"))
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "BLE_BONDED(23)"))
+        XCTAssertFalse(FrameRouter.shouldTriggerSync(forEvent: "HAPTICS_FIRED(60)"))
+
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "HIGH_FREQ_SYNC_PROMPT(96)"))
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "DOUBLE_TAP(14)"))
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "WRIST_ON(9)"))
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "WRIST_OFF(10)"))
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "CHARGING_ON(7)"))
+        XCTAssertTrue(FrameRouter.shouldTriggerSync(forEvent: "BATTERY_PACK_CONNECTED(21)"))
+    }
 }

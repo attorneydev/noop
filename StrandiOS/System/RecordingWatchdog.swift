@@ -29,6 +29,14 @@ final class RecordingWatchdog {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.rearm() } }
             .store(in: &cancellables)
+        // A bonded WHOOP 5/MG that pauses 0x2A37 in the background keeps banking every second of HR/RR
+        // to flash and lands periodic historical offloads; treat each completed sync as proof of
+        // recording so the quiet background path never triggers a false "not recording" alert.
+        live.$lastSyncedAt
+            .compactMap { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.rearm(force: true) } }
+            .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
             .sink { _ in
                 Self.schedule(after: 1, body: String(localized: "NOOP was closed, so heart rate is no longer being recorded. Open NOOP to resume."))
@@ -36,14 +44,28 @@ final class RecordingWatchdog {
             .store(in: &cancellables)
     }
 
-    private func rearm() {
+    private func rearm(force: Bool = false) {
         let now = Date()
         // Samples arrive about once a second; re-registering the request once a minute is plenty.
-        guard now.timeIntervalSince(lastArmed) >= 60 else { return }
+        guard force || now.timeIntervalSince(lastArmed) >= 60 else { return }
         lastArmed = now
+        let window = Self.effectiveSilenceWindow()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier])
-        Self.schedule(after: Self.silenceAfter,
+        Self.schedule(after: window,
                       body: String(localized: "No heart rate for 30 minutes, so nothing is being recorded. Check the strap and open NOOP."))
+    }
+
+    /// Stretch the dead-man window past the active background offload cadence when Low refresh (60 min)
+    /// or Power saving (45 min) is on, so a quiet background link syncing on schedule never false-fires.
+    private static func effectiveSilenceWindow() -> TimeInterval {
+        let powerSaving = PuffinExperiment.powerSavingEnabled
+        if powerSaving && PuffinExperiment.lowRefreshEnabled {
+            return max(silenceAfter, TimeInterval(BLEManager.lowRefreshBackfillIntervalSeconds) + 15 * 60)
+        }
+        if powerSaving {
+            return max(silenceAfter, TimeInterval(BLEManager.lowBatteryBackfillIntervalSeconds) + 15 * 60)
+        }
+        return silenceAfter
     }
 
     private nonisolated static func schedule(after seconds: TimeInterval, body: String) {

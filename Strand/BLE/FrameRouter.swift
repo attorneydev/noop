@@ -461,8 +461,13 @@ public final class FrameRouter {
                 if ev.hasPrefix("DOUBLE_TAP") {
                     dispatchDoubleTapOnce(eventTimestamp: parsed.parsed["event_timestamp"]?.intValue)
                 }
-                // Strap-pushed event = "I may have new data" → kick a (rate-limited) sync.
-                onSyncTrigger?()
+                // Strap-pushed event = "I may have new data" → kick a (rate-limited) sync, except for
+                // routine telemetry/plumbing events (e.g. periodic BATTERY_LEVEL every ~8-10 min) that
+                // carry no new biometric prompt and would otherwise wake the strap ahead of the periodic
+                // or power-saving offload cadence.
+                if Self.shouldTriggerSync(forEvent: ev) {
+                    onSyncTrigger?()
+                }
                 // Belt-and-suspenders: a BLE_BONDED event confirms the link is bonded.
                 // (BLEManager also sets bonded=true when the confirmed write succeeds.)
                 if ev.hasPrefix("BLE_BONDED") {
@@ -939,5 +944,26 @@ public final class FrameRouter {
             }
         }
         state.onDoubleTap?()
+    }
+
+    /// Whether an incoming live strap EVENT name should kick a rate-limited `.strap` historical sync.
+    /// Routine telemetry and link-plumbing events (e.g. periodic `BATTERY_LEVEL` every ~8–10 min,
+    /// `BLE_REALTIME_HR_ON/OFF`, `BLE_BONDED`, haptics acks) do not indicate new banked history and
+    /// would otherwise wake the strap's flash/radio ahead of the configured periodic or power-saving
+    /// offload cadence. Prompt and state-transition events (`HIGH_FREQ_SYNC_PROMPT`, `DOUBLE_TAP`,
+    /// `WRIST_ON`/`OFF`, `CHARGING_ON`/`OFF`, pack attach/detach, alarm fired, or unknown) still kick.
+    static func shouldTriggerSync(forEvent eventName: String) -> Bool {
+        let ignoredPrefixes = [
+            "BATTERY_LEVEL",
+            "EXTENDED_BATTERY_INFORMATION",
+            "BLE_REALTIME_HR",
+            "BLE_HR_PROFILE",
+            "BLE_BONDED",
+            "STRAP_CONDITION_REPORT",
+            "TEMPERATURE_LEVEL",
+            "CONSOLE_OUTPUT",
+            "HAPTICS_",
+        ]
+        return !ignoredPrefixes.contains { eventName.hasPrefix($0) }
     }
 }

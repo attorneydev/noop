@@ -125,6 +125,11 @@ struct StrandiOSApp: App {
         let liveActivity = LiveActivityController()
         liveActivity.follow(model, standsAside: { [weak liftActivity] in liftActivity?.isShowing == true })
         _liveActivity = State(initialValue: liveActivity)
+        // Let BLEManager pause 1 Hz 0x2A37 background notifications on a bonded WHOOP 5/MG whenever no
+        // Lock Screen Live Activity is actually showing live HR (zero data loss: flash history carries all HR/RR).
+        model.ble.backgroundNeedsLiveHR = { [weak liveActivity, weak liftActivity] in
+            (liveActivity?.isShowing == true) || (liftActivity?.isShowing == true)
+        }
         // A gym session keeps ONE banner on the Lock Screen, its own — as the live-HR banner already
         // stands aside for it. A sync started in the foreground mid-session starts no sync banner.
         // Held back only for a gym banner that will actually show: with its switch off, a session leaves the

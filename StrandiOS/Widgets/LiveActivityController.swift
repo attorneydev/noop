@@ -396,6 +396,10 @@ final class LiveActivityController {
     }
 
     /// Still on the Lock Screen and able to take an update: not ended by iOS, the user or NOOP.
+    var isShowing: Bool {
+        Activity<NOOPActivityAttributes>.activities.contains(where: Self.isShowing)
+    }
+
     private static func isShowing(_ activity: Activity<NOOPActivityAttributes>) -> Bool {
         listed(activity) == .showing
     }

@@ -91,4 +91,15 @@ final class BackfillPolicyTests: XCTestCase {
         XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .manual, now: 1000, lastBackfillAt: 999, clockUntrusted: true))
         XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .autoContinue, now: 1000, lastBackfillAt: 999, clockUntrusted: true))
     }
+
+    func testBackgroundStrapFloorHonorsConfiguredCadence() {
+        // With a 15-min background strap floor, a 10-min strap event is deferred until 900 s have elapsed.
+        XCTAssertFalse(BackfillPolicy.shouldRun(trigger: .strap, now: 10_000, lastBackfillAt: 10_000 - 600,
+                                                strapFloorSeconds: 900))
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .strap, now: 10_000, lastBackfillAt: 10_000 - 900,
+                                               strapFloorSeconds: 900))
+        // Foreground / manual triggers are unaffected by strapFloorSeconds.
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .foreground, now: 10_000, lastBackfillAt: 10_000 - 90,
+                                               strapFloorSeconds: 3600))
+    }
 }
